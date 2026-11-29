@@ -16,6 +16,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.1]
+
+You can now see each pane's stable ID where you work. The pane border
+and the `prefix a` switcher show it before the tmux number, and a pane
+you open by hand gets its ID as soon as it opens.
+
 ### Changed
 
 - The pane border and the `prefix a` switcher show each pane's stable ID
