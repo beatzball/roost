@@ -7,6 +7,23 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.1]
+
+You can now see each pane's stable ID where you work. The pane border
+and the `prefix a` switcher show it before the tmux number, and a pane
+you open by hand gets its ID as soon as it opens.
+
+### Changed
+
+- The pane border and the `prefix a` switcher show each pane's stable ID
+  before its tmux number, in the order `roost status` uses:
+  `p-k7q-2x9-z %12 claude`. Type part of an ID in the switcher to find
+  its pane. A pane with no ID yet shows `%12 claude`, as before.
+- A pane you open by hand (`prefix -`, `prefix _`, `prefix c`, a bare
+  `tmux split-window` or a new session) gets its stable ID a moment after
+  it opens. Before, it got one only at the next `roost status` or
+  `roost whoami`.
+
 ## [0.14.0]
 
 Every pane now has a stable ID, such as `p-k7q-2x9-z`. The ID stays the

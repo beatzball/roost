@@ -103,7 +103,7 @@ Some of those are subtler than they look:
 A Claude Code turn can end while work it started is still running: a `run_in_background` command, a background agent, or a `Monitor`. Claude's `Stop` lists that work, and roost keeps the pane busy until the turn Claude starts by itself when the work ends. That pane shows its own badge:
 
 ```
-🔄 %12 claude · background (2) 14:20
+🔄 p-k7q-2x9-z %12 claude · background (2) 14:20
 ```
 
 - **It is still `working` underneath.** `@agent_state` reads `working`, and so does `state` in `roost status --json`. `roost wait-done` keeps waiting, `roost send --when-idle` keeps holding, and every exit code is the same as for a ⏳ pane. The background job may still change files or print a result, so the pane is not free. Only what you see is different.

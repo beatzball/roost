@@ -1150,9 +1150,11 @@ case "${1:-up}" in
     # does not), not in the usage line: --socket PATH (#{socket_path}),
     # --boot KEY (the hook's #{start_time}-#{pid}), --pane %N (#{hook_pane}),
     # --ids-before / --ids-after "x<ids>" (@roost-ids and the fresh loop,
-    # each behind an `x` so an empty list is still one word). Read only with
+    # each behind an `x` so an empty list is still one word), --adopt %N (the
+    # creation hooks' #{pane_id}: the new pane, given its stable ID before the
+    # save; roost_pane_id_adopt says which panes it takes). Read only with
     # --auto.
-    save_sock="" save_boot="" save_pane="" save_before="" save_after=""
+    save_sock="" save_boot="" save_pane="" save_before="" save_after="" save_adopt=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --to) [ "$#" -ge 2 ] || { echo "roost save: --to needs a file" >&2; exit 2; }
@@ -1160,11 +1162,12 @@ case "${1:-up}" in
         --trigger) [ "$#" -ge 2 ] || { echo "roost save: --trigger needs a name" >&2; exit 2; }
               save_trigger="$2"; shift 2 ;;
         --auto) save_auto=1; shift ;;
-        --socket|--boot|--pane|--ids-before|--ids-after)
+        --socket|--boot|--pane|--ids-before|--ids-after|--adopt)
               [ "$#" -ge 2 ] || exit 2
               case "$1" in
                 --socket) save_sock="$2" ;; --boot) save_boot="$2" ;; --pane) save_pane="$2" ;;
                 --ids-before) save_before="$2" ;; --ids-after) save_after="$2" ;;
+                --adopt) save_adopt="$2" ;;
               esac
               shift 2 ;;
         *) echo "usage: roost save [--to FILE] [--trigger NAME]" >&2; exit 2 ;;
@@ -1184,6 +1187,13 @@ case "${1:-up}" in
         . "$ROOST_HOME/scripts/lib/roost-pending.sh"
         roost_pending__server "$save_sock"
         _SOCKET_FLAG="$ROOST_PENDING_FLAG" SOCKET="$ROOST_PENDING_SOCK"
+      fi
+      # A hand-opened pane gets its stable ID first (#247), so this save
+      # records it and the border shows it from the next redraw. Before the
+      # save, and whether or not saving is on: an ID is not a shape. Never
+      # fatal: a pane it cannot stamp is adopted by the next status/whoami.
+      if [ -n "$save_adopt" ]; then
+        roost_pane_id_adopt t "$save_adopt" "$save_boot" >/dev/null 2>&1 || true
       fi
       roost_shape_auto "$_SOCKET_FLAG" "$SOCKET" "$save_trigger" "$save_pane" \
         "$save_boot" "$save_before" "$save_after" >/dev/null 2>&1 || true
