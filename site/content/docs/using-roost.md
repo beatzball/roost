@@ -66,6 +66,7 @@ The `prefix a` switcher shows how long each agent has been in its current state,
 
 `prefix a` opens a popup that lists every pane on the server, grouped by session and window. Each agent's state is coloured: red is blocked, magenta is error, yellow is working, cyan is background, green is done. A background row reads `background (2)`, and the `working` filter keeps it, because it is still working.
 
+- **It shows each pane's ID.** A pane row reads `p-k7q-2x9-z %12 api·claude`, the same order as `roost status`. Type part of an ID to find its pane.
 - **It stays current.** The list reloads every two seconds while it is open, so a badge that changes shows up without reopening it.
 - **It shows the screen.** The right-hand side is the screen of the row under the cursor, so you can read what a blocked agent is asking before you jump to it. In a narrow terminal the preview moves below the list.
 - **Type to search**, as before. `Enter` jumps to the row; `Esc` closes the popup.

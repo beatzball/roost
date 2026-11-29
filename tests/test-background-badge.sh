@@ -45,7 +45,13 @@ T set-option -g @roost-glyph-done       "D"
 T set-option -g @roost-glyph-idle       "I"
 
 hold='sh -c "while :; do sleep 5; done"'
-border() { T list-panes -a -F "#{pane_id}|#{E:@roost-pane-border}" | grep "^$1|" | cut -d'|' -f2; }
+# The border shows a pane's stable ID before %N when it has one (#247), and
+# the creation hooks stamp a pane soon after it opens, in the background. So
+# whether a pane here has its ID yet is a race this file does not care about:
+# it tests the badge. The helpers drop the ID, so "G %N" reads the same either
+# way. tests/test-pane-id-labels.sh tests the ID on the border.
+noid() { sed 's/ p-[0-9a-z][0-9a-z][0-9a-z]-[0-9a-z][0-9a-z][0-9a-z]-[0-9a-z] %/ %/'; }
+border() { T list-panes -a -F "#{pane_id}|#{E:@roost-pane-border}" | grep "^$1|" | cut -d'|' -f2 | noid; }
 badge()  { T list-windows -a -F "#{window_id}|#{E:@roost-tab-badge}" | grep "^$1|" | cut -d'|' -f2; }
 busy()   { T list-windows -a -F "#{window_id}|#{E:@roost-tab-busy}"  | grep "^$1|" | cut -d'|' -f2; }
 jget() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
@@ -251,7 +257,7 @@ H source-file "$HERE/tmux/roost.conf"
 H set-option -g @roost-glyph-working W \; set-option -g @roost-glyph-background G
 spid="$(H display -p '#{pid}')"; boot="$(H display -p '#{start_time}-#{pid}')"
 hook() { local p="$1"; shift; env TMUX="$hs,$spid,0" TMUX_PANE="$p" ROOST_RECORD_DIR="$work/rec" "$HOOK" "$@"; }
-hborder() { H list-panes -a -F "#{pane_id}|#{E:@roost-pane-border}" | grep "^$1|" | cut -d'|' -f2; }
+hborder() { H list-panes -a -F "#{pane_id}|#{E:@roost-pane-border}" | grep "^$1|" | cut -d'|' -f2 | noid; }
 pf="$(H new-window -d -P -F '#{pane_id}' 'ENV= exec /bin/sh')"; require_pane "$pf" "fresh pane"
 hook "$pf" blocked </dev/null
 assert_eq "$(H show-options -p -t "$pf" 2>/dev/null | grep -c '^@roost-background')" "0" "#199: a first blocked stamp writes no hold record"

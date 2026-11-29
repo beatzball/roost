@@ -52,6 +52,12 @@ each one with its current tmux number and its role, when set. Uppercase works
 and you can move or leave out the hyphens after the initial `p-`. An invalid
 `p-` address prints `not a valid pane id` and exits `2` before typing anything.
 
+The pane border and the `prefix a` switcher show the ID too, before the tmux
+number: `p-k7q-2x9-z %12 claude`. A pane you open by hand (`prefix -`,
+`prefix _`, `prefix c` or a new session) gets its ID a moment after it opens.
+A pane started with a command of its own, such as `tmux split-window htop`,
+gets one at the next `roost status` or `roost whoami`.
+
 `send`, `read`, `screen`, `wait-done`, `answer`, `close`, `revive`, `forget`,
 `events --pane` and `split -t` all accept a stable ID for a live pane. You can
 still use `%N`, a window name or `session:window.pane` where the command

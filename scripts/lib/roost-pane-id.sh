@@ -157,7 +157,21 @@ roost_pane_id_ensure() {
       [ -e "$ROOST_PANE_ID_BUCKET/$id" ] && continue
       return 1
     fi
-    roost_pane_id__stamp "$tmux_call" "$pane" "$id" "$boot" || return 1
+    if ! roost_pane_id__stamp "$tmux_call" "$pane" "$id" "$boot"; then
+      # Lost a race. Another caller stamped the pane between the read above
+      # and this stamp, and `set-option -o` kept its ID and failed ours: the
+      # creation hook (roost_pane_id_adopt) against `roost whoami` in a pane
+      # opened by hand, or `status` against `whoami`. The pane has ONE ID,
+      # the winner's, so read that one rather than report none. Our reserved
+      # ID stays burned, which is safe. A pane gone or on another boot still
+      # fails here, as it did.
+      id="$("$tmux_call" show-options -pqv -t "$pane" @roost-id 2>/dev/null)" || return 1
+      ROOST_PANE_ID=""
+      [ -n "$id" ] && roost_pane_id_parse "$id" && [ "$id" = "$ROOST_PANE_ID" ] \
+        && roost_pane_id__on_boot "$tmux_call" "$pane" "$boot" && return 0
+      ROOST_PANE_ID=""
+      return 1
+    fi
     if [ -n "$ROOST_PANE_ID" ]; then
       ROOST_PANE_ID_NEW=1
       roost_pane_id__backfill_record "$tmux_call" "$pane" "$ROOST_PANE_ID" "$boot" || true
@@ -165,6 +179,38 @@ roost_pane_id_ensure() {
     fi
   done
   return 1
+}
+
+# Adopt one pane a person opened by hand: TMUX_CALL PANE BOOT. The creation
+# hooks in tmux/roost.conf call it through `roost save --auto --adopt`, in
+# the background, right after the pane opens (#247).
+#
+# Only a pane that runs the default shell is adopted: no command, or
+# default-command as tmux prints it back (bare, or in double quotes when it
+# holds a space or a quote; measured on tmux 3.6). Every pane roost makes
+# with a command of its own assigns its ID itself, and two of them must not
+# get a fresh one first. A pane `roost revive` opens with `exec sleep 60`
+# then takes its OLD ID through roost_pane_id_restore, whose `set-option -o`
+# would keep a fresh ID this hook had already stamped. A placing placeholder
+# from `roost restore` is skipped by roost_pane_id_ensure itself. A
+# default-command that tmux escapes ($, a backslash, a double quote) never
+# matches, so such a pane waits for `roost status` or `roost whoami`, as
+# every pane did before.
+#
+# One read gives the boot, the pane, the stored ID and that test, so a late
+# hook from an earlier server on the same socket, or a pane already stamped
+# by `roost spawn` or `roost split`, costs one tmux call and stamps nothing.
+# The stamp itself is roost_pane_id_ensure's, with the boot: it re-reads the
+# pane's own option and stamps with -o on the server's queue, so a race with
+# spawn's own stamping keeps one ID and never reuses one.
+roost_pane_id_adopt() {
+  local tmux_call="$1" pane="$2" boot="$3" row
+  [[ "$pane" =~ ^%[0-9]+$ ]] && [[ "$boot" =~ ^[0-9]+-[0-9]+$ ]] || return 1
+  row="$("$tmux_call" display-message -p -t "$pane" \
+    '#{start_time}-#{pid} #{pane_id} #{@roost-id}|#{||:#{==:#{pane_start_command},},#{||:#{==:#{pane_start_command},#{default-command}},#{==:#{pane_start_command},"#{default-command}"}}}' \
+    2>/dev/null)" || return 1
+  [ "$row" = "$boot $pane |1" ] || return 0
+  roost_pane_id_ensure "$tmux_call" "$pane" "" "$boot"
 }
 
 roost_pane_id_remember() {
