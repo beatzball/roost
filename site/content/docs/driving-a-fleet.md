@@ -19,6 +19,8 @@ roost wait-done api 300          # ...with a 5-minute timeout
 
 Targets are `[SESSION:]WINDOW` — a bare name (`api`) resolves against the default `main` session; qualify it (`roost send b:api …`, or by index `b:2`) to reach an agent in another session.
 
+A target that matches no pane, window or session exits `2` with one line, `roost send: no such target 'apu'`, and nothing is typed, read or closed. This is true for every command that takes a target. It also catches an empty variable in a script: `roost send "$w" "update the changelog"` with `$w` empty in zsh makes the message the target, and that target matches nothing.
+
 Combine them to orchestrate parallel work:
 
 ```sh

@@ -149,12 +149,14 @@ assert_eq "$("$ROOST" read --turn 1 "$pg" 2>/dev/null)" "GONE ONE" "read --turn 
 assert_eq "$("$ROOST" read --json "$pg" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["source"], d["state"], d["turn"], d["text"])')" \
   "record None 2 GONE TWO" "--json on a closed pane: source record, state null"
 
-# A closed pane that never had a record keeps today's failure exactly.
+# A closed pane that never had a record is a target that matches nothing
+# (#268): exit 2 and the one line every target verb gives. It used to fall
+# through to the screen, where capture-pane failed with tmux's own error.
 pn="$(new_pane)"; require_pane "$pn" "gone pane, no record"
 tmux -S "$s" kill-pane -t "$pn"
 "$ROOST" read "$pn" >/dev/null 2>"$work/err"; rc=$?
-assert_eq "$rc" 1 "a closed pane with no record still fails"
-assert_contains "$(cat "$work/err")" "no recorded reply for '$pn'" "...with today's notice"
+assert_eq "$rc" 2 "a closed pane with no record fails as no such target"
+assert_eq "$(cat "$work/err")" "roost read: no such target '$pn'" "...with that one line"
 
 # --- 5. the per-pane bound, and a pruned turn is reported -------------------
 
@@ -339,7 +341,7 @@ printf 'x\n' > "$(recdir "$pm")/schema"
 tmux -S "$s" kill-pane -t "$pm"
 "$ROOST" read "$pm" >/dev/null 2>"$work/err"; rc=$?
 assert_contains "$(cat "$work/err")" "is unreadable (schema: x) — ignored." "a closed pane with a malformed record warns"
-assert_contains "$(cat "$work/err")" "no recorded reply for '$pm'" "...then fails exactly as a closed pane with no record does"
+assert_contains "$(cat "$work/err")" "roost read: no such target '$pm'" "...then fails exactly as a closed pane with no record does"
 
 # --- 11. liveness: live, closed, restarted, gone, and a reused pid ----------
 
