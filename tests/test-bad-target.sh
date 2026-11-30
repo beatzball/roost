@@ -6,7 +6,7 @@
 # FALL BACK: for a window that does not exist tmux answers for the current
 # pane, exit 0 (measured on 3.4 and 3.6; see roost_target_lookup in bin/roost).
 # So `roost send typo hello` typed into the pane the person was looking at,
-# and `roost send "$tgt" "$msg"` with an empty $tgt in zsh, which drops the
+# and `roost send $tgt "$msg"` with an empty, unquoted $tgt in zsh, which drops the
 # word, sent the message as TGT and a bare Enter to that pane.
 #
 # Every case here runs from INSIDE a planted pane: TMUX and TMUX_PANE name
@@ -212,3 +212,72 @@ T kill-pane -t "$gone"
 out="$(inside "$ROOST" read "$gone" 2>"$work/err")"; rc=$?
 assert_eq "$rc" 0 "read of a gone %N with a record: exit 0"
 assert_eq "$out" REPLY-GONE "read of a gone %N with a record: its last reply"
+
+# --- 3. window names with a dot, and `$` words (fix round 1) -----------------
+# roost names a window after its folder, so `next.js` and `roosting.dev` are
+# ordinary names. tmux reads `main:next.js` as window `next`, pane `js`, and
+# the strict lookup misses it; the exact-name fallback in roost_target_check
+# finds the window. A `$` and a digit is a session id; any other `$` word is
+# a window name in `main`, and a bare `$` is tmux's "end window".
+nextjs="$(T new-window -d -P -F '#{pane_id}' -t main: -n next.js "$(logger nextjs)")"
+rdev="$(T new-window -d -P -F '#{pane_id}' -t main: -n roosting.dev "$(logger rdev)")"
+md0="$(T new-window -d -P -F '#{pane_id}' -t main: -n multi.dot "$(logger md0)")"
+md1="$(T split-window -d -P -F '#{pane_id}' -t "$md0" "$(logger md1)")"
+T select-pane -t "$md1"
+dup1="$(T new-window -d -P -F '#{pane_id}' -t main: -n dup.x "$(logger dup1)")"
+dup2="$(T new-window -d -P -F '#{pane_id}' -t main: -n dup.x "$(logger dup2)")"
+money="$(T new-window -d -P -F '#{pane_id}' -t main: -n '$money' "$(logger money)")"
+closeme="$(T new-window -d -P -F '#{pane_id}' -t main: -n close.me 'ENV= HISTFILE=/dev/null exec /bin/sh -i')"
+# Created last, so it has the highest index: tmux's `$` window.
+endwin="$(T new-window -d -P -F '#{pane_id}' -t main: -n endwin "$(logger endwin)")"
+for p in "$nextjs" "$rdev" "$md0" "$md1" "$dup1" "$dup2" "$money" "$closeme" "$endwin"; do
+  require_pane "$p" "round-1 fixture pane"
+done
+# A reply for `read roosting.dev`, with no badge left, so a send returns.
+turn "$rdev" REPLY-RDEV
+T set-option -pu -t "$rdev" @agent_state
+T set-option -pu -t "$rdev" @agent_since
+sleep 0.3
+base="$(snap)"
+
+hit next.js nextjs
+hit main:next.js nextjs
+hit =main:=next.js nextjs
+hit roosting.dev rdev
+hit main:roosting.dev rdev
+hit multi.dot md1
+hit '$' endwin
+hit 'main:$' endwin
+hit '$money' money
+hit "$other_sid" far
+hit "$other_sid:" far
+assert_eq "$(logged md0)" "" "multi.dot: its other pane got nothing"
+assert_eq "$(inside "$ROOST" read roosting.dev 2>/dev/null)" REPLY-RDEV "read roosting.dev: that window's reply"
+assert_eq "$(inside "$ROOST" read main:roosting.dev 2>/dev/null)" REPLY-RDEV "read main:roosting.dev: that window's reply"
+inside "$ROOST" screen next.js >/dev/null 2>"$work/err"; rc=$?
+assert_eq "$rc" 0 "screen next.js: exit 0 [$(head -1 "$work/err")]"
+
+# Two windows with one exact name are a miss, not a guess.
+miss send dup.x hello
+miss send main:dup.x hello
+assert_eq "$(logged dup1)$(logged dup2)" "" "dup.x: neither window got anything"
+
+# close by a dotted window name ends that window's pane and no other.
+sleep 0.3
+T set-option -p -t "$closeme" @agent_state done
+T set-option -p -t "$closeme" @roost-harness claude
+inside "$ROOST" close close.me 5 >/dev/null 2>"$work/err"; rc=$?
+assert_eq "$rc" 0 "close close.me: exit 0 [$(head -1 "$work/err")]"
+T list-panes -a -F '#{pane_id}' | grep -qx "$closeme"; assert_eq "$?" 1 "close close.me: that pane is gone"
+T list-panes -a -F '#{pane_id}' | grep -qx "$planted"; assert_true $? "close close.me: the planted pane is still there"
+
+# split -t: a miss makes no pane; a dotted window name splits that window.
+npanes() { T list-panes -a -F '#{pane_id}' | wc -l | tr -d ' '; }
+before="$(npanes)"
+inside "$ROOST" split -t typo sleep 30 >/dev/null 2>"$work/err"; rc=$?
+assert_eq "$rc" 2 "split -t typo: exit 2"
+assert_eq "$(cat "$work/err")" "roost split: no such target 'typo'" "split -t typo: the one stderr line"
+assert_eq "$(npanes)" "$before" "split -t typo: no pane was made"
+new="$(inside "$ROOST" split -t next.js sleep 30 2>"$work/err")"; rc=$?
+assert_eq "$rc" 0 "split -t next.js: exit 0 [$(head -1 "$work/err")]"
+assert_eq "$(T display-message -p -t "$new" '#{window_name}' 2>/dev/null)" next.js "split -t next.js: the new pane is in next.js"

@@ -432,8 +432,11 @@ offer_end() {
 #
 # $N joined the verbatim forms with #268. Before, `$1` became `main:$1`, a
 # window called "$1" that does not exist, and display-message's fallback
-# (below) sent the verb to the current pane instead of session $1's.
-target() { case "$1" in @*|%*|\$*|*:*) printf '%s' "$1" ;; *) printf '%s:%s' "$DEFAULT_SESSION" "$1" ;; esac; }
+# (below) sent the verb to the current pane instead of session $1's. Only a
+# `$` and a DIGIT: a bare `$` is tmux's "end window" token (`main:$`), and
+# a window may be called `$HOME` or `$money`. Those stay window names in
+# the default session, as before (fix round 1).
+target() { case "$1" in @*|%*|\$[0-9]*|*:*) printf '%s' "$1" ;; *) printf '%s:%s' "$DEFAULT_SESSION" "$1" ;; esac; }
 
 # roost_target_lookup TGT FORMAT -> FORMAT expanded for the pane TGT names;
 # exit 1, nothing printed, when TGT names no pane (#268).
@@ -451,7 +454,7 @@ target() { case "$1" in @*|%*|\$*|*:*) printf '%s' "$1" ;; *) printf '%s:%s' "$D
 #   %99999, @99999, $9999, nosuch:x     empty formats, exit 0
 #
 # So `roost send typo hello` typed into the current pane and exited 0. And
-# because `roost send "$tgt" "$msg"` with an empty $tgt in zsh drops the
+# because `roost send $tgt "$msg"` with an empty, unquoted $tgt in zsh drops the
 # word, the message became TGT and a bare Enter went to the current pane.
 #
 # capture-pane uses the same tmux lookup with failure ALLOWED, so it fails
@@ -481,7 +484,22 @@ roost_target_lookup() {
 # roost_target_check VERB RAW [GONE_OK [verbatim [NOTE]]] -> exit 1 (the verb exits 2) when
 # RAW, already through resolve_was, names no pane, window or session; the
 # one stderr line is `roost VERB: no such target 'RAW'` (#268). On success
-# RT_PANE is the pane the target names now.
+# RT_TARGET is the tmux target the verb acts on, and RT_PANE the pane it
+# names now.
+#
+# RT_TARGET is the target exactly as before whenever the strict lookup finds
+# it. Only when that fails is a WINDOW NAME WITH A DOT tried (fix round 1):
+# roost names windows after their folder (`next.js`, `roosting.dev`) and
+# `spawn NAME` takes dots, but tmux reads `main:next.js` as window `next`,
+# pane `js`. display-message used to reach the right window by accident,
+# matching `next` as a prefix of `next.js`; the strict lookup refuses it.
+# So the window part, after the FIRST colon, is compared as a whole string
+# with every window name in that session. Exactly one match: RT_TARGET is
+# that window's @id, which stays a WINDOW target for the verbs that list a
+# window's panes (answer, close, wait-done). None, or two windows with that
+# exact name: a miss. Compared in shell, not with a tmux filter, because a
+# name can hold `,` `}` or `#`. One leading `=` on the window part is
+# allowed, as tmux allows it (`=main:=next.js`).
 #
 # Every verb that takes a target calls this right after resolve_was, so one
 # place decides what "no such target" means. A stable id is resolved and
@@ -494,18 +512,49 @@ roost_target_lookup() {
 # display-message answered for with the current pane.
 #
 # `verbatim` looks RAW up as typed rather than through target(), for the one
-# caller that hands tmux the word as typed (`split --from`). NOTE, when
+# caller that hands tmux the word as typed (`split -t`). NOTE, when
 # given, follows the line after a colon, for a verb whose miss means more
 # than a typo (wait-done and close: a pane that closed is gone too).
 roost_target_check() {
   local verb="$1" raw="$2" gone_ok="${3:-0}" tgt note="${5:+: $5}"
+  local sess win rows row found="" nfound=0
   RT_PANE="" RT_GONE=0 RT_MISSING=0
-  [ -z "${RW_STABLE_ID:-}" ] || return 0
   if [ "${4:-}" = verbatim ]; then tgt="$raw"; else tgt="$(target "$raw")"; fi
+  RT_TARGET="$tgt"
+  [ -z "${RW_STABLE_ID:-}" ] || return 0
   if RT_PANE="$(roost_target_lookup "$tgt" '#{pane_id}')"; then
     case "$RT_PANE" in %[0-9]*) return 0 ;; esac
   fi
   RT_PANE=""
+  # The exact-name fallback above. A target with no colon has no session
+  # part: only `split -t NAME` (verbatim) hands tmux one, and tmux reads a
+  # bare window against the current session, which list-windows with no -t
+  # reads too.
+  case "$tgt" in
+    *:*) sess="${tgt%%:*}"; win="${tgt#*:}" ;;
+    *) sess=""; win="$tgt" ;;
+  esac
+  win="${win#=}"
+  case "$tgt" in
+    *:*) ;;
+    *) [ "${4:-}" = verbatim ] || win="" ;;
+  esac
+  if [ -n "$win" ]; then
+    if [ -n "$sess" ]; then
+      rows="$(t list-windows -t "$sess" -F '#{window_id} #{window_name}' 2>/dev/null || true)"
+    else
+      rows="$(t list-windows -F '#{window_id} #{window_name}' 2>/dev/null || true)"
+    fi
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      [ "${row#* }" = "$win" ] || continue
+      found="${row%% *}"; nfound=$((nfound + 1))
+    done <<< "$rows"
+    if [ "$nfound" = 1 ] && RT_PANE="$(roost_target_lookup "$found" '#{pane_id}')"; then
+      case "$RT_PANE" in %[0-9]*) RT_TARGET="$found"; return 0 ;; esac
+    fi
+    RT_PANE=""
+  fi
   case "$raw" in
     *:*|*.*) ;;
     %[0-9]*) if [ "$gone_ok" = 1 ]; then RT_GONE=1; return 0; fi ;;
@@ -1563,7 +1612,7 @@ case "${1:-up}" in
     # the point of this verb.
     roost_target_check revive "$RW_TARGET" 1 || exit 2
     roost_target_require revive
-    roost_revive "$RW_TARGET" "$(target "$RW_TARGET")" "$rv_force" "$rv_json" "$rv_new" || rv_rc=$?
+    roost_revive "$RW_TARGET" "$RT_TARGET" "$rv_force" "$rv_json" "$rv_new" || rv_rc=$?
     exit "$rv_rc"
     ;;
   help|--help|-h)
@@ -1732,6 +1781,8 @@ case "${1:-up}" in
       # as typed (#268). split-window's own lookup cannot fall back, so this
       # only turns tmux's "can't find" exit 1 into the verbs' exit 2.
       roost_target_check split "$from" 0 verbatim || exit 2
+      # A dotted window name is split at the right place only as an @id.
+      from="$RT_TARGET"
     fi
     resolve_tmux_targets split 'bdfhIvPZc:e:F:l:p:t:' "$@" || exit 2
     roost_placement_check_view split || exit 2
@@ -2302,7 +2353,7 @@ JSON
       # pane again with the same strict lookup, and that is the pane the keys
       # go to, so a window closed between the two cannot redirect them.
       roost_target_check send "$raw" || exit 2
-      tgt="$(target "$raw")"
+      tgt="$RT_TARGET"
     fi
 
     # ONE SEND PER TARGET AT A TIME (#175). Two `roost send`s running at once
@@ -3854,7 +3905,7 @@ JSON
     # is a pane id that came back, not a zero exit.
     resolve_was answer "$raw" || exit 2; raw="$RW_TARGET"
     roost_target_check answer "$raw" || exit 2
-    tgt="$(target "$raw")"
+    tgt="$RT_TARGET"
     pane="" dead=""
     case "$tgt" in
       %*)
@@ -4437,7 +4488,7 @@ EOF
     # the pane the check found, so a window that closes meanwhile cannot hand
     # the read to another pane.
     roost_target_check read "$raw" 1 || exit 2
-    tgt="$(target "$raw")"
+    tgt="$RT_TARGET"
     if [ -n "$RT_PANE" ]; then tgt="$RT_PANE"; fi
     roost_target_require read
     # --turn N: one kept turn, from the record only (#42). It never falls back
@@ -4920,7 +4971,7 @@ EOF
     # came from display-message, which answered for the current pane. The
     # pane the check found is the one read.
     roost_target_check screen "$raw" || exit 2
-    tgt="$(target "$raw")"
+    tgt="$RT_TARGET"
     if [ -n "$RT_PANE" ]; then tgt="$RT_PANE"; fi
     if [ "$json" -eq 1 ]; then
       . "$ROOST_HOME/scripts/lib/roost-jsonout.sh"
@@ -5277,6 +5328,9 @@ EOF
     if ! roost_target_check wait-done "$raw" 0 '' "it is gone, or never existed: roost cannot tell an agent that finished and closed its pane from one that died"; then
       wd_exit 2 gone "" ""
     fi
+    # The form to watch: unchanged on a strict hit, a window's @id for a
+    # dotted window name (roost_target_check).
+    tgt="$RT_TARGET"
     # turn_reached -> 0 when there is nothing to wait for beyond the badge, or
     # when turn N has been recorded. One stat(2), no fork, no tmux call: it runs
     # on every quarter-second pass.
@@ -5808,7 +5862,7 @@ EOF
         exit 1
         ;;
       *)
-        tgt="$(target "$2")"
+        tgt="$RT_TARGET"
         if ! record_for "$2" "$tgt" || ! roost_record_is_record "$RF_DIR"; then
           roost_target_require forget
           echo "roost forget: no record for '$2'." >&2
@@ -6124,7 +6178,7 @@ EOF
     # The same refusal as every target verb (#268), before anything is
     # looked at. The checks below stay: a pane can still go between them.
     roost_target_check close "$raw" 0 '' "it is gone, or never existed" || exit 2
-    tgt="$(target "$raw")"
+    tgt="$RT_TARGET"
     roost_target_require close
     # Step 1. A %N is matched by id out of `list-panes -a`, as wait-done's
     # snapshot does and for its reason: tmux 3.6 answers display-message for a

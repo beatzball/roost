@@ -22,10 +22,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `roost <command>: no such target '<TGT>'`, and nothing is typed, read
   or closed. Before, a window name that did not exist reached the pane
   you were in: `roost send typo hello` typed `hello` there and exited
-  `0`, and `roost send "$tgt" "$msg"` with `$tgt` empty in zsh sent a
-  bare Enter there. `read` printed that pane's reply, and `forget`
+  `0`, and `roost send $tgt "$msg"` with `$tgt` empty and unquoted in
+  zsh, which drops the word, sent a bare Enter there. `read` printed that pane's reply, and `forget`
   removed its record. This covers `send`, `read`, `screen`, `answer`,
-  `wait-done`, `close`, `revive`, `forget` and `split --from`.
+  `wait-done`, `close`, `revive`, `forget` and `split -t`. A window
+  name with a dot, such as `next.js`, still reaches that window.
 - A session id such as `$1` now reaches that session's current pane.
   Before, roost read it as a window called `$1` in `main`.
 
