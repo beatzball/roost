@@ -181,7 +181,9 @@ Exit codes tell you WHAT to do next, so branch on `$?`:
   with exit 9 by design. Tell the human which pane is blocked and on what
   (`roost status --json` has its `dialog`), and let them answer it.
 - **exit 2** — the target itself is bad (doesn't exist, or its pane is dead).
-  Re-resolve it: check `roost status` or the id you captured.
+  Re-resolve it: check `roost status` or the id you captured. A target that
+  matches nothing says `no such target '<TGT>'` on every command, and
+  nothing was typed, read or closed.
 - **exit 1** — delivery to a valid target failed: either the text never
   reached the pane (the paste itself failed, e.g. the pane died mid-send) or it
   was pasted but never left the input line even after retrying extra Enters

@@ -16,6 +16,27 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.2]
+
+A target that matches nothing is now refused. Before, a typo in a
+window name reached the pane you were in, so text could land in the
+wrong place.
+
+### Fixed
+
+- A target that matches nothing now exits `2` with one line,
+  `roost <command>: no such target '<TGT>'`, and nothing is typed, read
+  or closed. Before, a window name that did not exist reached the pane
+  you were in: `roost send typo hello` typed `hello` there and exited
+  `0`, and `roost send $tgt "$msg"` with `$tgt` empty and unquoted in
+  zsh, which drops the word, sent a bare Enter there. `read` printed
+  that pane's reply, and `forget` removed its record. This covers
+  `send`, `read`, `screen`, `answer`, `wait-done`, `close`, `revive`,
+  `forget` and `split -t`. A window name with a dot, such as
+  `next.js`, still reaches that window.
+- A session id such as `$1` now reaches that session's current pane.
+  Before, roost read it as a window called `$1` in `main`.
+
 ## [0.14.1]
 
 You can now see each pane's stable ID where you work. The pane border

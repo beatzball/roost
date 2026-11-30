@@ -105,13 +105,11 @@ roost read: no recorded reply for '%4' — showing the pane's screen instead.
 roost read: (that pane has no roost adapter, or its turn has not finished; roost screen reads the screen without this notice)
 
 === read %99 (no such pane)
-rc=1
+rc=2
 --- stdout 0 bytes
 
---- stderr 226 bytes
-roost read: no recorded reply for '%99' — showing the pane's screen instead.
-roost read: (that pane has no roost adapter, or its turn has not finished; roost screen reads the screen without this notice)
-can't find pane: %99
+--- stderr 33 bytes
+roost read: no such target '%99'
 
 === read --bogus %0
 rc=1
@@ -176,11 +174,11 @@ rc=1
 --- stderr 0 bytes
 
 === screen %99 (no such pane)
-rc=1
+rc=2
 --- stdout 0 bytes
 
---- stderr 21 bytes
-can't find pane: %99
+--- stderr 35 bytes
+roost screen: no such target '%99'
 
 === screen -5
 rc=1
