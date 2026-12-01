@@ -1410,10 +1410,7 @@ it badges `$TMUX_PANE` (right for a single codex pane whose codex started the
 server, and that pane's `blocked` is what keeps `roost send` out of its
 dialog), and writes no dialog record and no identity. Review round 1 of #145
 tried "no badge at all" there and reverted it: it took `blocked` away from the
-common single-pane case. The same round made the test match the server's real
-command line (`codex app-server ... --listen ...`) instead of the text
-`app-server` anywhere, which had taken a TUI whose prompt or `-C` path held
-that text for the server. Live check on 0.171.0: two plain `codex` panes
+common single-pane case. Live check on 0.171.0: two plain `codex` panes
 started through the shim each badged their own pane.
 
 **What it costs, and what is left.**
@@ -1433,6 +1430,13 @@ started through the shim each badged their own pane.
   value options, to tell a value from a subcommand; an option added later is
   read as the start of a prompt, which still adds the flag to what is an
   interactive launch anyway.
+- **A codex TUI whose own argv holds the text `app-server` is taken for the
+  shared server (#303).** The adapter skips the dialog record and identity
+  when its parent's command line contains `app-server` anywhere, so
+  `codex --no-daemon 'fix the app-server crash'` or `codex -C
+  ~/src/web-app-server` badges but records neither. A strict match was tried
+  in review round 1 and reverted in round 2: real server shapes it missed
+  would have written one session's identity onto another pane.
 
 ### A codex pane's 💥 error is inferred, and some dead turns still read ✅ done
 

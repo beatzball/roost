@@ -331,7 +331,10 @@ else
     w_codex="$(command -v codex 2>/dev/null || true)"
     if [ -n "$w_codex" ] && [ -f "$(dirname "$w_codex")/.roost-shim" ]; then
       if [ -z "${ROOST_NO_SHIM:-}" ]; then
-        ok "codex in this pane runs through roost's shim — an interactive codex starts with --no-daemon, so each codex pane badges itself"
+        # Only what is known from here: the shim is what `codex` finds. Whether
+        # it adds --no-daemon depends on the codex behind it (an older one
+        # passes through unchanged), which doctor does not ask (review round 2).
+        ok "codex in this pane runs through roost's shim"
       else
         note "ROOST_NO_SHIM is set here — a codex started from this shell uses codex's shared server: badges as before #145, right only for a single codex pane that started that server (#297)"
       fi

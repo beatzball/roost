@@ -201,23 +201,16 @@ assert_eq "$(tailw | cut -d' ' -f1-3)" "codex permission 0" "codex: its command 
 assert_eq "$(opt @roost-blocked-on)" "Bash: mkdir cxdir-a1" "codex: ...and what it is about (the description was Claude's only)"
 assert_eq "$(opt @roost-transcript)" "" "codex: ...and no transcript, which only a Claude transcript reader would read"
 # Under codex's shared app-server the pane is not known (#145): the flagless
-# stamp, as before, and no record. The same stand-in parent as test-identity:
-# compiled, so `ps` shows the server's real shape (tests/lib.sh says why).
+# stamp, as before, and no record. The same stand-in parent as test-identity.
 mkdir -p "$sdir/bin"
-if roost_test_codex_parent "$sdir/bin"; then
-  reset
-  printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" ROOST_TEST_HOOK="$CODEX" ROOST_TEST_EVENT=PermissionRequest \
-    "$sdir/bin/codex" app-server --listen unix:// --managed-daemon
-  assert_eq "$(pstate)|$(pdialog)|$(opt @roost-blocked-on)" "blocked||" "codex under its shared app-server: badged, with no record and no description"
-  # A TUI whose prompt holds the text "app-server" is not the server (#145
-  # review round 1): its dialog is recorded.
-  reset
-  printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" ROOST_TEST_HOOK="$CODEX" ROOST_TEST_EVENT=PermissionRequest \
-    "$sdir/bin/codex" --no-daemon 'fix the app-server crash'
-  assert_eq "$(tailw | cut -d' ' -f1-2)" "codex permission" "a codex TUI whose prompt says app-server still records its dialog"
-else
-  echo '  SKIP: the codex parent stand-in needs a C compiler'
-fi
+cat > "$sdir/bin/app-server" <<EOF
+#!/usr/bin/env bash
+"$CODEX" "\$@"
+EOF
+chmod +x "$sdir/bin/app-server"
+reset
+printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" "$sdir/bin/app-server" PermissionRequest
+assert_eq "$(pstate)|$(pdialog)|$(opt @roost-blocked-on)" "blocked||" "codex under its shared app-server: badged, with no record and no description"
 reset
 printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" bash -c '"$0" PermissionRequest' "$CODEX"
 assert_eq "$(tailw | cut -d' ' -f1-2)" "codex permission" "(control) the same payload through an ordinary parent does record it"

@@ -45,8 +45,11 @@ agent starts. It does this without editing your own config files.
   command runs exactly as you typed it. codex's hooks themselves still come
   from `roost install`.
 
-  `roost spawn`, `roost split`, `roost revive` and `roost restore` always go
-  through the shim. A `codex` you **type** in a pane may not: a pane's shell
+  With roost's wiring on, `roost spawn`, `roost split`, `roost revive` and
+  `roost restore` go through the shim — unless your shell's startup files put
+  codex's own directory ahead of it again (for example a `brew shellenv` line
+  in `~/.zshenv`, which the shell that `roost spawn NAME "codex"` starts
+  reads). A `codex` you **type** in a pane often does not: a pane's shell
   is a login shell, and on a Mac with Homebrew your `~/.zprofile` usually runs
   `brew shellenv`, which puts Homebrew's codex ahead of roost's shims. That
   codex uses the shared server and badges as it did before: right when it is

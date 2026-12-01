@@ -638,10 +638,16 @@ assert_contains "$out" "! claude in this pane resolves to $B/real/claude, not ro
 mkdir -p "$B/cxreal"; printf '#!/bin/sh\nexit 0\n' > "$B/cxreal/codex"; chmod +x "$B/cxreal/codex"
 out="$(doc "$HERE/shims:$B/cxreal:$B/real:$OC1STUB:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
 assert_contains "$out" "✓ codex in this pane runs through roost's shim" "doctor: codex resolves to roost's shim → ok"
+assert_lacks "$out" "starts with --no-daemon" \
+  "doctor: ...and the ✓ does not promise --no-daemon (the shim passes an older codex through)"
 out="$(doc "$B/cxreal:$HERE/shims:$B/real:$OC1STUB:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
 assert_contains "$out" "! codex in this pane resolves to $B/cxreal/codex, not roost's shim — it uses codex's shared server" \
   "doctor: a codex ahead of the shim (a login shell's Homebrew line) → warn with the path that won"
 assert_contains "$out" "start codex with --no-daemon" "doctor: ...and the warning says how to fix it"
+out="$(doc "$HERE/shims:$B/cxreal:$B/real:$OC1STUB:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_NO_SHIM=1 ROOST_WIRING_DIR="$W")"
+assert_contains "$out" "· ROOST_NO_SHIM is set here — a codex started from this shell uses codex's shared server" \
+  "doctor: codex through the shim but ROOST_NO_SHIM set → a note that it uses the shared server"
+assert_lacks "$out" "✓ codex in this pane runs through roost's shim" "doctor: ...and no ✓ for the codex shim then"
 # No real codex: tmux's own directory is left off, because Homebrew keeps a
 # real codex beside tmux; doctor reads the switch through ROOST_TMUX.
 out="$(doc "$HERE/shims:$B/real:$OC1STUB:/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"

@@ -191,12 +191,14 @@ it. `--json` prints the same as one document on stdout:
 
 **codex.** When more than one codex pane is resumed, the report says
 `N codex panes resumed; with roost's wiring on each badges its own pane,
-without it their badges all land on the first (%M) (#145)`. With roost's
-wiring on (the default), each resume runs through roost's codex shim, which
-starts it with `--no-daemon`, so each resumed codex badges its own pane.
-With wiring off, a resumed codex joins codex's shared background server,
-which reports every codex's state as the first one's, so their badges all
-show on that pane.
+without it their badges are wrong or missing (first: %M) (#145)`. With
+roost's wiring on (the default), each resume runs through roost's codex shim,
+which starts it with `--no-daemon`, so each resumed codex badges its own pane
+— unless your shell's startup files put codex's own directory ahead of the
+shim. With wiring off, a resumed codex joins codex's shared background
+server, which reports every codex's state as whichever codex started it, or
+as no pane when it was started elsewhere, so their badges are wrong or
+missing.
 
 ### Which save a restore picks
 

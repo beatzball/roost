@@ -25,9 +25,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   second pane's state, and the second showed nothing. Now roost's new
   codex shim adds `--no-daemon` when codex starts interactively
   (`codex`, `codex resume`, `codex fork`) in a pane whose `PATH` puts
-  roost's shims first: `roost spawn`, `roost split`, `roost revive`,
-  `roost restore`, and a shell with no startup file that moves another
-  codex ahead. Every other codex command runs as you typed it, and so
+  roost's shims first: with roost's wiring on, `roost spawn`, `roost
+  split`, `roost revive`, `roost restore`, and a shell with no startup
+  file that moves another codex ahead. Every other codex command runs as you typed it, and so
   does a codex too old to have the flag. Such a codex is not on the
   shared server, so `codex queue` and codex's remote control cannot
   reach it.
