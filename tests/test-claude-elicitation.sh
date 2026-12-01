@@ -92,8 +92,8 @@ PY
 cmd() { cat "$work/cmd.$1"; }
 assert_eq "$(cmd Elicitation)" "$HOOK blocked --elicitation-hook" \
   "roost hooks claude wires Elicitation to blocked --elicitation-hook"
-assert_eq "$(cmd ElicitationResult)" "$HOOK working" \
-  "roost hooks claude wires ElicitationResult to a plain working"
+assert_eq "$(cmd ElicitationResult)" "$HOOK working --elicitation-result-hook" \
+  "roost hooks claude wires ElicitationResult to working --elicitation-result-hook"
 assert_eq "$(cat "$work/matcher.Notification")" "permission_prompt|elicitation_dialog|elicitation_url_dialog" \
   "the Notification matcher takes both form types beside permission_prompt"
 assert_eq "$(cmd PermissionRequest)" "$HOOK blocked --permission-request-hook" \
@@ -296,6 +296,9 @@ assert_eq "$(keys a)" "" "no key reached the form in this whole section"
 T kill-window -t "$p"
 
 # --- 7. a form seen only through its Notification (an older Claude) --------
+# No Elicitation hook ran, so there is no dialog record: no kind, and `roost
+# answer` refuses with its generic line for a dialog it cannot name, not the
+# form's own line. The form kind and that line come from the Elicitation hook.
 for t in form url; do
   p="$(new_form "n$t")"; require_pane "$p" "the $t notification pane"
   working "$p"
@@ -360,6 +363,60 @@ if command -v jq >/dev/null 2>&1; then
 else
   echo "  SKIP: jq not available, so the jq reader is not run here"
 fi
+
+# --- 9b. a form inside a HELD turn keeps the hold (flock round 1 on #106) ----
+# A held turn: a Stop whose background_tasks still lists a running item keeps
+# the pane at working, with a hold record "<stamp> N" and its owner
+# "<stamp> <session>" (#97, #188). A form in that turn stamps blocked and
+# ElicitationResult stamps working: both move @agent_since, so the hold has to
+# move with them, as it does through a permission dialog. With a plain
+# `working` it stayed on the old stamp: `read --json` lost `background`, an
+# empty release Stop lost the main reply and its turn file, and a SessionEnd
+# left the pane working. The calls are MORE THAN A SECOND apart: stamps are
+# whole seconds, and equal ones hide the bug. A permission dialog is the
+# control, the same sequence through PermissionRequest and PostToolUse.
+FIX="$HERE/tests/fixtures"
+boot="$(T display -p '#{start_time}-#{pid}')"
+SHELL1="$(cat "$FIX/claude-stop-bg-shell.json")"
+SEND="$(cat "$FIX/claude-session-end.json")"
+edit() { python3 -c 'import json,sys
+d=json.loads(sys.argv[1]); exec(sys.argv[2]); print(json.dumps(d))' "$1" "$2"; }
+UPS_H="$(edit "$SEND" 'd["hook_event_name"]="UserPromptSubmit"; d["prompt"]="hello"; d["permission_mode"]="default"; del d["reason"]')"
+recdir() { printf '%s/%s/%s' "$ROOST_RECORD_DIR" "$boot" "${1#%}"; }
+held_dialog() { # held_dialog PANE form|permission
+  printf '%s' "$UPS_H" | env TMUX="$s,$spid,0" TMUX_PANE="$1" "$HOOK" working --prompt-hook
+  edit "$SHELL1" "d['last_assistant_message']='MAIN-ANSWER'" | env TMUX="$s,$spid,0" TMUX_PANE="$1" "$HOOK" done --stop-hook
+  sleep 1.1
+  if [ "$2" = form ]; then fire "$1" Elicitation "$ELICIT"; else fire "$1" PermissionRequest "$BASH_PR"; fi
+  sleep 1.1
+  if [ "$2" = form ]; then fire "$1" ElicitationResult "$RESULT_ACCEPT"; else fire "$1" PostToolUse "$POST"; fi
+  sleep 1.1
+}
+for kind in form permission; do
+  what="a $kind"; [ "$kind" = permission ] && what="control: a permission dialog"
+  p="$(new_form "h$kind")"; require_pane "$p" "the held $kind pane"
+  held_dialog "$p" "$kind"
+  since="$(opt "$p" @agent_since)"
+  assert_eq "$(opt "$p" @agent_state)|$(opt "$p" @roost-background)" "working|$since 1" \
+    "$what inside a held turn: back to working, the hold moved to the new stamp"
+  assert_eq "$(opt "$p" @roost-background-session | cut -d' ' -f1)" "$since" "$what: ...and so did its owner"
+  rj="$(env -u TMUX -u TMUX_PANE "$ROOST" read --json "$p" 2>/dev/null)"
+  assert_eq "$(printf '%s' "$rj" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["background"], d["stale"], d["text"])')" "1 False MAIN-ANSWER" \
+    "$what: read --json keeps background, is not stale, and reads the main reply"
+  # The release: the background work reports back and Claude stops with no reply.
+  printf '{"last_assistant_message":"","background_tasks":[]}' | env TMUX="$s,$spid,0" TMUX_PANE="$p" "$HOOK" done --stop-hook
+  assert_eq "$(opt "$p" @agent_state)|$(opt "$p" @roost-reply)" "done|MAIN-ANSWER" \
+    "$what: an empty release Stop ends the turn and keeps the main reply"
+  assert_eq "$(cat "$(recdir "$p")/replies/000001" 2>/dev/null)" "MAIN-ANSWER" "$what: ...and the turn file holds it"
+  T kill-window -t "$p"
+  # The other ending: Claude exits while the work still runs.
+  p="$(new_form "e$kind")"; require_pane "$p" "the exiting $kind pane"
+  held_dialog "$p" "$kind"
+  printf '%s' "$SEND" | env TMUX="$s,$spid,0" TMUX_PANE="$p" "$HOOK" --session-end-hook
+  assert_eq "$(opt "$p" @agent_state)|$(opt "$p" @roost-ended | cut -d' ' -f2)" "|died" \
+    "$what: SessionEnd releases the held pane, recorded as died"
+  T kill-window -t "$p"
+done
 
 # --- 10. roost doctor names a config wired before this change ---------------
 # Both Claude settings files: the user's own (wired by `roost install`) and the

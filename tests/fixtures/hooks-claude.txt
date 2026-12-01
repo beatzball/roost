@@ -88,7 +88,7 @@
       { "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state blocked --elicitation-hook" } ] }
     ],
     "ElicitationResult": [
-      { "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state working" } ] }
+      { "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state working --elicitation-result-hook" } ] }
     ],
     "Notification": [
       { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",

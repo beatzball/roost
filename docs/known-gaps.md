@@ -1023,16 +1023,25 @@ already allowed (issue #106, 2 of 2 runs). What was not measured:
   transcript check does not clear that: it matches a declined permission
   dialog's three records. `roost send` refuses the pane with exit 3 meanwhile,
   which is the safe side.
-- **A late `elicitation_dialog` Notification.** It arrives about 6.4 s after
-  the form opens. A form closed just before that could, in principle, still
-  have its Notification fire and badge a working pane 🛑 with no form open.
-  For a permission dialog, one answered within the six seconds fires no
-  Notification at all; that was measured, and the same is assumed for a form.
-- **Two dialogs at once.** `ElicitationResult` badges a plain `working`, with
-  no subagent check, so a subagent's form closing while the main agent has a
+- **A late `elicitation_dialog` Notification.** On the 2.1.333 runs it came 6
+  to 12 seconds after the form opened, and two forms answered within about
+  two seconds fired none. A form closed just before its Notification could,
+  in principle, still have it fire and badge a working pane 🛑 with no form
+  open. The rule that a dialog answered in time fires no Notification was
+  measured for a permission dialog (a flat 6.00 s, 2.1.278); for a form it is
+  only what those runs showed.
+- **Two dialogs at once.** `ElicitationResult` badges `working` with no
+  subagent check, so a subagent's form closing while the main agent has a
   DIFFERENT dialog open would clear that dialog's badge. The other choice
   (`--tool-hook`) would keep a subagent's form's badge after the form is gone.
   Neither case was measured.
+- **Deferred, with their issues.** A `roost send` that starts while the pane
+  reads working can still reach a form that opens during the send (#294). The
+  badge edge cases in #295: a clear is not matched to the dialog it closes (two
+  forms; a subagent's result and a permission dialog; the main PostToolUse and
+  a subagent's form); a form answered by the user's own Elicitation hook gets
+  no result and stays 🛑; a URL-mode form leaves a "waiting" dialog open while
+  the pane reads working; a form on a finished pane leaves it working.
 - **`agent_needs_input` is not wired.** Claude 2.1.333 sends it when ANOTHER
   session in its agent list starts waiting (read from the shipped code, not
   driven). The pane whose hook runs has no dialog on it, so badging it would

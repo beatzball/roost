@@ -29,13 +29,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
   form opens, and `ElicitationResult`, which puts the pane back to ⏳
   working when the form closes by a button or by Esc. The `Notification`
   matcher also takes `elicitation_dialog` and `elicitation_url_dialog`,
-  so an older Claude without these hooks still badges, about six seconds
-  late. `wait-done` waits on a form as it waits on a permission dialog,
+  so an older Claude without these hooks still badges, later: on the
+  2.1.333 runs measured, that Notification came 6 to 12 seconds after the
+  form opened. `wait-done` waits on a form as it waits on a permission dialog,
   and the event log records it with the form's message as the reason.
-- `roost status --json` names the form: `dialog.kind` is `elicitation`.
-  `roost answer` still sends nothing to a form and exits `8`, and now says
-  why: *this is an MCP form (an MCP server asked for input). roost has no
-  keys for it; answer it at the pane*.
+- With the `Elicitation` hook, `roost status --json` names the form:
+  `dialog.kind` is `elicitation`. `roost answer` still sends nothing to a
+  form and exits `8`, and now says why: *this is an MCP form (an MCP server
+  asked for input). roost has no keys for it; answer it at the pane*. A
+  form badged only by the `Notification` has no dialog record: `dialog` is
+  `null`, and `roost answer` refuses it with its usual line for a dialog it
+  cannot name.
 - **To get the fix on a machine that is already set up**, run
   `roost upgrade`. Measured on a temporary home with a roost server
   running: it rewrites both Claude settings files that roost writes. Those

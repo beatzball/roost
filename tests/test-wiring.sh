@@ -211,7 +211,7 @@ assert_contains "$got" "SessionEnd"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-st
   "the generated settings carry the SessionEnd entry"
 assert_contains "$got" "Elicitation"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state blocked --elicitation-hook" \
   "the generated settings carry the Elicitation entry"
-assert_contains "$got" "ElicitationResult"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state working" \
+assert_contains "$got" "ElicitationResult"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state working --elicitation-result-hook" \
   "the generated settings carry the ElicitationResult entry"
 assert_contains "$got" "Notification"$'\t'"permission_prompt|elicitation_dialog|elicitation_url_dialog"$'\t'"$HERE/scripts/roost-agent-state blocked --notification-hook" \
   "the generated settings carry the widened Notification matcher"

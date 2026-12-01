@@ -121,7 +121,8 @@ permission_request_hook=0
 # payload reader below is the only place that looks at $elicitation_hook,
 # because a form names an MCP server and a message, not a tool and its input.
 # ElicitationResult, which fires when the form closes by any button or by
-# Escape, is wired to a plain `working` (scripts/lib/roost-hooks.sh says why).
+# Escape, is wired to `working --elicitation-result-hook` (below, and
+# scripts/lib/roost-hooks.sh says why).
 elicitation_hook=0
 if [ "${2:-}" = "--elicitation-hook" ]; then
   elicitation_hook=1
@@ -145,6 +146,15 @@ stop_while_blocked=0
 # the pane already reads 🛑. See the agent_id check below.
 tool_hook=0
 [ "${2:-}" = "--tool-hook" ] && tool_hook=1
+# Claude Code's ElicitationResult, with `working`, and only it (#106): an MCP
+# server's form closed, by a button or by Escape, and the tool that asked goes
+# on. It is the same turn, so a hold goes with the stamp, exactly as for the
+# tool hook above -- see the hold_carry call at the transition out of blocked.
+# It reads NO stdin: nothing in the payload changes what it writes, and a
+# subagent check like --tool-hook's would keep the badge of a subagent's form
+# after the form is gone (scripts/lib/roost-hooks.sh says why).
+elicitation_result_hook=0
+[ "${2:-}" = "--elicitation-result-hook" ] && [ "$state" = "working" ] && elicitation_result_hook=1
 # Claude Code's UserPromptSubmit, with `working`, and only it (#95). It means
 # "stdin is that event's payload": the transcript path is taken from it so an
 # Esc later in the turn can be read from Claude's transcript. A flag, for the
@@ -2604,14 +2614,21 @@ else
     # path.
     stamp_wr=()
     # Back to working from a dialog is the same turn: a hold goes with it
-    # (hold_carry). The ONLY same-turn way back is the approved tool's
-    # PostToolUse / PostToolUseFailure, and both pass --tool-hook; anything
-    # else stamping working on a blocked pane is a NEW prompt -- an older
-    # wiring's UserPromptSubmit has no --prompt-hook, and `roost state
-    # working` has neither -- and must not inherit the previous turn's hold
-    # (flock round 2, reproduced: the old main reply read as this turn's, and
-    # a no-reply Stop filed it as this turn's file).
-    if [ "$state" = "working" ] && [ "$prev" = "blocked" ] && [ "$tool_hook" = 1 ]; then
+    # (hold_carry). The same-turn ways back are the approved tool's
+    # PostToolUse / PostToolUseFailure, which pass --tool-hook, and an MCP
+    # server's form closing, ElicitationResult, which passes
+    # --elicitation-result-hook (#106). Without that second one a form inside
+    # a held turn moved @agent_since and left the hold on the old stamp: `read
+    # --json` called the main reply stale, an empty release Stop lost it and
+    # its turn file, and a SessionEnd left the pane working (flock round 1 on
+    # #106, reproduced). Anything else stamping working on a blocked pane is a
+    # NEW prompt -- an older wiring's UserPromptSubmit has no --prompt-hook,
+    # and `roost state working` has neither -- and must not inherit the
+    # previous turn's hold (flock round 2 on #95/#97, reproduced: the old main
+    # reply read as this turn's, and a no-reply Stop filed it as this turn's
+    # file).
+    if [ "$state" = "working" ] && [ "$prev" = "blocked" ] \
+       && { [ "$tool_hook" = 1 ] || [ "$elicitation_result_hook" = 1 ]; }; then
       hold_carry "$now"
       stamp_wr+=("${HOLD_WR[@]}")
     fi

@@ -110,7 +110,8 @@ assert_eq "$claude_out" "$bare_out" \
 # one changed JSON line, and two prose lines became three.
 #
 # Two more for #106, claude only: Elicitation (`blocked --elicitation-hook`)
-# and ElicitationResult (a plain `working`), inserted between
+# and ElicitationResult (`working --elicitation-result-hook`, a plain `working`
+# until flock round 1), inserted between
 # PermissionRequest and Notification, and the Notification matcher widened to
 # `permission_prompt|elicitation_dialog|elicitation_url_dialog`. Re-captured
 # the same way: six added JSON lines, one changed matcher line, the

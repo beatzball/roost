@@ -133,8 +133,11 @@ _roost_hooks_root() {
 # answer` refuses by name.
 #
 # ElicitationResult fires when the form closes, by a button or by Escape
-# (`cancel`), and the tool goes on. It badges a PLAIN `working`, with no
-# --tool-hook, and that is a choice: --tool-hook would keep the badge when a
+# (`cancel`), and the tool goes on. It badges `working` with its own flag,
+# --elicitation-result-hook, which carries a background hold through the form
+# the way --tool-hook carries one through a permission dialog (flock round 1
+# on #106: a plain `working` dropped it). It has no --tool-hook, and that is
+# a choice: --tool-hook would keep the badge when a
 # SUBAGENT's form closes (its payload names an agent_id), and a subagent's
 # Elicitation stamped that badge in the first place, so the pane would stay
 # blocked over a form that is gone until the main agent's next event. A pane
@@ -232,7 +235,7 @@ roost_hooks_claude() {
       { "hooks": [ { "type": "command", "command": "$target blocked --elicitation-hook" } ] }
     ],
     "ElicitationResult": [
-      { "hooks": [ { "type": "command", "command": "$target working" } ] }
+      { "hooks": [ { "type": "command", "command": "$target working --elicitation-result-hook" } ] }
     ],
     "Notification": [
       { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
