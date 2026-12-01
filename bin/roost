@@ -1811,6 +1811,7 @@ case "${1:-up}" in
     # Redacted at save, not here.
     launch="$*"
     set -- ${ROOST_TMUX_ARGS[@]+"${ROOST_TMUX_ARGS[@]}"}
+    sp_cmd=0; [ "$#" -eq 0 ] || sp_cmd=1
     if [ "$#" -gt 0 ] && pane_cmd_wired; then set -- "$ROOST_HOME/scripts/roost-pane-shell" "$@"; fi
     if [ "$sp_flags" = 0 ]; then
       new="$(roost_placement_create spawn new-window -d -P -F '#{pane_id}' -t "=$sess:" -n "$name" -c "$PWD" "$@")"
@@ -1834,6 +1835,18 @@ case "${1:-up}" in
     # The worktree, its branch and its base, on the pane and in its kept
     # record (§4.7). Best-effort for the reason the name is.
     if [ "$sp_wt" = 1 ]; then roost_wt_record "$new"; fi
+    # The trust watcher (#40, decision 5; scripts/lib/roost-unblock.sh,
+    # roost_trust_watch): for every spawn with a command, not only
+    # --worktree, because a harness in any new folder stops on the same
+    # dialog (M5). It runs outside the pane, in the background with every
+    # stream closed, so this command returns at once and a caller's
+    # `$(roost spawn ...)` is not held open by it. Ignoring HUP keeps it
+    # going when the terminal that ran `spawn` closes; it ends on its own
+    # bounds, or with the pane. Invisible unless a dialog is on screen, so
+    # plain spawn's output is unchanged.
+    if [ "$sp_cmd" = 1 ] && [ "${ROOST_TRUST_LOOK:-30}" != 0 ]; then
+      ( trap '' HUP; set +e; roost_trust_watch "$new" ) </dev/null >/dev/null 2>&1 &
+    fi
     # Saved after the name is stamped (#51, §3.4): a name changed, and no
     # tmux hook fires for an option. after-new-window saved the window
     # already, without the name.
@@ -2863,8 +2876,19 @@ JSON
       working|blocked) roost_died_pane "$tgt" && state="" ;;
     esac
     if [ "$guard_given" = 0 ] && [ "$state" = "blocked" ] && [ "$force" -eq 0 ] && ! roost_unblock_pane "$tgt"; then
-      echo "roost send: target '$raw' is blocked — a permission dialog is open, and this text would be pasted into it" >&2
-      echo "roost send: wait for it to be answered, or pass --force to send anyway" >&2
+      # A trust dialog (#40, decision 5) is named as one: the badge was set by
+      # roost's watcher, not by a permission hook, and a person answers it in
+      # the pane. A permission dialog's line is unchanged; its
+      # @roost-blocked-on may hold a command, which is not printed here.
+      send_on="$(roost_target_tmux display-message -p -t "$tgt" '#{@roost-blocked-on}' 2>/dev/null || true)"
+      case "$send_on" in
+        'trust dialog: '*)
+          echo "roost send: target '$raw' is blocked — a trust dialog is open for ${send_on#trust dialog: }, and this text would be pasted into it" >&2
+          echo "roost send: a person answers it in the pane; roost does not. Wait, or pass --force to send anyway" >&2 ;;
+        *)
+          echo "roost send: target '$raw' is blocked — a permission dialog is open, and this text would be pasted into it" >&2
+          echo "roost send: wait for it to be answered, or pass --force to send anyway" >&2 ;;
+      esac
       exit 3
     fi
     # The working-pane sibling (#95): an Esc mid-stream or mid-tool fires no

@@ -1,0 +1,5 @@
+  Folder access
+  Note: You're in a subdirectory of a Git project. Trusting will apply to the repository root:
+  Trust this folder? …
+› 1. Trust and continue
+  2. Back to Agent Command Center
