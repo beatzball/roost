@@ -29,8 +29,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `--skip-worktree` file that is on disk, anything in the worktree's own
   `.claude/worktrees`, another worktree anywhere inside it, and a
   detached commit that no branch or tag holds. With
-  `core.ignoreStat=true` git marks files assume-unchanged itself, so
-  removal then always refuses.
+  `core.ignoreStat=true` git can mark files assume-unchanged itself;
+  removal refuses whenever that setting has made git mark entries
+  assume-unchanged.
 - A harness that stops on its folder-trust dialog is now badged 🛑
   `blocked`, with `blocked_on` `trust dialog: <folder>`. Before, its
   pane had no badge, and `roost send` pressed Enter into the dialog.

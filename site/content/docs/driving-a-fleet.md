@@ -191,7 +191,7 @@ work. It prints the `git branch -d` to run once that work is merged.
 | `0` | removed. stdout is the path; stderr counts the git-ignored paths that went with it |
 | `2` | not a worktree roost can remove: outside `.claude/worktrees/`, unknown to git, or a target that names no worktree |
 | `26` | a live pane on this server is in it. `roost close` that pane first; roost never closes a pane for you |
-| `27` | the worktree may hold work: modified or untracked files (whatever `status.showUntrackedFiles` says); any file marked `--assume-unchanged`, edited or not; a file marked `--skip-worktree` that is on disk; anything in its own `.claude/worktrees`; another worktree anywhere inside it; or a detached HEAD commit that no branch or tag holds (roost prints the `git branch` line that keeps it). Nothing was removed. With `core.ignoreStat=true` git marks files assume-unchanged itself, so removal then always refuses |
+| `27` | the worktree may hold work: modified or untracked files (whatever `status.showUntrackedFiles` says); any file marked `--assume-unchanged`, edited or not; a file marked `--skip-worktree` that is on disk; anything in its own `.claude/worktrees`; another worktree anywhere inside it; or a detached HEAD commit that no branch or tag holds (roost prints the `git branch` line that keeps it). Nothing was removed. With `core.ignoreStat=true` git can mark files assume-unchanged itself; removal refuses whenever it has |
 
 git deletes ignored files in a worktree without a word, so a build or a local
 note in it goes with the folder. That is why roost counts them. To throw
@@ -223,7 +223,9 @@ already drawn: a `send` in the first moment after `spawn`, before the
 harness has drawn its dialog, can still reach it
 ([#311](https://github.com/beatzball/roost/issues/311)). Give a new agent
 its first prompt on its command line, or wait until `roost screen` shows
-its input prompt before you send to it. Once the dialog is gone from the
+its input prompt before you send to it (Claude Code: `for shortcuts`,
+`to cycle` or `mode on`, by mode; codex: `? for shortcuts`), and do not
+send if it never does. Once the dialog is gone from the
 screen, the badge
 goes too. The watcher looks for 30 seconds after the spawn, then waits up to
 an hour for the answer. If the harness's own hook fires first, the watcher
