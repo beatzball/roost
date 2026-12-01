@@ -227,17 +227,36 @@ jobs:
       changed: ${{ steps.gate.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 2 }
-      - name: Did this push touch the site?
+        with: { fetch-depth: 0 }
+      # Compare with the commit the live site SERVES, not with HEAD~1. A push
+      # whose own run failed skips this job, so its site/ change never
+      # deployed; the next push that touched only tests then compared with
+      # HEAD~1, saw no site/ change, and the site stayed on an older build
+      # (0.15.1: the site served 0.15.0's commit after a green, tagged run).
+      # When the live commit cannot be read or is not in this history, deploy.
+      - name: Does the live site lack this push's site/?
         id: gate
+        env:
+          PROD_BASE_URL: ${{ vars.PROD_BASE_URL }}
         run: |
-          if git rev-parse HEAD~1 >/dev/null 2>&1 &&
-             git diff --quiet HEAD~1 HEAD -- site/; then
+          live=""
+          if [ -n "$PROD_BASE_URL" ]; then
+            # Only a whole, fresh answer counts: a curl that failed (a
+            # timeout after part of the body) or a cached copy must not
+            # name a commit, or the gate could skip a needed deploy.
+            if body=$(curl -fsS --max-time 20 -H 'Cache-Control: no-cache' \
+                "${PROD_BASE_URL%/}/version.json" 2>/dev/null); then
+              live=$(printf '%s\n' "$body" |
+                sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
+            fi
+          fi
+          if [ -n "$live" ] && git cat-file -e "$live^{commit}" 2>/dev/null &&
+             git diff --quiet "$live" HEAD -- site/; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "site/ unchanged — skipping deploy."
+            echo "the live site ($live) already has this site/ — skipping deploy."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "site/ changed — deploying."
+            echo "the live site (${live:-unknown}) lacks this site/ — deploying."
           fi
       - name: Trigger Coolify deploy
         if: steps.gate.outputs.changed == 'true'
