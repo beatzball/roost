@@ -86,6 +86,12 @@ seconds, with no keypress involved.
 
 The primary checkout is what the live server and the hook path point at.
 
+To start an agent in a worktree of its own, use roost itself:
+`roost spawn --worktree NAME [CMD]` makes `.claude/worktrees/NAME-xxx` on the
+branch `roost/NAME-xxx` and starts the agent there; `roost worktree remove`
+takes it away again once its pane is closed, and keeps the branch. The rules
+below still hold for any worktree, whichever way it was made.
+
 - Feature work goes in `.claude/worktrees/<name>` on `worktree-<name>`
 - Use `git -C <worktree> ...` for every git command. A bare `git commit` from
   the wrong directory puts work on the wrong branch — this has happened

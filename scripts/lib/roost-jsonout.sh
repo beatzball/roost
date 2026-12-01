@@ -269,6 +269,7 @@ roost_jsonout_refused() {
 #      yes-or-no that can also be "not known" (`state --json`'s `verified`)
 #   t  string, then a "lossy" key saying whether invalid UTF-8 was replaced
 #   T  as t, with "lossy" true whatever the encoder found -- for text tmux may
+#   r  raw JSON the caller already built from encoded values; "" is null
 #      already have rewritten (roost_jsonout_looks_escaped)
 #
 # Every string value goes through ONE awk call, whatever the number of keys.
@@ -305,6 +306,10 @@ roost_jsonout_emit() {
       i) roost_jsonout_int "${vals[i]}"; part="$ROOST_JSONOUT_INT" ;;
       b) if [ "${vals[i]}" = 1 ]; then part=true; else part=false; fi ;;
       n) case "${vals[i]}" in 1) part=true ;; 0) part=false ;; *) part=null ;; esac ;;
+      # Already JSON, built by the caller from values that went through
+      # roost_jsonout_encode themselves (`spawn --json`'s `copied` list, #40).
+      # Empty is null. Never handed a value that did not.
+      r) part="${vals[i]:-null}" ;;
     esac
     doc="$doc,\"${keys[i]}\":$part"
     i=$((i + 1))
@@ -482,7 +487,7 @@ roost_jsonout_status() {
   # it themselves.
   local kind=path trusted id k doc sep
   local -a strs s_name s_win s_att p_id p_sess p_wid p_widx p_wname p_pidx p_state p_since p_cmd p_name
-  local -a p_sid p_cwd p_harness p_tr p_sub p_dialog p_answered p_bg p_ver p_ref p_was p_roost_id p_role
+  local -a p_sid p_cwd p_harness p_tr p_sub p_dialog p_answered p_bg p_ver p_ref p_was p_roost_id p_role p_wt p_wtb
   local ns=0 np=0 j
   # The dialog record's reader (#142). Sourced here, where it is used, so no
   # other roost command pays for it; it runs nothing at source time.
@@ -551,8 +556,13 @@ roost_jsonout_status() {
   # Then @roost-was (#191 Part 3, spec §5.4): the pane id a restored pane had
   # before the reboot, so a person or a coordinator who knows the old id finds
   # the pane. It only comes along.
+  #
+  # Then @roost-worktree and @roost-worktree-branch (#40,
+  # docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §4.7):
+  # the worktree `spawn --worktree` made for the pane, and its branch. They
+  # only come along.
   trusted=0
-  roost_jsonout_list 23 '#{pane_id}' $'#{pane_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{@agent_state}\t#{@agent_since}\t#{pane_current_command}\t#{@roost-name}\t#{@roost-session}\t#{@roost-cwd}\t#{@roost-harness}\t#{@roost-transcript-path}\t#{@roost-subagents}\t#{@roost-dialog}\t#{@roost-answered}\t#{@roost-background}\t#{@roost-verified}\t#{@roost-refused}\t#{@roost-was}\t#{@roost-id}\t#{@roost-role}' list-panes -a && trusted=1 || true
+  roost_jsonout_list 25 '#{pane_id}' $'#{pane_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{@agent_state}\t#{@agent_since}\t#{pane_current_command}\t#{@roost-name}\t#{@roost-session}\t#{@roost-cwd}\t#{@roost-harness}\t#{@roost-transcript-path}\t#{@roost-subagents}\t#{@roost-dialog}\t#{@roost-answered}\t#{@roost-background}\t#{@roost-verified}\t#{@roost-refused}\t#{@roost-was}\t#{@roost-id}\t#{@roost-role}\t#{@roost-worktree}\t#{@roost-worktree-branch}' list-panes -a && trusted=1 || true
   k=0
   while [ "$k" -lt "${#ROOST_JSONOUT_IDS[@]}" ]; do
     id="${ROOST_JSONOUT_IDS[k]}"
@@ -583,6 +593,8 @@ roost_jsonout_status() {
       ROOST_JSONOUT_F[20]="$(t display-message -p -t "$id" '#{@roost-was}' 2>/dev/null || true)"
       ROOST_JSONOUT_F[21]="$(t display-message -p -t "$id" '#{@roost-id}' 2>/dev/null || true)"
       ROOST_JSONOUT_F[22]="$(t display-message -p -t "$id" '#{@roost-role}' 2>/dev/null || true)"
+      ROOST_JSONOUT_F[23]="$(t display-message -p -t "$id" '#{@roost-worktree}' 2>/dev/null || true)"
+      ROOST_JSONOUT_F[24]="$(t display-message -p -t "$id" '#{@roost-worktree-branch}' 2>/dev/null || true)"
     fi
     p_id[np]="${ROOST_JSONOUT_F[0]}"; p_sess[np]="${ROOST_JSONOUT_F[1]}"; p_wid[np]="${ROOST_JSONOUT_F[2]}"
     p_widx[np]="${ROOST_JSONOUT_F[3]}"; p_wname[np]="${ROOST_JSONOUT_F[4]}"; p_pidx[np]="${ROOST_JSONOUT_F[5]}"
@@ -596,6 +608,7 @@ roost_jsonout_status() {
     p_ver[np]="${ROOST_JSONOUT_F[18]}"; p_ref[np]="${ROOST_JSONOUT_F[19]}"
     p_was[np]="${ROOST_JSONOUT_F[20]:-}"
     p_roost_id[np]="${ROOST_JSONOUT_F[21]:-}"; p_role[np]="${ROOST_JSONOUT_F[22]:-}"
+    p_wt[np]="${ROOST_JSONOUT_F[23]:-}"; p_wtb[np]="${ROOST_JSONOUT_F[24]:-}"
     np=$((np + 1)); k=$((k + 1))
   done
 
@@ -604,7 +617,8 @@ roost_jsonout_status() {
   k=0
   while [ "$k" -lt "$np" ]; do
     strs+=("${p_id[k]}" "${p_sess[k]}" "${p_wid[k]}" "${p_wname[k]}" "${p_state[k]}" "${p_cmd[k]}" "${p_name[k]}"
-      "${p_sid[k]}" "${p_cwd[k]}" "${p_harness[k]}" "${p_tr[k]}" "${p_roost_id[k]}" "${p_role[k]}")
+      "${p_sid[k]}" "${p_cwd[k]}" "${p_harness[k]}" "${p_tr[k]}" "${p_roost_id[k]}" "${p_role[k]}"
+      "${p_wt[k]}" "${p_wtb[k]}")
     k=$((k + 1))
   done
   roost_jsonout_encode "${strs[@]}" || roost_jsonout_fail status
@@ -694,10 +708,15 @@ roost_jsonout_status() {
     # so it needs no trip through the encoder. Additive under the schema-1
     # rule, last so every field before it keeps its place.
     case "${p_was[k]}" in
-      %[0-9]*) case "${p_was[k]#%}" in *[!0-9]*) doc="$doc,\"was\":null}" ;; *) doc="$doc,\"was\":\"${p_was[k]}\"}" ;; esac ;;
-      *) doc="$doc,\"was\":null}" ;;
+      %[0-9]*) case "${p_was[k]#%}" in *[!0-9]*) doc="$doc,\"was\":null" ;; *) doc="$doc,\"was\":\"${p_was[k]}\"" ;; esac ;;
+      *) doc="$doc,\"was\":null" ;;
     esac
-    j=$((j + 13)); sep=","; k=$((k + 1))
+    # The worktree `spawn --worktree` made for this pane and its branch (#40,
+    # §4.7), or null for a pane it did not make. Additive under the schema-1
+    # rule, after `was` so every field before them keeps its place.
+    if [ -n "${p_wt[k]}" ]; then doc="$doc,\"worktree\":${ROOST_JSONOUT_STR[j + 13]}"; else doc="$doc,\"worktree\":null"; fi
+    if [ -n "${p_wtb[k]}" ]; then doc="$doc,\"branch\":${ROOST_JSONOUT_STR[j + 14]}}"; else doc="$doc,\"branch\":null}"; fi
+    j=$((j + 15)); sep=","; k=$((k + 1))
   done
   printf '%s]}\n' "$doc"
 }

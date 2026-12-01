@@ -857,3 +857,152 @@ roost_died_pane() {
   [ "$ours" = 1 ] || return 1
   return 0
 }
+
+
+# --- the trust dialog (#40, decision 5) ----------------------------------------
+#
+# docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §4.10. A
+# harness started in a folder it has never trusted stops on a dialog before
+# any hook can fire (M5): the pane has no badge, so nothing says it waits,
+# and a `roost send` into it presses Enter -- which, on Claude's dialog, picks
+# the default "No, exit", and on codex's trusts the whole repository. So
+# `roost spawn` starts one bounded watcher per pane with a command, and the
+# watcher badges the pane `blocked` while the dialog is on screen. `send` then
+# refuses it, and `status`, `wait-done` and the event log show it. A person
+# answers it in the pane. The watcher never presses a key in it.
+#
+# FROM OUTSIDE THE PANE. The watcher is a process `spawn` starts, not one in
+# the pane's tree, so it cannot report through scripts/roost-agent-state,
+# which takes its pane from $TMUX_PANE and refuses a caller outside that
+# pane's processes. It writes the way roost_died_pane above does: one guarded
+# tmux command that lands only while the pane is as it was read, then one
+# event line.
+#
+# BOUNDED ON PURPOSE. Phase 1 looks for ROOST_TRUST_LOOK seconds (30) every
+# 0.5 s; phase 2 waits for the dialog to be answered for ROOST_TRUST_HOLD
+# seconds (3600) every 2 s; neither outlives the pane. ROOST_TRUST_LOOK=0
+# starts no watcher. Both are knobs for tests, not settings: a person has no
+# reason to change them.
+#
+# A HOOK ALWAYS WINS. Phase 1 writes only while the pane has NO badge, and
+# phase 2 clears only while the badge is still the one it wrote (state
+# `blocked`, the same @agent_since). A hook that fired -- the harness is past
+# the dialog -- owns the pane from then on, and the watcher stops.
+#
+# Needs bin/roost's `t` and `roost_sq`.
+
+# roost_trust_root PANE -> ROOST_TRUST_ROOT, the folder the dialog asks about:
+# the main checkout of the pane's repository, since both harnesses key trust
+# on it (M5: a worktree of a trusted repository never stops, of an untrusted
+# one always does); else the pane's own folder. Read once, when a dialog is
+# found, so a spawn that shows none pays nothing for it.
+roost_trust_root() {
+  local cur list first
+  ROOST_TRUST_ROOT=""
+  cur="$(t display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null || true)"
+  [ -n "$cur" ] || return 0
+  ROOST_TRUST_ROOT="$cur"
+  list="$(git -C "$cur" worktree list --porcelain 2>/dev/null || true)"
+  first="${list%%$'\n'*}"
+  case "$first" in 'worktree /'*) ROOST_TRUST_ROOT="${first#worktree }" ;; esac
+}
+
+# roost_trust_event PANE FROM TO REASON — the event line for a change the
+# watcher made, with roost_events_unblocked's checks: the boot key, pane and
+# window must have their plain shape, and a session id that is not one is
+# dropped. FROM and TO may be "" (null). Fails soft.
+roost_trust_event() {
+  local info boot rest window session
+  . "${BASH_SOURCE[0]%/*}/roost-events.sh" 2>/dev/null || return 0
+  roost_events_dir
+  [ -n "$ROOST_EVENTS_DIR" ] || return 0
+  # `|` between the fields, for the reason roost_events_unblocked gives: a
+  # client that is not UTF-8 prints a tab as `_`.
+  info="$(t display-message -p -t "$1" '#{start_time}-#{pid}|#{window_id}|#{@roost-session}' 2>/dev/null || true)"
+  info="${info%%$'\n'*}"
+  case "$info" in *'|'*'|'*) ;; *) return 0 ;; esac
+  boot="${info%%|*}"; rest="${info#*|}"
+  window="${rest%%|*}"; session="${rest#*|}"
+  roost_events__shape "$boot" "$1" "$window" || return 0
+  case "$session" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) session="" ;;
+  esac
+  [ "${#session}" -le 64 ] || session=""
+  roost_events__turn "$boot" "$1" ""
+  roost_events_line "$(date +%s)" "$boot" "$1" "$window" "$session" \
+    state "$2" "$3" "$ROOST_EVENTS_TURN" "$4" || return 0
+  roost_events_write "$ROOST_EVENTS_LINE"
+}
+
+# roost_trust__snap PANE -> ROOST_TRUST_ID, ROOST_TRUST_STATE,
+# ROOST_TRUST_SINCE and ROOST_TRUST_SCREEN, read in ONE tmux call so the
+# badge and the screen are of one instant. ROOST_TRUST_ID is "" when the pane
+# or its server is gone: tmux 3.6 answers display-message for a gone pane
+# with exit 0 and an empty #{pane_id} (see record_for in bin/roost), so the
+# id is the test, never the exit status.
+roost_trust__snap() {
+  local snap head
+  snap="$(t display-message -p -t "$1" '#{pane_id}|#{@agent_state}|#{@agent_since}' \; capture-pane -p -t "$1" 2>/dev/null || true)"
+  head="${snap%%$'\n'*}"
+  ROOST_TRUST_SCREEN="${snap#*$'\n'}"
+  [ "$ROOST_TRUST_SCREEN" != "$snap" ] || ROOST_TRUST_SCREEN=""
+  ROOST_TRUST_ID="${head%%|*}"; head="${head#*|}"
+  ROOST_TRUST_STATE="${head%%|*}"; ROOST_TRUST_SINCE="${head#*|}"
+}
+
+# roost_trust_watch PANE — the watcher itself. `spawn` runs it in the
+# background with every stream closed, and returns at once.
+roost_trust_watch() {
+  local pane="$1" look="${ROOST_TRUST_LOOK:-30}" hold="${ROOST_TRUST_HOLD:-3600}" n since on cond info
+  case "$look" in ''|*[!0-9]*) look=30 ;; esac
+  case "$hold" in ''|*[!0-9]*) hold=3600 ;; esac
+  [ "$look" -gt 0 ] || return 0
+  [ -n "$(type -t roost_adapter_trust_dialog)" ] || . "${BASH_SOURCE[0]%/*}/roost-adapters.sh"
+
+  # Phase 1: look.
+  n=$((look * 2))
+  while :; do
+    roost_trust__snap "$pane"
+    [ "$ROOST_TRUST_ID" = "$pane" ] || return 0
+    [ -z "$ROOST_TRUST_STATE" ] || return 0
+    roost_adapter_trust_dialog "$ROOST_TRUST_SCREEN" && break
+    n=$((n - 1))
+    [ "$n" -gt 0 ] || return 0
+    sleep 0.5
+  done
+  roost_trust_root "$pane"
+  on="trust dialog: $ROOST_TRUST_ROOT"
+  since="$(date +%s)"
+  # The badge, its stamp and what it is blocked on, in ONE command that runs
+  # only while the pane still has no badge: a hook that fired since the read
+  # above owns the pane, and this changes nothing.
+  t if-shell -F -t "$pane" '#{==:#{@agent_state},}' \
+    "set-option -p -t $pane @agent_state blocked ; set-option -p -t $pane @agent_since $since ; set-option -p -t $pane @roost-blocked-on $(roost_sq "$on")" \
+    2>/dev/null || true
+  info="$(t display-message -p -t "$pane" '#{@agent_state}|#{@agent_since}|#{@roost-blocked-on}' 2>/dev/null || true)"
+  [ "$info" = "blocked|$since|$on" ] || return 0
+  roost_trust_event "$pane" "" blocked "$on"
+
+  # Phase 2: wait for the dialog to be answered. This is what takes the badge
+  # away from a spawn with no first prompt, where Claude fires no hook until
+  # a prompt arrives. At the bound the badge stays: the dialog is still
+  # there, so `blocked` is still true.
+  n=0
+  while [ "$n" -lt "$hold" ]; do
+    sleep 2
+    n=$((n + 2))
+    roost_trust__snap "$pane"
+    [ "$ROOST_TRUST_ID" = "$pane" ] || return 0
+    [ "$ROOST_TRUST_STATE" = blocked ] && [ "$ROOST_TRUST_SINCE" = "$since" ] || return 0
+    roost_adapter_trust_dialog "$ROOST_TRUST_SCREEN" && continue
+    cond="#{&&:#{==:#{@agent_state},blocked},#{==:#{@agent_since},$since}}"
+    t if-shell -F -t "$pane" "$cond" \
+      "set-option -pu -t $pane @agent_state ; set-option -pu -t $pane @agent_since ; set-option -pu -t $pane @roost-blocked-on" \
+      2>/dev/null || true
+    info="$(t display-message -p -t "$pane" '#{pane_id}|#{@agent_state}|#{@agent_since}' 2>/dev/null || true)"
+    [ "$info" = "$pane||" ] || return 0
+    roost_trust_event "$pane" blocked "" "the trust dialog was answered"
+    return 0
+  done
+  return 0
+}

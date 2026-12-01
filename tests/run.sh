@@ -75,6 +75,10 @@ shard_weight() {
     # Task 4.13, 107 cases; most of it is waiting for the hooks' background
     # saves to settle.
     test-shape-closed.sh) echo 98 ;;
+    # Added for #40 Part 1, timed once on the dev Mac, not off a CI log, while
+    # two container suites ran beside it: 38 s, most of it the trust
+    # watcher's own polls and the bounds the cases wait out.
+    test-trust-watch.sh) echo 38 ;;
     # Added for persistent sessions Part 5 (#192), not off a CI log: 111 s
     # once on the dev Mac (tmux 3.6) at Task 5.12, 109 cases; most of it is
     # the first-attach cases' paced launches and their deliberate waits (a

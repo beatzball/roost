@@ -397,3 +397,48 @@ roost_adapter_key() {
     printf '%s' "$h"
   fi
 }
+
+# --- the folder-trust dialogs (#40, decision 5) --------------------------------
+#
+# The dialog a harness shows, before any hook can fire, when it starts in a
+# folder it has never been told to trust. No hook reports it (measured, M5 in
+# docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md: no badge,
+# no API request), so the trust watcher `roost spawn` starts reads the screen
+# for it (scripts/lib/roost-unblock.sh, roost_trust_watch).
+#
+# ONE TABLE, so a re-measure changes one place. These are the harnesses'
+# words, not roost's: a reworded dialog is missed until it is measured again,
+# and the version beside each row says when it last was. A row is
+#
+#   harness|measured on|text|second text
+#
+# and the dialog is on screen when the text AND the second text (if any) are
+# both on it. Codex needs both: "Trust this folder?" alone is a question a
+# person could have typed, and the choice under it is what makes it codex's
+# screen. The two screens, as measured, are tests/fixtures/trust-claude.txt
+# and tests/fixtures/trust-codex.txt.
+ROOST_TRUST_DIALOGS='claude|Claude Code 2.1.333|Yes, I trust this folder|
+codex|codex-cli 0.171.0|Trust this folder?|Trust and continue'
+
+# roost_adapter_trust_dialog SCREEN -> 0 and ROOST_TRUST_HARNESS when SCREEN
+# shows a dialog in the table; 1 otherwise. Plain substring matches: the texts
+# are quoted in the patterns, so the `?` in codex's is a question mark, not a
+# wildcard.
+roost_adapter_trust_dialog() {
+  local screen="$1" row rest h a b
+  ROOST_TRUST_HARNESS=""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    h="${row%%|*}"; rest="${row#*|}"; rest="${rest#*|}"
+    a="${rest%%|*}"; b="${rest#*|}"
+    case "$screen" in *"$a"*) ;; *) continue ;; esac
+    if [ -n "$b" ]; then
+      case "$screen" in *"$b"*) ;; *) continue ;; esac
+    fi
+    ROOST_TRUST_HARNESS="$h"
+    return 0
+  done <<ROWS
+$ROOST_TRUST_DIALOGS
+ROWS
+  return 1
+}
