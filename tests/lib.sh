@@ -45,6 +45,14 @@ export ROOST_RECORD_DIR=""
 # Assigned, not defaulted, so an exported real path cannot leak in.
 export ROOST_SHAPE_DIR=""
 
+# Fan-outs (#288) are OFF for every test file unless it turns them on, by the
+# same rule and for the same reason: a `roost fanout` verb would otherwise
+# write its manifest under the test's state directory with no file meaning
+# it to. Empty is the documented off switch (scripts/lib/roost-fanout.sh,
+# roost_fo_root). tests/test-fanout.sh sets its own directory after sourcing
+# this. Assigned, not defaulted, so an exported real path cannot leak in.
+export ROOST_FANOUT_DIR=""
+
 # The report filter (#105) is OFF for every test file unless it turns it on.
 # Nearly every file here runs the sink from the test's own shell with
 # TMUX_PANE set by hand: a process outside the pane's tree, which is exactly

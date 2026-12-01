@@ -6216,6 +6216,34 @@ EOF
         exit 2 ;;
     esac
     ;;
+  fanout)
+    # `roost fanout` (#288,
+    # docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §5): one
+    # coordinator's set of workers, each given one task, and the barrier that
+    # ends when every one has finished. The work is in
+    # scripts/lib/roost-fanout.sh, sourced here (and in `forget --all`) only,
+    # so no other command pays for it. A verb group, the shape `persist` and
+    # `ext` use, because `roost wait` and `roost status` are taken (§5.1).
+    # Exits shared by every verb: 0 success; 2 usage, or fan-outs are off; 3
+    # no such fan-out, or no such worker in it. Each verb's own codes are in
+    # its function's comment.
+    . "$ROOST_HOME/scripts/lib/roost-fanout.sh"
+    fo_verb="${2:-}"
+    [ "$#" -lt 2 ] || shift 2
+    fo_rc=0
+    case "$fo_verb" in
+      new) roost_fo_cmd_new "$@" || fo_rc=$? ;;
+      add) roost_fo_cmd_add "$@" || fo_rc=$? ;;
+      done) roost_fo_cmd_done "$@" || fo_rc=$? ;;
+      wait) roost_fo_cmd_wait "$@" || fo_rc=$? ;;
+      read) roost_fo_cmd_read "$@" || fo_rc=$? ;;
+      status) roost_fo_cmd_status "$@" || fo_rc=$? ;;
+      list) roost_fo_cmd_list "$@" || fo_rc=$? ;;
+      forget) roost_fo_cmd_forget "$@" || fo_rc=$? ;;
+      *) roost_fo_usage; fo_rc=2 ;;
+    esac
+    exit "$fo_rc"
+    ;;
   forget)
     # Delete kept replies (#42). The pane records live under one directory the
     # user can remove in one command; this is that command, with two narrower
@@ -6252,6 +6280,19 @@ EOF
     esac
     . "$ROOST_HOME/scripts/lib/roost-record.sh"
     . "$ROOST_HOME/scripts/lib/roost-events.sh"
+    # `--all` clears fan-outs too (#288, design §5.1): every server's, and
+    # only folders roost-fanout.sh recognises as its own. They have their
+    # own root and their own off switch (ROOST_FANOUT_DIR), so this runs
+    # whether kept replies are on or off.
+    fo_forgot=0
+    if [ "${2:-}" = "--all" ]; then
+      . "$ROOST_HOME/scripts/lib/roost-fanout.sh"
+      roost_fo_forget_all
+      fo_forgot="$FO_FORGOT"
+      if [ "$fo_forgot" -gt 0 ]; then
+        echo "roost forget: removed $(plural "$fo_forgot" fan-out) under $FO_TOP"
+      fi
+    fi
     roost_record_root
     if [ -z "$ROOST_RECORD_ROOT" ]; then
       # Kept replies are off, but ROOST_EVENTS can still name a log of its own.
@@ -6261,6 +6302,7 @@ EOF
           echo "roost forget: cleared the event log in $ROOST_EVENTS_DIR"
           exit 0
         fi
+        [ "$fo_forgot" = 0 ] || exit 0
       fi
       echo "roost forget: no record directory — ROOST_RECORD_DIR is not an absolute path, or HOME is unset." >&2
       exit 1
