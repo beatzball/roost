@@ -181,6 +181,44 @@ case "$event" in
   *) exit 0 ;;
 esac
 
+# --- the shared app-server: no badge at all (#145) ----------------------------
+#
+# A plain `codex` joins ONE shared background server (`codex app-server
+# --listen unix:// --managed-daemon`) and codex runs every hook of every TUI
+# attached to it inside that server, with the server's environment, not the
+# TUI's. First measured on 0.157.1 and again on 0.171.0, where it is the
+# default: two plain `codex` panes on a throwaway roost server, and all three
+# of the second pane's hooks (its own session id, its own cwd) ran with the
+# FIRST pane's $TMUX_PANE, because the server was a child of the first TUI.
+# The first pane read ✅ for the second pane's turn; the second had no badge.
+# A server started outside tmux (codex's own updater keeps one running) gives
+# its hooks no $TMUX_PANE at all. Nothing in the payload names the pane.
+#
+# So a hook whose parent is that server cannot know its pane, and sends
+# nothing: no badge beats a badge on another agent's pane, which is the one
+# `roost send` and `roost wait-done` would then act on. That includes the first
+# pane's own hooks, which cannot be told from the others.
+#
+# What makes a codex pane badge again is shims/codex: inside a roost pane it
+# adds `--no-daemon` to an interactive codex, which runs the app-server inside
+# that TUI, so its hooks are the TUI's children and see its pane (measured on
+# 0.171.0). A codex started by its full path, or with ROOST_NO_SHIM, lands
+# here and gets no badge (docs/known-gaps.md says so).
+#
+# Until #145 this check sat only beside the dialog record and the identity
+# below, and the badge itself was still sent to $TMUX_PANE. It reads the
+# parent's COMMAND LINE, not its name: the app-server binary is named `codex`,
+# like the TUI. It matches anywhere in that line, so a parent whose path merely
+# contains `app-server` is skipped too — the safe direction: no badge. One
+# `ps` per event, and only inside tmux: outside it the sink writes nothing
+# anyway, and ~/.codex/hooks.json is global, so this runs on every codex turn
+# on the machine. Exit 0, as everywhere here: codex reads a hook's exit code.
+if [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
+  case "$(ps -o command= -p "$PPID" 2>/dev/null || true)" in
+    *app-server*) exit 0 ;;
+  esac
+fi
+
 # --- Stop: a finished turn, or a dead one (#39) -------------------------------
 #
 # A turn that never reached its model still fires Stop, and what gives it away
@@ -313,7 +351,7 @@ sink="$SELF_DIR/../../scripts/roost-agent-state"
 # than a human will answer, so an instant ping sent the human to a pane with
 # nothing to answer. The sink's notify block says what the wait checks.
 # Exported once here, not per call, so both of the sink's `blocked` calls below
-# -- with the dialog payload, and flagless under the shared app-server -- get
+# -- with the dialog payload, and flagless outside tmux or under a tty -- get
 # it. Every other state ignores it, and `error` always pings at once.
 export ROOST_NOTIFY_DEFER=1
 
@@ -327,22 +365,18 @@ export ROOST_NOTIFY_DEFER=1
 # `Bash` is the command approval measured in M3 there, and its transcript_path
 # names a rollout file the sink must not record as a Claude transcript.
 #
-# NOT when this script's parent is the shared app-server, for the reason the
-# identity block at the bottom of this file gives: there, $TMUX_PANE names
-# whichever codex pane started first, and a dialog record on a pane whose
-# screen does not show that dialog is worse than none. The badge is still sent
-# that same wrong way, flagless, exactly as it was before this change
-# (docs/known-gaps.md, #145). One `ps` per dialog, which is rare next to a tool
-# call.
+# Never when this script's parent is the shared app-server: there, $TMUX_PANE
+# names whichever codex pane started first (or none), and a dialog record on a
+# pane whose screen does not show that dialog is worse than none. Until #145
+# this block made its own `ps` check for that and still sent the badge
+# flagless, the same wrong way; since #145 the check near the top of this file
+# exits before any badge, so a hook run by the shared server never gets here.
 #
 # The payload is read only under the guards the Stop read uses: not a tty, and
 # inside tmux. Otherwise the sink is called flagless, as before.
 dialog_payload=0
 if [ "$event" = "PermissionRequest" ] && [ ! -t 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
-  case "$(ps -o command= -p "$PPID" 2>/dev/null || true)" in
-    *app-server*) ;;
-    *) payload="$(cat 2>/dev/null || true)"; dialog_payload=1 ;;
-  esac
+  payload="$(cat 2>/dev/null || true)"; dialog_payload=1
 fi
 
 # Interrupt: `idle --interrupted` with stdin from /dev/null, which is not a
@@ -396,31 +430,27 @@ fi
 # TMUX_PANE naming the FIRST TUI's pane, parent process the app-server. A hook
 # there cannot know which pane it belongs to, and writing one agent's identity
 # onto another agent's pane is worse than writing none. So when this script's
-# parent is the app-server, identity is skipped. (The badge below is sent the
-# same wrong way, and that is older than this change: docs/known-gaps.md.)
+# parent is the app-server, identity is skipped. Re-measured on 0.171.0, where
+# the shared server is the default for a plain `codex`.
 #
-# One `ps` per prompt. The check reads the parent's COMMAND LINE, not its name:
-# the app-server binary is named `codex`, like the TUI. It matches anywhere in
-# that line, so a parent whose path merely contains `app-server` is skipped
-# too — the safe direction: no identity, the badge untouched.
+# Since #145 that skip is the check near the top of this file, which exits
+# before the badge as well as before this block; until then this block made
+# its own `ps` per prompt and the badge was still sent the wrong way.
+# shims/codex is what keeps a roost pane's codex off the shared server, so its
+# hooks reach here with their own pane.
 #
 # AFTER the badge, not before it (review). The `working` a human is watching
 # for must not wait on a `cat`, a `ps`, a reader and a tmux read. The sink is
 # handed /dev/null above, so the payload is still here to read.
 if [ "$event" = "UserPromptSubmit" ] && [ ! -t 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
   identity_payload="$(cat 2>/dev/null || true)"
-  case "$(ps -o command= -p "$PPID" 2>/dev/null || true)" in
-    *app-server*) ;;
-    *)
-      # The same socket rule the sink applies before it writes anything.
-      . "$SELF_DIR/../../scripts/lib/roost-socket.sh"
-      roost_self_socket
-      if [ -n "$ROOST_SELF_SOCK" ]; then
-        . "$SELF_DIR/../../scripts/lib/roost-identity.sh"
-        roost_identity_from_payload "$ROOST_SELF_SOCK" "$TMUX_PANE" codex "$identity_payload" || true
-      fi
-      ;;
-  esac
+  # The same socket rule the sink applies before it writes anything.
+  . "$SELF_DIR/../../scripts/lib/roost-socket.sh"
+  roost_self_socket
+  if [ -n "$ROOST_SELF_SOCK" ]; then
+    . "$SELF_DIR/../../scripts/lib/roost-identity.sh"
+    roost_identity_from_payload "$ROOST_SELF_SOCK" "$TMUX_PANE" codex "$identity_payload" || true
+  fi
 fi
 
 exit 0

@@ -514,4 +514,48 @@ assert_eq "$(pstate "$ip")" "idle" "an Interrupt after an error moves on to idle
 assert_eq "$(tmux -S "$s" show-options -pqv -t "$ip" @roost-error-reason)" "" \
   "...and takes the error's reason with it"
 
+# --- the shared app-server sends no badge (#145) ------------------------------
+#
+# A plain codex joins one shared background server, and codex runs every
+# attached TUI's hooks inside it, with ITS $TMUX_PANE: the first codex pane's,
+# or none (measured on 0.157.1 and 0.171.0; the adapter has the numbers). A
+# hook whose parent is that server must badge nothing, not the pane it names.
+# The stand-in parent is the one tests/test-identity.sh uses: a script whose
+# command line names `app-server`, which is what the adapter reads.
+printf '\n== a hook run by the shared app-server sends no badge (#145) ==\n'
+ap="$(tmux -S "$s" split-window -d -P -F '#{pane_id}' -t "$pane")"
+cat > "$sdir/app-server" <<EOF
+#!/usr/bin/env bash
+"$HOOK" "\$@"
+EOF
+chmod +x "$sdir/app-server"
+ahook() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" "$sdir/app-server" "$1"; }
+for ev in UserPromptSubmit:"$UPS_PAYLOAD" PostToolUse:"$POST_PAYLOAD" PermissionRequest:"$PERM_PAYLOAD" \
+  Stop:"$STOP_PAYLOAD" Interrupt:"$INTERRUPT_PAYLOAD"; do
+  name="${ev%%:*}"
+  # A preset none of the five events would write (Interrupt writes idle,
+  # Stop done), so a badge sent anyway is visible whichever event sent it.
+  tmux -S "$s" set-option -p -t "$ap" @agent_state error
+  ahook "$name" "${ev#*:}"
+  assert_eq "$(pstate "$ap")" "error" "$name under the shared app-server: the pane it names is not badged"
+done
+# The control: the same hooks with an ordinary parent (codex --no-daemon runs
+# them as children of the TUI itself) badge their own pane as before.
+chook() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" bash -c '"$0" "$1"' "$HOOK" "$1"; }
+chook UserPromptSubmit "$UPS_PAYLOAD"
+assert_eq "$(pstate "$ap")" "working" "(control) UserPromptSubmit through the TUI's own child badges its pane"
+chook PermissionRequest "$PERM_PAYLOAD"
+assert_eq "$(pstate "$ap")" "blocked" "(control) PermissionRequest through the TUI's own child badges blocked"
+# The real order after "1. Yes": PostToolUse clears blocked, then Stop. A Stop
+# straight after a dialog is held back by the sink, which is not this case.
+chook PostToolUse "$POST_PAYLOAD"
+chook Stop "$STOP_PAYLOAD"
+assert_eq "$(pstate "$ap")|$(preply "$ap")" "done|charlie" "(control) Stop through the TUI's own child badges done, with the reply"
+# Outside tmux the check is not made at all (no `ps`): the sink writes nothing
+# there anyway. Exit 0 both ways, because codex reads a hook's exit code.
+printf '%s' "$UPS_PAYLOAD" | env -u TMUX -u TMUX_PANE "$sdir/app-server" UserPromptSubmit
+assert_eq "$?" "0" "under the shared app-server outside tmux: exit 0"
+ahook Stop "$STOP_PAYLOAD"
+assert_eq "$?" "0" "under the shared app-server inside tmux: exit 0"
+
 printf '\n%d passed, %d failed\n' "$ROOST_TESTS_PASS" "$ROOST_TESTS_FAIL"

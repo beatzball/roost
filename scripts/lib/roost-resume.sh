@@ -20,7 +20,8 @@
 # /bin/bash.
 
 # roost_have (scripts/lib/roost-have.sh): "is the harness installed?" must not
-# be answered by roost's own shims/claude or shims/opencode, which are first on
+# be answered by roost's own shims/claude, shims/opencode or shims/codex, which
+# are first on
 # PATH in a roost pane and have no harness behind them on a machine without
 # one. Sourced relative to THIS file, guarded like roost-adapters.sh's sibling.
 if ! declare -f roost_have >/dev/null 2>&1; then

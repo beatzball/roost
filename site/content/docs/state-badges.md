@@ -364,4 +364,12 @@ It has changed once. The `Interrupt` entry now asks for a `timeout` of 3 rather 
 
 One thing that trust prompt does *not* do: it approves a **path**, not the code at that path. Anyone who can write `adapters/codex/roost-codex-hook` changes what runs, with no second review. That is codex's model, not something roost adds.
 
+**Several codex panes at once: roost starts codex with `--no-daemon`.** A plain `codex` joins codex's shared background server, and codex runs the hooks of every pane on that server inside the server itself. Measured on codex 0.171.0, where that is the default: with two codex panes, the second pane's hooks reported as the first pane, so the first pane showed ✅ for the second pane's turn and the second pane had no badge. A server started outside tmux — codex's own updater keeps one running — reports as no pane at all. Nothing a hook receives says which pane it belongs to.
+
+So inside a roost pane, roost's codex shim adds `--no-daemon` when you start codex interactively (`codex`, `codex resume`, `codex fork`). That codex runs its own server, its hooks report as its own pane, and each pane badges itself. Every other codex command (`codex exec`, `codex login`, `codex mcp`, …) and any `--remote` launch runs exactly as you typed it. A codex too old to have `--no-daemon` runs unchanged too.
+
+What it costs: a codex started this way is not on the shared server, so `codex queue` and codex's remote control cannot reach it, and each codex pane runs its own server. Outside roost nothing changes.
+
+A codex that does join the shared server — one started by its full path, or with `ROOST_NO_SHIM=1 codex` — shows **no badge**. roost sends nothing from the shared server rather than badge another agent's pane, because that is the pane `roost send` and `roost wait-done` would then act on. `ROOST_NO_SHIM=1 codex` is how you opt out for one run; [Setup](/docs/setup) lists the other ways.
+
 `tests/live/codex-smoke.sh` drives real codex against a local model to check the adapter end to end. It is not part of `tests/run.sh` — run it by hand after a codex upgrade. It needs no OpenAI account: it points codex at a local ollama through a small proxy, which turns off the requirement.

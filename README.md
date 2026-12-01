@@ -295,6 +295,10 @@ shims/claude                # roost's claude shim: inside a roost pane it adds
                             #   `--settings` with roost's hooks, anywhere else it
                             #   execs the real claude untouched. shims/.roost-shim
                             #   marks the directory so the lookup skips it (#58)
+shims/codex                 # roost's codex shim: inside a roost pane it adds
+                            #   `--no-daemon` to an interactive codex (bare,
+                            #   resume, fork), so its hooks run in that pane's
+                            #   own codex and not codex's shared server (#145)
 scripts/roost-pane-shell    # what a wired pane runs: the shim directory first on
                             #   PATH, then the login shell or the given command.
                             #   The server's own PATH never reaches a pane

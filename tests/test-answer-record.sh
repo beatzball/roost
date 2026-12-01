@@ -200,8 +200,10 @@ assert_eq "$(pstate)" blocked "codex: PermissionRequest badges blocked"
 assert_eq "$(tailw | cut -d' ' -f1-3)" "codex permission 0" "codex: its command approval records a codex permission dialog"
 assert_eq "$(opt @roost-blocked-on)" "Bash: mkdir cxdir-a1" "codex: ...and what it is about (the description was Claude's only)"
 assert_eq "$(opt @roost-transcript)" "" "codex: ...and no transcript, which only a Claude transcript reader would read"
-# Under codex's shared app-server the pane is not known (#145): the flagless
-# stamp, as before, and no record. The same stand-in parent as test-identity.
+# Under codex's shared app-server the pane is not known (#145): no record, and
+# since #145 no badge either -- until then a flagless `blocked` went to the
+# pane $TMUX_PANE named, which was another codex's. The same stand-in parent as
+# test-identity.
 mkdir -p "$sdir/bin"
 cat > "$sdir/bin/app-server" <<EOF
 #!/usr/bin/env bash
@@ -210,7 +212,7 @@ EOF
 chmod +x "$sdir/bin/app-server"
 reset
 printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" "$sdir/bin/app-server" PermissionRequest
-assert_eq "$(pstate)|$(pdialog)|$(opt @roost-blocked-on)" "blocked||" "codex under its shared app-server: badged, with no record and no description"
+assert_eq "$(pstate)|$(pdialog)|$(opt @roost-blocked-on)" "working||" "codex under its shared app-server: the pane keeps the badge it had, with no record and no description"
 reset
 printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" bash -c '"$0" PermissionRequest' "$CODEX"
 assert_eq "$(tailw | cut -d' ' -f1-2)" "codex permission" "(control) the same payload through an ordinary parent does record it"

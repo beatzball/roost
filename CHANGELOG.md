@@ -7,6 +7,23 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- With two or more codex panes, each pane now shows its own badge
+  (#145). Before, a plain `codex` joined codex's shared background
+  server, and codex ran every pane's hooks inside it as the pane that
+  started it: the first pane showed the second pane's state, and the
+  second pane showed nothing. A server started outside tmux gave no
+  codex pane a badge. Inside a roost pane, roost's new codex shim now
+  adds `--no-daemon` when you start codex interactively (`codex`,
+  `codex resume`, `codex fork`), so each codex runs its own server.
+  Every other codex command runs as you typed it, and so does a codex
+  too old to have the flag. A codex in a roost pane is then not on the
+  shared server, so `codex queue` and codex's remote control cannot
+  reach it. A codex that still joins the shared server (started by its
+  full path, or with `ROOST_NO_SHIM=1 codex`) now shows no badge,
+  rather than a badge on another pane.
+
 ## [0.14.2]
 
 A target that matches nothing is now refused. Before, a typo in a
