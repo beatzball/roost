@@ -405,12 +405,14 @@ printf '\n== revive: /quit, then roost revive the pane (#57, #191 Part 2) ==\n'
 # revive's rule (spec §4.1 step 7) — and the revive is --force, which skips
 # only that shell check: the store check and the claim still run.
 #
-# The key. Under codex's shared app-server the hooks' parent is the
-# app-server, so identity may be EMPTY (spec §2.2, #145). When it is, the key
-# is set by hand from the rollout this turn wrote — the id is the last 36
-# characters of its name (§2.2) — standing in for the identity #145 will
-# land; what this case proves is that `codex resume ID` is launched in the
-# pane and brings the conversation back.
+# The key. This file starts a plain `codex`, not through roost's shim, so
+# when codex runs this pane's hooks in its shared app-server the hooks'
+# parent is the app-server and identity is skipped: it may be EMPTY (spec
+# §2.2, #145). When it is, the key is set by hand from the rollout this turn
+# wrote — the id is the last 36 characters of its name (§2.2) — standing in
+# for the identity a codex started through roost's shim (`--no-daemon`, its
+# hooks the TUI's own children) records; what this case proves is that
+# `codex resume ID` is launched in the pane and brings the conversation back.
 rid="$(tmux -S "$S" show-options -pqv -t "$trustpane" @roost-session)"
 if [ -z "$rid" ]; then
   [ -n "$case1_rollout" ] || die "revive: case 1 added no single rollout of its own, so there is no key to set"
@@ -446,7 +448,7 @@ else
 fi
 nid="$(tmux -S "$S" show-options -pqv -t "$trustpane" @roost-session)"
 if [ -z "$nid" ]; then
-  note "no identity re-stamped after the resume (expected under the shared app-server, #145)"
+  note "no identity re-stamped after the resume (expected when codex ran it in its shared app-server, #145; a codex started through roost's shim is identified)"
 elif [ "$nid" = "$rid" ]; then
   ok "the pane re-identified under the same id"
 else

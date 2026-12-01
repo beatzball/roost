@@ -998,7 +998,7 @@ assert_contains "$(cat "$SHAPE_TMP/err")" \
   "the §4.3 report line"
 assert_contains "$(cat "$SHAPE_TMP/err")" "$z5 was started as 'roost view preen README.md'" "a pane with a launch hint names it"
 assert_contains "$(cat "$SHAPE_TMP/err")" "$z4 carries a stale codex key (01a16c68…) from a nested agent; not resumed" "the §5.6 line for a stale key"
-assert_contains "$(cat "$SHAPE_TMP/err")" "2 codex panes resumed; until #145 their badges all land on the first ($z2)" "the codex note (§5.7)"
+assert_contains "$(cat "$SHAPE_TMP/err")" "2 codex panes resumed; with roost's wiring on each badges its own pane, without it their badges are wrong or missing (first: $z2) (#145)" "the codex note (§5.7)"
 if command -v python3 >/dev/null 2>&1; then
   got="$(python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))

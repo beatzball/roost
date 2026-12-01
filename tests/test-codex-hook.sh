@@ -514,4 +514,52 @@ assert_eq "$(pstate "$ip")" "idle" "an Interrupt after an error moves on to idle
 assert_eq "$(tmux -S "$s" show-options -pqv -t "$ip" @roost-error-reason)" "" \
   "...and takes the error's reason with it"
 
+# --- who the parent is: the shared app-server, or the TUI (#141, #145) --------
+#
+# A plain codex joins one shared background server, and codex runs every
+# attached TUI's hooks inside it, with ITS $TMUX_PANE: the first codex pane's,
+# or none (measured on 0.157.1 and 0.171.0). Such a hook still badges
+# $TMUX_PANE, as it always has, but writes no dialog record and no identity.
+# shims/codex starts an interactive codex in a roost pane with `--no-daemon`,
+# so its hooks are the TUI's own children: those badge, record and identify.
+# The shared-server stand-in is the same script parent tests/test-identity.sh
+# uses (a command line naming `app-server`); the TUI is an ordinary parent.
+printf '\n== a shim-started codex pane, and the shared app-server (#145) ==\n'
+ap="$(tmux -S "$s" split-window -d -P -F '#{pane_id}' -t "$pane")"
+opt_ap() { tmux -S "$s" show-options -pqv -t "$ap" "$1"; }
+# A preset none of these events writes, so a badge that was not sent shows.
+clear_ap() {
+  tmux -S "$s" set-option -p -t "$ap" @agent_state error
+  tmux -S "$s" set-option -pu -t "$ap" @roost-dialog 2>/dev/null
+  tmux -S "$s" set-option -pu -t "$ap" @roost-blocked-on 2>/dev/null
+  tmux -S "$s" set-option -pu -t "$ap" @roost-session 2>/dev/null
+}
+# The TUI's own child: what a codex started with --no-daemon runs.
+tui() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" bash -c '"$0" "$1"' "$HOOK" "$1"; }
+clear_ap
+tui UserPromptSubmit "$UPS_PAYLOAD"
+assert_eq "$(pstate "$ap")|$(opt_ap @roost-session)" "working|01a04fb5-68ef-7020-b6e6-87058953ee62" \
+  "shim-started codex (parent = the TUI): UserPromptSubmit badges its pane and writes its identity"
+tui PermissionRequest "$PERM_PAYLOAD"
+assert_eq "$(pstate "$ap")|$(opt_ap @roost-blocked-on)" "blocked|Bash: echo escalate-me > /tmp/cx-esc.txt" \
+  "shim-started codex: PermissionRequest badges blocked and records its dialog"
+# The real order after "1. Yes": PostToolUse clears blocked, then Stop.
+tui PostToolUse "$POST_PAYLOAD"
+tui Stop "$STOP_PAYLOAD"
+assert_eq "$(pstate "$ap")|$(preply "$ap")" "done|charlie" "shim-started codex: Stop badges done, with the reply"
+
+cat > "$sdir/app-server" <<EOF
+#!/usr/bin/env bash
+"$HOOK" "\$@"
+EOF
+chmod +x "$sdir/app-server"
+srv() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" "$sdir/app-server" "$1"; }
+clear_ap
+srv UserPromptSubmit "$UPS_PAYLOAD"
+assert_eq "$(pstate "$ap")|$(opt_ap @roost-session)" "working|" \
+  "shared app-server: UserPromptSubmit still badges the pane it names, and writes no identity"
+srv PermissionRequest "$PERM_PAYLOAD"
+assert_eq "$(pstate "$ap")|$(opt_ap @roost-dialog)|$(opt_ap @roost-blocked-on)" "blocked||" \
+  "shared app-server: PermissionRequest still badges blocked (so send refuses), with no dialog record"
+
 printf '\n%d passed, %d failed\n' "$ROOST_TESTS_PASS" "$ROOST_TESTS_FAIL"

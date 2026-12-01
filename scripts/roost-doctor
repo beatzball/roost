@@ -330,6 +330,32 @@ else
       warn "claude in this pane resolves to $w_claude, not roost's shim — roost's settings are not added (your own default-command, or PATH order); badges then depend on: roost install"
     fi
   fi
+  # The codex shim (#145) adds `--no-daemon` to an interactive codex, so its
+  # hooks report as its own pane rather than through codex's shared server.
+  # Asked only when a REAL codex is installed (roost_have skips roost's own
+  # shims/codex), so a machine without codex gets no row. The usual way to
+  # miss it: a login zsh whose ~/.zprofile runs `brew shellenv` puts Homebrew
+  # ahead of the shims roost-pane-shell put first (measured in review round 1;
+  # the 2026-09-15 roost-owned-settings design, M2, measured it for claude).
+  # A warning, not an error: such a codex still badges, through the shared
+  # server, as before #145 -- right for a single codex pane whose codex
+  # started that server, wrong or missing otherwise (#297). As for claude above, an alias is invisible from here.
+  declare -f roost_have >/dev/null 2>&1 || . "$(dirname "$0")/lib/roost-have.sh"
+  if roost_have codex; then
+    w_codex="$(command -v codex 2>/dev/null || true)"
+    if [ -n "$w_codex" ] && [ -f "$(dirname "$w_codex")/.roost-shim" ]; then
+      if [ -z "${ROOST_NO_SHIM:-}" ]; then
+        # Only what is known from here: the shim is what `codex` finds. Whether
+        # it adds --no-daemon depends on the codex behind it (an older one
+        # passes through unchanged), which doctor does not ask (review round 2).
+        ok "codex in this pane runs through roost's shim"
+      else
+        note "ROOST_NO_SHIM is set here — a codex started from this shell uses codex's shared server: badges as before #145, right only for a single codex pane that started that server (#297)"
+      fi
+    else
+      warn "codex in this pane resolves to $w_codex, not roost's shim — it uses codex's shared server, so badges work as before #145: right only for a single codex pane that started that server, wrong or missing otherwise (#297); put roost's shims first after your shell's startup files, or start codex with --no-daemon"
+    fi
+  fi
 fi
 # The two routes together, compared against what the shim actually adds — the
 # generated file this server names — and not against doctor's own checkout,
@@ -788,7 +814,11 @@ cxhome="${CODEX_HOME:-$HOME/.codex}"
 cxhooks="$cxhome/hooks.json"
 cxconfig="$cxhome/config.toml"
 cxwant="$(cd "$(dirname "$0")/.." && pwd)/adapters/codex/roost-codex-hook"
-if command -v codex >/dev/null 2>&1; then
+# roost_have, not `command -v`: inside a roost pane that finds roost's own
+# shims/codex on a machine with no codex, and doctor said "codex found, roost
+# hooks not written" there (#145 review round 1). roost-have.sh was sourced
+# with roost-opencode.sh above.
+if roost_have codex; then
   # grep -F throughout: every needle here is a filesystem path, and a path is
   # full of regex metacharacters (`.` in a dotted directory is the common one).
   # A basic-regex `.` matching any character would make a check that looks

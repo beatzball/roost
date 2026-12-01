@@ -317,7 +317,9 @@ roost_events_arm() {
     # adapter passes its PermissionRequest payload the same way since #142,
     # except when its hook runs inside codex's shared app-server, where it
     # still sends a flagless `blocked` that carries nothing and so cannot say
-    # the dialog changed. docs/known-gaps.md has that codex half.
+    # the dialog changed. Since #145 a codex started through roost's shim
+    # runs with `--no-daemon` and is not on that server; one that skips the
+    # shim still is. docs/known-gaps.md has that codex half.
     [ "$4" = blocked ] && [ "$5" = 1 ] || return 0
     # What the pane is blocked on BEFORE this hook stamps the new dialog. One
     # tmux read, on a pane that is already waiting on a human.

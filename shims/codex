@@ -1,0 +1,213 @@
+#!/bin/sh
+# roost's codex shim (#145) — starts an interactive codex inside a roost pane
+# with `--no-daemon`, so that pane's hooks report to that pane.
+#
+# Why: from codex-cli 0.171.0 a plain `codex` joins ONE shared background
+# server (`codex app-server --listen unix:// --managed-daemon`), and codex runs
+# every hook of every TUI attached to it inside that server, with the
+# server's own environment. Measured on 0.171.0, two plain `codex` panes on a
+# throwaway roost server: all three of the second pane's hooks ran with the
+# FIRST pane's $TMUX_PANE (the server was a child of the first TUI), so the
+# first pane read ✅ for the second pane's turn and the second pane had no
+# badge. A server started outside tmux gives its hooks no $TMUX_PANE at all,
+# and then no codex pane badges. Nothing in a hook's payload names the pane,
+# so the adapter cannot correct it afterwards (docs/known-gaps.md, #145).
+#
+# `--no-daemon` runs the app-server inside the TUI itself. Measured on 0.171.0:
+# with it, each pane's hooks are children of that pane's own codex and see
+# that pane's $TMUX_PANE, even while a shared server is running. A config.toml
+# setting is not enough: `features.daemon_auto_start = false` only stops codex
+# STARTING a shared server, and a plain codex still joins one that is running.
+#
+# What it costs, and why it is only added inside roost: a codex started this
+# way is not on the shared server, so `codex queue` and codex's remote control
+# cannot reach it, and each pane runs its own app-server. Outside roost
+# nothing changes.
+#
+# How it gets in front of the real codex: the same way shims/claude does —
+# roost-pane-shell puts this directory first on PATH when a roost pane's shell
+# starts, and `roost spawn` / `roost split` do the same for the command they
+# run. Read shims/claude for why the server's own PATH cannot do it. A codex
+# started by its full path never reaches this file, and neither does one
+# typed in a login zsh whose ~/.zprofile runs `brew shellenv`: that puts
+# Homebrew's codex ahead of this directory (review round 1; #297). Such a
+# codex joins the shared server and badges as before #145 — right for a single
+# codex pane whose codex started that server, wrong or missing otherwise.
+# `roost doctor` warns about it from inside the pane.
+#
+# Which launches get the flag: the interactive ones only — `codex [OPTIONS]
+# [PROMPT]`, `codex resume ...` and `codex fork ...`, the three forms codex's
+# own message names ("rerun the same command with --no-daemon (including
+# resume or fork and its arguments)"). For resume and fork it goes straight
+# after the subcommand word, because each takes its own `--no-daemon`. Every
+# other subcommand (exec, login, app-server, queue, remote-control, mcp,
+# agents, ...) runs exactly as typed: some refuse the flag (`--no-daemon
+# cannot be used with codex queue`), and none of them is a TUI whose hooks
+# badge a pane.
+#
+# POSIX sh, not bash: this runs on every `codex` typed inside roost, on
+# whatever /bin/sh the machine has. Every path that does not add the flag is
+# one `exec` of the real codex with the argv exactly as given.
+#
+# Ways past it, cheapest first, all of which exec the real codex unchanged:
+#   - not inside a roost server
+#   - ROOST_NO_SHIM set to anything non-empty (per run, per shell)
+#   - `--no-daemon` already given, or `--remote` (codex refuses the two
+#     together), or -h/--help/-V/--version
+#   - not an interactive launch (any subcommand but resume and fork)
+#   - @roost-wiring-enabled off on this server (roost wiring off)
+#   - a codex whose `--help` does not list `--no-daemon` (older than the
+#     shared server; see the probe below)
+
+# --- the real codex ---------------------------------------------------------
+# The first `codex` on PATH that is not in a directory marked as a roost shim
+# directory, by the same marker rule shims/claude uses and for the same
+# reason: two checkouts' shim directories on one PATH still find the real
+# binary rather than each other. Inline rather than sourced from
+# scripts/lib/roost-have.sh's roost_which: this lookup runs on every codex
+# start, and a shim that could not find its lib must still find codex.
+real=""
+set -f
+_ifs=$IFS
+IFS=:
+for d in $PATH; do
+  # An empty entry means the current directory to a POSIX shell; see
+  # shims/claude for why it is not followed.
+  case "$d" in '' | .) continue ;; esac
+  [ -f "$d/.roost-shim" ] && continue
+  if [ -f "$d/codex" ] && [ -x "$d/codex" ]; then
+    real="$d/codex"
+    break
+  fi
+done
+IFS=$_ifs
+set +f
+
+if [ -z "$real" ]; then
+  echo "roost: no codex found on PATH after roost's shim" >&2
+  exit 127
+fi
+
+# --- is this roost? ---------------------------------------------------------
+# The rule shims/claude and scripts/lib/roost-socket.sh apply: the socket path
+# in $TMUX ends in /roost. Outside roost there is no pane to badge, and the
+# user's codex keeps its shared server.
+sock=${TMUX%%,*}
+case "$sock" in
+  */roost) : ;;
+  *) exec "$real" "$@" ;;
+esac
+
+# Non-EMPTY, not merely set, the distinction shims/claude draws: an
+# `export ROOST_NO_SHIM=` in a profile is not a request.
+[ -z "${ROOST_NO_SHIM:-}" ] || exec "$real" "$@"
+
+# --- is this an interactive launch? -----------------------------------------
+# Two passes over the argv, both stopping at `--` (after it everything is the
+# prompt, so a prompt that happens to read `--remote` decides nothing).
+#
+# The first looks everywhere for a word that makes adding the flag wrong or
+# pointless. `--remote` anywhere: codex refuses `--no-daemon` with it, and a
+# remote TUI's hooks run on that remote server, which no flag here changes.
+for a in "$@"; do
+  case "$a" in
+    --) break ;;
+    --no-daemon | --remote | --remote=* | -h | --help | -V | --version) exec "$real" "$@" ;;
+  esac
+done
+
+# The second finds the first word that is not an option: the subcommand, or
+# the start of the prompt. An option that takes its value as the NEXT word
+# must skip that word, or `codex -m exec` would read as the exec subcommand.
+# The list is codex 0.171.0's top-level value options. One missing from it
+# fails safe in the common case: its value reads as a prompt, and a prompt is
+# an interactive launch, which is what that command line is anyway. An option
+# written with its value attached (`-mgpt`, `--model=gpt`) is one word and
+# needs no skip.
+sub=""
+pos=0
+i=0
+skip=0
+for a in "$@"; do
+  i=$((i + 1))
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    --) break ;;
+    -c | --config | --enable | --disable | --remote-auth-token-env | -i | --image | \
+    -m | --model | --local-provider | -p | --profile | -s | --sandbox | -C | --cd | \
+    --add-dir | -a | --ask-for-approval) skip=1 ;;
+    -*) : ;;
+    *) sub=$a; pos=$i; break ;;
+  esac
+done
+
+# The server switch, asked live, through ROOST_TMUX for the reason shims/claude
+# gives (a pane's PATH need not contain tmux). A switch that cannot be read
+# leaves the flag on, the side shims/claude errs on too.
+if [ "$("${ROOST_TMUX:-tmux}" -S "$sock" show-options -gqv @roost-wiring-enabled 2>/dev/null)" = off ]; then
+  exec "$real" "$@"
+fi
+
+# --- does this codex have --no-daemon, and is the word a subcommand? ---------
+# One `codex --help`, asked every time rather than cached. Measured at 12 ms on
+# 0.171.0, against a TUI start that takes seconds. A cache would need a key
+# that notices an upgrade (codex upgrades itself: brew, and an hourly updater
+# for its shared server), and a stale "yes" on a downgraded codex is a codex
+# that refuses to start with an unknown argument — the one outcome this file
+# must never cause. A version compare was the other choice, and it needs the
+# first version that has the flag, which nobody here has measured; the help
+# text answers the real question directly.
+#
+# The same text lists codex's subcommands, so the subcommand test reads them
+# from the codex in front of it instead of from a list here that a newer codex
+# would outgrow. A help that cannot be read, or that lists no commands at all,
+# runs codex unchanged: no badge beats no codex.
+help=$("$real" --help 2>/dev/null) || exec "$real" "$@"
+case "$help" in
+  *--no-daemon*) : ;;
+  *) exec "$real" "$@" ;;
+esac
+
+# Prints `sub` when WORD is a subcommand or an alias of one in the
+# "Commands:" block of codex's help, `prompt` when it is not, and `none` when
+# the block holds no command (a help this file does not understand). A
+# command's own line starts with two spaces and its name; a long description
+# wraps onto deeper-indented lines, and its `[aliases: e]` can land on either.
+kind=$(printf '%s\n' "$help" | awk -v w="$sub" '
+  /^Commands:/ { c = 1; next }
+  c && /^[^ ]/ { c = 0 }
+  c && /^  [a-z]/ { n++; if ($1 == w) f = 1 }
+  c && /\[aliases?: / {
+    s = $0
+    sub(/.*\[aliases?: /, "", s)
+    sub(/\].*/, "", s)
+    m = split(s, al, /, */)
+    for (k = 1; k <= m; k++) if (al[k] == w) f = 1
+  }
+  END { if (!n) print "none"; else if (f) print "sub"; else print "prompt" }
+')
+
+case "$kind" in
+  none) exec "$real" "$@" ;;
+  prompt) exec "$real" --no-daemon "$@" ;;
+esac
+
+# A subcommand. Only resume and fork are interactive.
+case "$sub" in
+  resume | fork) : ;;
+  *) exec "$real" "$@" ;;
+esac
+
+# `--no-daemon` straight after the subcommand word, with every other word in
+# its place: rebuild "$@" by appending each word to the end of the list and
+# shifting the originals off at the end. `for` expanded the list before the
+# first `set --`, so the loop walks the original words.
+n=$#
+i=0
+for a in "$@"; do
+  i=$((i + 1))
+  set -- "$@" "$a"
+  [ "$i" = "$pos" ] && set -- "$@" --no-daemon
+done
+shift "$n"
+exec "$real" "$@"
