@@ -1713,10 +1713,79 @@ case "${1:-up}" in
     printf '%s\n' "${ROOST_PANE_ID:-$me}"
     ;;
   spawn)
-    need_arg "${2:-}" "usage: roost spawn NAME [CMD...]"; name="$2"; shift 2
+    # roost's own flags (#40) go BEFORE NAME, and only these five spellings
+    # are flags: every word after NAME is handled exactly as it always was,
+    # and so is any other NAME, one that begins with a dash included
+    # (docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §4.1).
+    # With none of them, this arm is byte for byte what it was -- the same
+    # stdout, stderr and exit, and the same new-window argument list --
+    # which tests/test-spawn-worktree.sh compares; sp_flags is what keeps the
+    # two paths apart below.
+    shift
+    sp_flags=0 sp_wt=0 sp_exact=0 sp_json=0 sp_base="" sp_base_given=0 sp_cwd=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --worktree) sp_wt=1 ;;
+        --exact) sp_exact=1 ;;
+        --base|--cwd)
+          if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+            echo "roost spawn: $1 needs a value" >&2
+            echo "usage: roost spawn [--worktree [--base REF] [--exact]] [--cwd DIR] [--json] NAME [CMD...]" >&2
+            exit 2
+          fi
+          if [ "$1" = --base ]; then sp_base="$2"; sp_base_given=1; else sp_cwd="$2"; fi
+          shift ;;
+        *) break ;;
+      esac
+      sp_flags=1
+      shift
+    done
+    set -- spawn "$@"
+    if [ "$sp_flags" = 0 ]; then
+      need_arg "${2:-}" "usage: roost spawn NAME [CMD...]"
+    else
+      if [ -z "${2:-}" ]; then
+        echo "usage: roost spawn [--worktree [--base REF] [--exact]] [--cwd DIR] [--json] NAME [CMD...]" >&2
+        exit 2
+      fi
+      if [ "$sp_wt" = 0 ] && { [ "$sp_base_given" = 1 ] || [ "$sp_exact" = 1 ]; }; then
+        echo "roost spawn: --base and --exact need --worktree" >&2
+        exit 2
+      fi
+      # --cwd DIR: where the pane starts, and whose repository a worktree is
+      # made from. Default $PWD. A server process -- a board -- has no useful
+      # $PWD of its own (#40, the board's requirement 1). Made absolute here,
+      # so tmux, which would read a relative -c against its own directory,
+      # and git get the same folder.
+      if [ -n "$sp_cwd" ]; then
+        sp_dir="$(cd -- "$sp_cwd" 2>/dev/null && pwd)" || sp_dir=""
+        if [ -z "$sp_dir" ]; then
+          echo "roost spawn: --cwd '$sp_cwd' is not a directory" >&2
+          exit 2
+        fi
+      else
+        sp_dir="$PWD"
+      fi
+    fi
+    name="$2"; shift 2
     reject_bad_name "$name" spawn
     resolve_tmux_targets spawn 'abdkPSc:e:F:n:t:' "$@" || exit 2
     roost_placement_check_view spawn || exit 2
+    # The worktree is made before the session and the pane, so a refusal
+    # (§4.5: exits 2 and 20 to 25) starts nothing. From here until the pane
+    # exists an EXIT trap undoes it: any way out -- a session that cannot be
+    # made, a pane tmux refuses, a lost placement target -- removes the new,
+    # empty worktree and the branch it made a moment ago, so a failed spawn
+    # never leaves half of itself behind (#40, "no half-made pane").
+    if [ "$sp_wt" = 1 ]; then
+      . "$ROOST_HOME/scripts/lib/roost-worktree.sh"
+      sp_rc=0
+      roost_wt_create spawn "$sp_dir" "$name" "$sp_exact" "$sp_base" "$sp_base_given" || sp_rc=$?
+      [ "$sp_rc" = 0 ] || exit "$sp_rc"
+      trap 'roost_wt_undo' EXIT
+      name="$ROOST_WT_LEAF"
+      sp_dir="$ROOST_WT_PATH"
+    fi
     # Helper lands in the caller's own session when inside roost, else the default.
     if [ -n "${TMUX_PANE:-}" ]; then
       sess="$(roost_target_tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null || echo "$DEFAULT_SESSION")"
@@ -1742,7 +1811,18 @@ case "${1:-up}" in
     launch="$*"
     set -- ${ROOST_TMUX_ARGS[@]+"${ROOST_TMUX_ARGS[@]}"}
     if [ "$#" -gt 0 ] && pane_cmd_wired; then set -- "$ROOST_HOME/scripts/roost-pane-shell" "$@"; fi
-    new="$(roost_placement_create spawn new-window -d -P -F '#{pane_id}' -t "=$sess:" -n "$name" -c "$PWD" "$@")"
+    if [ "$sp_flags" = 0 ]; then
+      new="$(roost_placement_create spawn new-window -d -P -F '#{pane_id}' -t "=$sess:" -n "$name" -c "$PWD" "$@")"
+    else
+      # With a roost flag a pane tmux refuses is exit 1 (§4.5), and with
+      # --worktree the EXIT trap above undoes the worktree on the way out. An
+      # EMPTY id is a refusal too: new-window that runs out of room prints
+      # nothing and exits 0 (tests/lib.sh, require_pane).
+      sp_rc=0
+      new="$(roost_placement_create spawn new-window -d -P -F '#{pane_id}' -t "=$sess:" -n "$name" -c "$sp_dir" "$@")" || sp_rc=$?
+      if [ "$sp_rc" != 0 ] || [ -z "$new" ]; then exit 1; fi
+      trap - EXIT
+    fi
     roost_pane_id_ensure t "$new" "" "${RW_STABLE_BOOT:-}" || true
     # Naming is best-effort; the pane id is the contract. A short-lived CMD's
     # pane can already be gone by the time we set-option — don't let that abort
@@ -1754,7 +1834,13 @@ case "${1:-up}" in
     # already, without the name.
     . "$ROOST_HOME/scripts/lib/roost-shape.sh"
     roost_shape_save_now "$_SOCKET_FLAG" "$SOCKET" spawn "${RW_STABLE_BOOT:-}"
-    printf '%s\n' "$new"
+    # §4.6: the pane, a space, and the worktree path LAST, so a path with
+    # spaces survives `read -r pane path`.
+    if [ "$sp_wt" = 1 ]; then
+      printf '%s %s\n' "$new" "$ROOST_WT_PATH"
+    else
+      printf '%s\n' "$new"
+    fi
     ;;
   split)
     shift

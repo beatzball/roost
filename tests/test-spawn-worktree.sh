@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# tests/test-spawn-worktree.sh — `roost spawn --worktree` and `roost worktree
+# list|remove` (#40). The oracle of
+# docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §1, Part 1.
+#
+# Everything runs in this run's own temp directory: a bare repository as "the
+# remote" (a local path, not the network), clones of it, and a throwaway tmux
+# server on its own -S socket. git reads no global or system config, so a
+# developer's own ignore file cannot hide `.claude/` and make the exclude
+# assertions pass for the wrong reason (the first M3 run was wrong exactly
+# that way). No test here creates a branch or a worktree in the roost
+# repository itself.
+set -u
+. "$(dirname "$0")/lib.sh"
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+ROOST="$HERE/bin/roost"
+
+work="$(mktemp -d /tmp/amx.XXXX)"
+work="$(cd -P "$work" && pwd)"      # physical: git and tmux print physical paths
+s="$work/s"
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" \
+       XDG_DATA_HOME="$work/home/data" CODEX_HOME="$work/home/codex" COPILOT_HOME="$work/home/copilot"
+mkdir -p "$HOME"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# The trust watcher (§4.10) is tested in tests/test-trust-watch.sh. Here it
+# would only add a background poller to every spawn with a command.
+export ROOST_TRUST_LOOK=0
+trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
+
+tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 'ENV= exec /bin/sh'
+tmux -S "$s" set-option -g default-shell /bin/sh
+export ROOST_SOCKET="$s"
+unset TMUX TMUX_PANE
+T() { tmux -S "$s" "$@"; }
+windows() { T list-windows -a -F '#{window_id}' | wc -l | tr -d ' '; }
+
+# rr DIR ARGS... — run roost from DIR; sets out, err, rc.
+rr() {
+  local d="$1"; shift
+  rc=0
+  out="$(cd "$d" && "$ROOST" "$@" 2>"$work/err")" || rc=$?
+  err="$(cat "$work/err")"
+}
+
+# The M1 shape: a remote, a clone of it, and then the remote moves on, so the
+# clone's main and origin/main are one commit behind.
+g() { git -C "$@"; }
+mkremote() {   # mkremote NAME -> $work/NAME.git, a clone at $work/NAME
+  local n="$1"
+  git init -q --bare -b main "$work/$n.git"
+  git init -q -b main "$work/seed-$n"
+  echo one > "$work/seed-$n/README"
+  g "$work/seed-$n" add README && g "$work/seed-$n" commit -qm one
+  g "$work/seed-$n" remote add origin "$work/$n.git"
+  g "$work/seed-$n" push -q origin main
+  git clone -q "$work/$n.git" "$work/$n"
+  echo two >> "$work/seed-$n/README"
+  g "$work/seed-$n" commit -qam two
+  g "$work/seed-$n" push -q origin main
+}
+mkremote repo
+R="$work/repo"
+old_main="$(g "$R" rev-parse main)"
+new_remote="$(g "$work/repo.git" rev-parse main)"
+
+echo "=== the happy path: base, branch, folder, window, no upstream (M1)"
+w0="$(windows)"
+rr "$R" spawn --worktree fix-login
+assert_eq "$rc" 0 "spawn --worktree exits 0"
+pane="${out%% *}"; path="${out#* }"
+case "$pane" in %[0-9]*) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "the first word printed is the pane id [$out]"
+leaf="${path##*/}"
+case "$leaf" in fix-login-[0-9a-z][0-9a-z][0-9a-z]) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "the folder is NAME-<3 letters> [$leaf]"
+assert_eq "$path" "$R/.claude/worktrees/$leaf" "the worktree is under the main checkout's .claude/worktrees"
+assert_eq "$(windows)" "$((w0 + 1))" "one window was made"
+assert_eq "$(T display-message -p -t "$pane" '#{window_name}')" "$leaf" "the window is named like the folder"
+assert_eq "$(g "$path" rev-parse --abbrev-ref HEAD)" "roost/$leaf" "the branch is roost/<folder>"
+assert_eq "$(g "$path" rev-parse HEAD)" "$new_remote" "the base is the FETCHED remote default, not the stale local main"
+assert_eq "$(g "$R" rev-parse main)" "$old_main" "the local default branch did not move"
+g "$R" rev-parse --abbrev-ref "roost/$leaf@{upstream}" >/dev/null 2>&1
+assert_eq "$?" 128 "the branch has no upstream (--no-track)"
+assert_eq "$(g "$R" for-each-ref --format='%(refname)' refs/roost/)" "" "the private base ref is gone"
+assert_eq "$(g "$R" config --get "branch.roost/$leaf.roostBase")" "$new_remote" "the base commit is in git config"
+n=0; while [ "$n" -lt 50 ] && [ "$(T display-message -p -t "$pane" '#{pane_current_path}')" != "$path" ]; do sleep 0.1; n=$((n + 1)); done
+assert_eq "$(T display-message -p -t "$pane" '#{pane_current_path}')" "$path" "the pane starts in the worktree (a plain shell: no CMD)"
+assert_contains "$(cat "$R/.git/info/exclude")" "/.claude/worktrees/" "the exclude line is in the repository's own info/exclude"
+assert_contains "$err" "info/exclude" "and stderr says so"
+assert_eq "$(g "$R" status --porcelain)" "" "git status in the main checkout is clean"
+assert_eq "$(g "$R" ls-files --error-unmatch .gitignore 2>/dev/null)" "" "no .gitignore was committed or made"
+
+echo "=== a second spawn of the same NAME: a new suffix, the exclude line not added again"
+rr "$R" spawn --worktree fix-login
+assert_eq "$rc" 0 "second spawn exits 0"
+leaf2="${out#* }"; leaf2="${leaf2##*/}"
+[ "$leaf2" != "$leaf" ]; assert_true $? "a different suffix [$leaf2]"
+assert_eq "$(grep -c '^/.claude/worktrees/$' "$R/.git/info/exclude")" 1 "the exclude line is there once"
+case "$err" in *info/exclude*) ok=1 ;; *) ok=0 ;; esac
+assert_true "$ok" "no exclude line on stderr the second time"
+
+echo "=== --exact: no suffix, and a refusal on every kind of clash"
+rr "$R" spawn --worktree --exact solo
+assert_eq "$rc" 0 "--exact solo exits 0"
+assert_eq "${out#* }" "$R/.claude/worktrees/solo" "--exact uses NAME as given"
+w0="$(windows)"
+rr "$R" spawn --worktree --exact solo
+assert_eq "$rc" 22 "--exact on an existing branch exits 22"
+assert_contains "$err" "roost/solo" "the line names the branch"
+mkdir -p "$R/.claude/worktrees/empty"
+rr "$R" spawn --worktree --exact empty
+assert_eq "$rc" 23 "an EMPTY directory at the path exits 23 (git itself would accept it, M7)"
+# control: git does accept it, so the refusal above is roost's own
+g "$R" worktree add -q --no-track -b ctl-empty "$R/.claude/worktrees/empty" main >/dev/null 2>&1
+assert_eq "$?" 0 "control: git worktree add takes the same empty directory"
+g "$R" worktree remove "$R/.claude/worktrees/empty"; g "$R" branch -qD ctl-empty
+# The M2 shape: a branch pushed for a pull request, gone locally, still known
+# as a remote-tracking ref.
+g "$work/seed-repo" push -q origin main:roost/pr
+g "$R" fetch -q origin
+rr "$R" spawn --worktree --exact pr
+assert_eq "$rc" 22 "a remote-tracking roost/pr exits 22"
+assert_contains "$err" "remote" "the line says it is on a remote"
+g "$R" branch -q roost-ctl main
+assert_eq "$(windows)" "$w0" "no window was made by any refusal"
+
+echo "=== usage: exit 2, and nothing made"
+before="$(ls "$R/.claude/worktrees" | sort)"
+for args in "--worktree fix/login" "--worktree bad..name" "--base main x" "--exact x" \
+            "--cwd $work/nowhere x" "--worktree --base"; do
+  # shellcheck disable=SC2086
+  rr "$R" spawn $args
+  assert_eq "$rc" 2 "spawn $args exits 2"
+done
+assert_eq "$(ls "$R/.claude/worktrees" | sort)" "$before" "no folder was made by a usage refusal"
+assert_eq "$(windows)" "$w0" "no window was made by a usage refusal"
+
+echo "=== not a repository (20), bare (21)"
+mkdir -p "$work/plain"
+rr "$work" spawn --cwd "$work/plain" --worktree x
+assert_eq "$rc" 20 "a folder that is not a repository exits 20"
+assert_contains "$err" "not inside a git repository" "and says so"
+rr "$work" spawn --cwd "$work/repo.git" --worktree x
+assert_eq "$rc" 21 "a bare repository exits 21"
+assert_contains "$err" "bare" "and says so"
+assert_eq "$(windows)" "$w0" "no window was made"
+
+echo "=== no base (24): bad --base, failed fetch, two remotes and no origin"
+rr "$R" spawn --worktree --base no-such-ref x
+assert_eq "$rc" 24 "--base that resolves to nothing exits 24"
+git clone -q "$work/repo.git" "$work/broken"
+g "$work/broken" remote set-url origin "$work/missing.git"
+g "$work/broken" remote set-head origin -d 2>/dev/null
+rr "$work/broken" spawn --worktree x
+assert_eq "$rc" 24 "a remote that cannot be reached exits 24"
+assert_eq "$(g "$work/broken" for-each-ref --format='%(refname)' refs/roost/)" "" "and leaves no private ref"
+[ ! -e "$work/broken/.claude" ]; assert_true $? "and makes no folder"
+git init -q -b main "$work/two"
+g "$work/two" commit -q --allow-empty -m one
+g "$work/two" remote add a "$work/repo.git"; g "$work/two" remote add b "$work/repo.git"
+rr "$work/two" spawn --worktree x
+assert_eq "$rc" 24 "two remotes and no origin exits 24"
+assert_contains "$err" "a b" "the line names both remotes"
+
+echo "=== git refused (25): the folder and the exclude line stay"
+g "$R" branch -q roost/clash/sub main
+rr "$R" spawn --worktree --exact clash
+assert_eq "$rc" 25 "a branch git cannot make exits 25"
+assert_contains "$err" "git refused" "git's reason is passed through"
+[ ! -e "$R/.claude/worktrees/clash" ]; assert_true $? "no worktree folder was made"
+assert_eq "$(g "$R" for-each-ref --format='%(refname)' refs/roost/)" "" "the private ref is gone after 25"
+g "$R" branch -qD roost/clash/sub
+
+echo "=== the pane cannot be made (1): the worktree and its branch are undone"
+w0="$(windows)"
+rr "$R" spawn --worktree --exact nopane -t '=no-such-session:'
+assert_eq "$rc" 1 "a pane tmux refuses exits 1"
+[ ! -e "$R/.claude/worktrees/nopane" ]; assert_true $? "the worktree was removed"
+g "$R" show-ref --verify --quiet refs/heads/roost/nopane
+assert_eq "$?" 1 "the branch it made was deleted"
+assert_eq "$(g "$R" config --get branch.roost/nopane.roostBase)" "" "and its config with it"
+assert_eq "$(windows)" "$w0" "no window"
+
+echo "=== no remote: HEAD, with one line; --base HEAD on a dirty folder"
+git init -q -b main "$work/local"
+g "$work/local" commit -q --allow-empty -m one
+rr "$work/local" spawn --worktree x
+assert_eq "$rc" 0 "a repository with no remote spawns"
+assert_contains "$err" "no remote" "and says the base is HEAD"
+assert_eq "$(g "${out#* }" rev-parse HEAD)" "$(g "$work/local" rev-parse HEAD)" "from HEAD"
+echo dirty >> "$R/README"
+rr "$R" spawn --worktree --base HEAD dirty
+assert_eq "$rc" 0 "--base HEAD on a dirty folder spawns"
+assert_contains "$err" "uncommitted changes" "and says they stay behind"
+assert_eq "$(g "${out#* }" rev-parse HEAD)" "$old_main" "from the caller's own commit"
+assert_eq "$(cat "${out#* }/README")" "one" "without the uncommitted change"
+assert_eq "$(tail -n 1 "$R/README")" "dirty" "the caller's change is untouched"
+g "$R" checkout -q -- README
+
+echo "=== the remote's HEAD ref missing: ls-remote finds the default"
+g "$R" remote set-head origin -d
+rr "$R" spawn --worktree nohead
+assert_eq "$rc" 0 "spawn exits 0 with no refs/remotes/origin/HEAD"
+assert_eq "$(g "${out#* }" rev-parse HEAD)" "$new_remote" "and starts at the remote's default"
+
+echo "=== --cwd: from anywhere, and from inside a worktree (never nested)"
+rr "$work" spawn --cwd "$R" --worktree fromfar
+assert_eq "$rc" 0 "--cwd DIR --worktree from another folder exits 0"
+far="${out#* }"
+case "$far" in "$R/.claude/worktrees/fromfar-"*) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "the worktree is in DIR's repository [$far]"
+rr "$work" spawn --cwd "$far" --worktree inner
+inner="${out#* }"
+case "$inner" in "$R/.claude/worktrees/inner-"*) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "a spawn from inside a worktree lands under the main checkout [$inner]"
+rr "$work" spawn --cwd "$work/plain" plaincwd
+assert_eq "$rc" 0 "--cwd without --worktree exits 0"
+p="$out"
+n=0; while [ "$n" -lt 50 ] && [ "$(T display-message -p -t "$p" '#{pane_current_path}')" != "$work/plain" ]; do sleep 0.1; n=$((n + 1)); done
+assert_eq "$(T display-message -p -t "$p" '#{pane_current_path}')" "$work/plain" "--cwd alone starts the pane there"
+assert_eq "$(T display-message -p -t "$p" '#{window_name}')" "plaincwd" "and the window name has no suffix"
+
+echo "=== roost.worktreeCopy: ignored files only, local config only"
+printf '.env\nbuild/\n' > "$R/.git/info/exclude.tmp"; cat "$R/.git/info/exclude.tmp" >> "$R/.git/info/exclude"
+echo SECRET=1 > "$R/.env"
+mkdir -p "$R/build/sub"; echo b > "$R/build/sub/f"
+g "$R" config --add roost.worktreeCopy .env
+g "$R" config --add roost.worktreeCopy build
+g "$R" config --add roost.worktreeCopy README
+g "$R" config --add roost.worktreeCopy missing
+g "$R" config --add roost.worktreeCopy ../outside
+rr "$R" spawn --worktree copies
+assert_eq "$rc" 0 "spawn with a copy list exits 0"
+cp_path="${out#* }"
+assert_eq "$(cat "$cp_path/.env" 2>/dev/null)" "SECRET=1" "an ignored file is copied"
+assert_eq "$(cat "$cp_path/build/sub/f" 2>/dev/null)" "b" "an ignored folder is copied whole"
+assert_contains "$err" "'README' skipped" "a tracked file is skipped with a line"
+assert_contains "$err" "'missing' skipped" "a missing file is skipped with a line"
+assert_contains "$err" "'../outside' skipped" "a path that climbs out is skipped with a line"
+g "$R" config --unset-all roost.worktreeCopy
+
+echo "=== two panes commit without touching each other's index (#40)"
+rr "$R" spawn --worktree --exact ia
+pa="${out%% *}"; wa="${out#* }"
+rr "$R" spawn --worktree --exact ib
+pb="${out%% *}"; wb="${out#* }"
+T send-keys -t "$pa" "echo a > a.txt && git add a.txt && git commit -qm from-a && echo DONE-A" Enter
+T send-keys -t "$pb" "echo b > b.txt && git add b.txt && git commit -qm from-b && echo DONE-B" Enter
+n=0; while [ "$n" -lt 100 ]; do
+  T capture-pane -p -t "$pa" | grep -q '^DONE-A' && T capture-pane -p -t "$pb" | grep -q '^DONE-B' && break
+  sleep 0.1; n=$((n + 1))
+done
+assert_eq "$(g "$wa" show --name-only --format= HEAD)" "a.txt" "pane A's commit holds only its own file"
+assert_eq "$(g "$wb" show --name-only --format= HEAD)" "b.txt" "pane B's commit holds only its own file"
+assert_eq "$(g "$wa" status --porcelain)" "" "pane A's index is clean after B committed"
+assert_eq "$(g "$R" status --porcelain)" "" "the main checkout's status is still clean"
+
+echo "=== five spawns at once in one repository (M6)"
+for i in 1 2 3 4 5; do
+  ( cd "$R" && "$ROOST" spawn --worktree par >"$work/par.$i" 2>"$work/par.$i.err"; echo $? >"$work/par.$i.rc" ) &
+done
+wait
+fails=0; paths=""
+for i in 1 2 3 4 5; do
+  [ "$(cat "$work/par.$i.rc")" = 0 ] || { fails=$((fails + 1)); cat "$work/par.$i.err"; }
+  pp="$(cut -d' ' -f2- "$work/par.$i")"; paths="$paths$pp"$'\n'
+  [ "$(g "$pp" rev-parse HEAD 2>/dev/null)" = "$new_remote" ] || fails=$((fails + 1))
+done
+assert_eq "$fails" 0 "five parallel spawns all exit 0 and all start at the fetched commit"
+assert_eq "$(printf '%s' "$paths" | sort -u | grep -c .)" 5 "five distinct worktrees"
+assert_eq "$(g "$R" for-each-ref --format='%(refname)' refs/roost/)" "" "no private ref is left behind"
+
+echo "=== without a roost flag, spawn is unchanged: stdout, stderr, exit, and tmux's argument list"
+# A tmux on PATH in front of the real one logs every argument list it is
+# handed. The expected values below are what main's bin/roost prints for the
+# same input; the report for #40 runs this block against main as the control.
+real_tmux="$(command -v tmux)"
+mkdir -p "$work/shim"
+cat > "$work/shim/tmux" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '[%s]' "\$a"; done >> "$work/tmux.log"
+printf '\n' >> "$work/tmux.log"
+exec "$real_tmux" "\$@"
+EOF
+chmod +x "$work/shim/tmux"
+: > "$work/tmux.log"
+rc=0; out="$(cd "$work/plain" && PATH="$work/shim:$PATH" "$ROOST" spawn plainwin sleep 600 2>"$work/err")" || rc=$?
+assert_eq "$rc" 0 "plain spawn exits 0"
+case "$out" in %[0-9]*) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "plain spawn prints only the pane id [$out]"
+assert_eq "$(cat "$work/err")" "" "plain spawn prints nothing on stderr"
+assert_eq "$(grep '\[new-window\]' "$work/tmux.log")" "[-S][$s][new-window][-d][-P][-F][#{pane_id}][-t][=main:][-n][plainwin][-c][$work/plain][sleep][600]" \
+  "plain spawn hands tmux the same new-window argument list"
+rc=0; out="$("$ROOST" spawn 2>"$work/err")" || rc=$?
+assert_eq "$rc:$out:$(cat "$work/err")" "1::usage: roost spawn NAME [CMD...]" "spawn with no NAME: same exit and usage line"
+rc=0; out="$("$ROOST" spawn "$(printf 'a\tb')" 2>"$work/err")" || rc=$?
+assert_eq "$rc:$out:$(cat "$work/err")" "2::roost spawn: NAME may not contain a tab or newline" "a NAME with a tab: same exit and line"
+rc=0; out="$(cd "$work/plain" && "$ROOST" spawn -dash sleep 600 2>"$work/err")" || rc=$?
+assert_eq "$rc" 0 "a NAME that begins with a dash is still a NAME"
+assert_eq "$(T display-message -p -t "$out" '#{window_name}')" "-dash" "and names the window"
