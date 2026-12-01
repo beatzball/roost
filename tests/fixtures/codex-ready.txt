@@ -1,0 +1,24 @@
+
+  >_ OpenAI Codex (v0.171.0)
+     /path/to/repo
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol default · /path/to/repo
+  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view

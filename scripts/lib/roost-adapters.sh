@@ -442,3 +442,52 @@ $ROOST_TRUST_DIALOGS
 ROWS
   return 1
 }
+
+# --- a harness that has drawn but is not ready yet (#311) ----------------------
+#
+# `send` waits for a pane that `spawn` started a moment ago to draw something
+# it can judge (bin/roost, send_start_wait). Most screens are judged by
+# holding still for a second. One is not safe to judge that way: codex draws
+# its banner, WITH its input line (`› Ask Codex to do anything`), before it
+# has decided whether to ask about trust, and then replaces it with the trust
+# dialog. Measured on codex-cli 0.171.0: 40-80 ms later on a quiet machine,
+# and up to 4.4 s later at a load average of about 400, the banner unchanged
+# all that time. Only once trust is settled does codex add its status line and
+# the hint `← for agents · ? for shortcuts` (also at 80 columns), so a banner
+# without that hint is still starting, however long it holds still.
+#
+# A row is
+#
+#   harness|measured on|text that says it is this harness's start|ready text
+#
+# and a screen with the first text and without the second is still starting.
+# ASCII only, for the reason given at placeholder_count in bin/roost: tmux 3.4
+# and a C-locale client rewrite other bytes.
+#
+# Claude Code 2.1.333 has no row: in a folder it has not trusted its dialog is
+# its FIRST screen (every cold start measured, alone and six at a time), so a
+# screen that has drawn and held still is enough there. A reworded codex
+# screen is missed until it is measured again; then send falls back to
+# waiting for the bound, which is slow, not unsafe.
+ROOST_START_SCREENS='codex|codex-cli 0.171.0|OpenAI Codex (v|for agents'
+
+# roost_adapter_starting SCREEN -> 0 when SCREEN is a harness's start screen
+# that is not ready yet (ROOST_START_HARNESS names it); 1 otherwise, with
+# ROOST_START_READY naming the harness when SCREEN is its READY screen (both
+# texts on it), and empty for a screen the table knows nothing about.
+roost_adapter_starting() {
+  local screen="$1" row rest h a b
+  ROOST_START_HARNESS="" ROOST_START_READY=""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    h="${row%%|*}"; rest="${row#*|}"; rest="${rest#*|}"
+    a="${rest%%|*}"; b="${rest#*|}"
+    case "$screen" in *"$a"*) ;; *) continue ;; esac
+    case "$screen" in *"$b"*) ROOST_START_READY="$h"; return 1 ;; esac
+    ROOST_START_HARNESS="$h"
+    return 0
+  done <<ROWS
+$ROOST_START_SCREENS
+ROWS
+  return 1
+}

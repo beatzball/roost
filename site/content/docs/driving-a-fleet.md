@@ -217,17 +217,37 @@ badges the pane 🛑 `blocked` and sets `blocked_on` to
 dialog in the pane yourself: the watcher presses no key, `send` refuses
 when the badge or the screen it reads at that moment shows the dialog, and
 `roost answer` refuses it (exit `8`: there is no dialog record). `send` also
-reads an unbadged pane's screen once, before its first key, and refuses a
-dialog it finds there the same way. That stops only a dialog that is
-already drawn: a `send` in the first moment after `spawn`, before the
-harness has drawn its dialog, can still reach it
-([#311](https://github.com/beatzball/roost/issues/311)). Give a new agent
-its first prompt on its command line, or wait until `roost screen` shows
-its input prompt before you send to it (Claude Code: `for shortcuts`,
-`to cycle` or `mode on`, by mode; codex: `? for shortcuts`), and do not
-send if it never does. Once the dialog is gone from the
-screen, the badge
-goes too. The watcher looks for 30 seconds after the spawn, then waits up to
+reads an unbadged pane's screen and refuses a dialog it finds there the
+same way.
+
+**Sending right after `spawn` is safe.** A harness takes a moment to draw,
+and a `send` that got there first used to leave its text and its Enter
+waiting for the dialog
+([#311](https://github.com/beatzball/roost/issues/311)). Now `spawn` and
+`split` stamp each pane they start with a command, and a `send` to such a
+pane that is younger than `@roost-send-start-timeout` (15 seconds by
+default) and has no badge waits until the pane has drawn something to
+judge:
+
+- a trust dialog, which it refuses with exit `3`;
+- codex's ready screen. Codex draws its banner and input line *before* it
+  decides whether to ask about trust, sometimes seconds before, so its
+  banner alone does not count;
+- any other screen that holds still for one second.
+
+At the bound it sends as before, so a pane that never draws, or never
+stops changing, is still reached. Then, right before the paste, before the
+Enter and before every retry, `send` looks at the badge and the screen
+again, on every pane, young or old: a 🛑 `blocked` badge or a trust dialog
+stops it with exit `3`, no Enter, and any half-typed text cleared.
+`--force` skips the wait and both looks. A pane made before this, or by
+`restore`, `new` or tmux itself, has no stamp and is not waited on.
+
+```sh
+tmux -L roost set-option -g @roost-send-start-timeout 30   # 0: never wait
+```
+
+Once the dialog is gone from the screen, the badge goes too. The watcher looks for 30 seconds after the spawn, then waits up to
 an hour for the answer. If the harness's own hook fires first, the watcher
 does nothing. Both harnesses trust a repository as a whole, so a worktree
 of a repository you have already trusted never stops on this dialog.
@@ -503,7 +523,7 @@ newline as Enter. To refer to multiline notes, send their path in one line.
 | `7` | the agent token could not be captured or the guard refused before issuing any terminal input | re-check the selection and capture a fresh token |
 | `6` | the input box still contained text, or `--when-idle` still read ⏳ **working**, at the bound (`@roost-send-idle-timeout`). **Nothing** was typed | retry later, or raise the bound |
 | `4` | **submitted, but no turn began** inside the bound — or the pane went away first. The text **was** delivered | do **not** send it again: the prompt may be running. `roost screen` it, and `roost doctor` if the badge never moves |
-| `3` | the target is 🛑 **blocked** — a permission dialog is open | wait and retry the **same** target, or pass `--force` |
+| `3` | the target is 🛑 **blocked** — a permission dialog is open — or shows a trust dialog, including one that opened while the send was typing. **Nothing** was submitted, and a half-typed draft was cleared. The one exception says so on stderr: a pane that went blocked after a swallowed Enter and before its retry, where one Enter had already been sent | wait and retry the **same** target once a person has answered, or pass `--force` |
 | `2` | the target is unusable — it does not exist, or its pane is dead | re-resolve the target |
 | `1` (`roost send:` message) | delivery to a valid target failed — the text never reached the pane, could not be confirmed to have reached it, was delivered but never left the input line even after retrying extra Enters, or another `send` to the same pane held it for the whole wait (one send types into a pane at a time) | retry the same target, or `roost screen` it to see what is stuck; do **not** re-resolve |
 | `1` (`usage:` message) | a missing argument | caller bug, not a delivery failure |

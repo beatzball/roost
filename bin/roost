@@ -31,7 +31,7 @@
 #   roost ssh HOST [ARGS]    run roost on a remote host (agents there, driven here)
 #   roost send [--force | --agent-only TOKEN] [--json] [--when-idle] [--from LABEL] TGT TEXT
 #   roost send --agent-token ID  print a token for the live agent in ID. Pass it to --agent-only with the same ID to guard the paste and submit. Exit 7 means the guard refused before input was delivered, and 8 means delivery may already have started.
-#                            paste TEXT + Enter into an agent, verifying the submit (exit 1 if it never leaves the input line; TGT = stable pane ID, %N pane, @N window, or [SESSION:]WINDOW; after a restore, was:%N is the pane that had id %N before it — a bare %N only addresses the running server, and exits 2 before acting if a different live pane carries @roost-was %N; use a name or session:window.pane to choose). Refuses a 🛑 blocked target unless --force, and a pane still waiting for its agent to be resumed (exit 3). On a ✅/💤 agent it then waits, briefly, for a NEW turn to begin and prints "%N TURN" on stdout — the pane it delivered to and the turn that prompt started, ready for `wait-done --turn` and `read --turn` (exit 4 if no turn begins — the text WAS submitted, so do not resend). Both fields or neither: a pane with no badge is not an agent, and with no reply record there are no turn numbers. --from LABEL records who sent the prompt beside that turn (one word, at most 64 bytes, not beginning with a dash; exit 2 if not; a pane address is kept as pane:ID); without it, the sender's stable ID is recorded for a send from this server, else `human`. The pasted text is unchanged. A stable target is checked again before every key action. A lost ID before any input exits 2. After a paste or key action the exit describes the delivery so far. --when-idle holds the send while TGT reads ⏳ working, then sends it as usual (a 🛑 blocked TGT is still refused); the bound is @roost-send-idle-timeout, 300 s by default, at most 3600, and past it nothing is typed and the exit is 6. Before its first key (including bare Enter), readable occupied Claude/codex/pi input holds the send until clear; @roost-send-idle-timeout bounds it too (exit 6, nothing typed). Unknown/unreadable editors or a missing Python 3 reader pass through. --force skips the input check. After the first key delivery is unchanged. --json prints one JSON document instead, for a program
+#                            paste TEXT + Enter into an agent, verifying the submit (exit 1 if it never leaves the input line; TGT = stable pane ID, %N pane, @N window, or [SESSION:]WINDOW; after a restore, was:%N is the pane that had id %N before it — a bare %N only addresses the running server, and exits 2 before acting if a different live pane carries @roost-was %N; use a name or session:window.pane to choose). Refuses a 🛑 blocked target unless --force, and a pane still waiting for its agent to be resumed (exit 3). A pane that spawn or split started with a command less than @roost-send-start-timeout (15 s, 0 = off) ago, with no badge, is first waited on until it has drawn: a trust dialog is refused (exit 3); at the bound it is sent to as before. Right before the paste, the Enter and each retry the badge and the screen are read again, and a blocked badge or a trust dialog stops the send with no Enter (exit 3; a typed draft is cleared). On a ✅/💤 agent it then waits, briefly, for a NEW turn to begin and prints "%N TURN" on stdout — the pane it delivered to and the turn that prompt started, ready for `wait-done --turn` and `read --turn` (exit 4 if no turn begins — the text WAS submitted, so do not resend). Both fields or neither: a pane with no badge is not an agent, and with no reply record there are no turn numbers. --from LABEL records who sent the prompt beside that turn (one word, at most 64 bytes, not beginning with a dash; exit 2 if not; a pane address is kept as pane:ID); without it, the sender's stable ID is recorded for a send from this server, else `human`. The pasted text is unchanged. A stable target is checked again before every key action. A lost ID before any input exits 2. After a paste or key action the exit describes the delivery so far. --when-idle holds the send while TGT reads ⏳ working, then sends it as usual (a 🛑 blocked TGT is still refused); the bound is @roost-send-idle-timeout, 300 s by default, at most 3600, and past it nothing is typed and the exit is 6. Before its first key (including bare Enter), readable occupied Claude/codex/pi input holds the send until clear; @roost-send-idle-timeout bounds it too (exit 6, nothing typed). Unknown/unreadable editors or a missing Python 3 reader pass through. --force skips the input check. After the first key delivery is unchanged. --json prints one JSON document instead, for a program
 #   roost read [--turn N] [-r|--render|--json] TGT [N]
 #                            print an agent's recorded reply; with none, falls back to its screen (last N non-blank lines, default 40) and says so on stderr. --render pipes the REPLY through preen to render its markdown; a screen fallback is never rendered (it is not markdown). --json prints one JSON document instead, for a program. Each turn is also kept whole on disk, so a reply past the 12 KB pane cap reads back in full, and a closed %N pane still reads its last reply. --turn N reads turn N (from 1), or with -N counts back from the newest (-1 is the newest); the newest 100 turns per pane are kept (ROOST_RECORD_KEEP)
 #   roost forget TGT | --gone | --all
@@ -1836,6 +1836,10 @@ case "${1:-up}" in
     # the command and swallow the id we already have.
     roost_placement_option "$new" @roost-name "$name" 2>/dev/null || true
     [ -n "$launch" ] && { roost_placement_option "$new" @roost-launch "$launch" 2>/dev/null || true; }
+    # When the pane started, for `send` (#311; see send_start_wait there).
+    # Only a pane with a command: that is the pane a harness may still be
+    # drawing in, and the one the trust watcher below looks at too.
+    if [ "$sp_cmd" = 1 ]; then roost_placement_option "$new" @roost-started "$(date +%s)" 2>/dev/null || true; fi
     # The worktree, its branch and its base, on the pane and in its kept
     # record (§4.7). Best-effort for the reason the name is.
     if [ "$sp_wt" = 1 ]; then roost_wt_record "$new"; fi
@@ -1927,6 +1931,9 @@ case "${1:-up}" in
     # the command and swallow the id we already have.
     [ -n "$name" ] && { roost_placement_option "$new" @roost-name "$name" 2>/dev/null || true; }
     [ -n "$launch" ] && { roost_placement_option "$new" @roost-launch "$launch" 2>/dev/null || true; }
+    # The start stamp `send` reads, as in `spawn` (#311): a harness split in
+    # beside a coordinator is as cold as a spawned one.
+    [ -n "$launch" ] && { roost_placement_option "$new" @roost-started "$(date +%s)" 2>/dev/null || true; }
     # Saved after the name is stamped, as in `spawn` (#51, §3.4).
     . "$ROOST_HOME/scripts/lib/roost-shape.sh"
     roost_shape_save_now "$_SOCKET_FLAG" "$SOCKET" split "${RW_STABLE_BOOT:-}"
@@ -2665,6 +2672,122 @@ JSON
     # else: it starts counting at a poll that read `working`, so a pane that
     # never read busy reports exactly 0, however long the lock wait after it
     # took and however the clock's second boundaries fell.
+    # WAIT FOR A COLD PANE TO DRAW (#311). `p=$(roost spawn N claude); roost
+    # send "$p" ...` is the order the roost skill shows, and `send` used to get
+    # there before the harness had drawn anything: no badge, an empty screen,
+    # so the trust-dialog screen check below passed. The text and the Enter
+    # then sat in the terminal's input until the harness read it, and in a
+    # folder the harness had not been told to trust, its trust dialog read it.
+    # Enter picks the dialog's default. Measured on 0.15.0: codex 0.171.0 was
+    # left TRUSTING the repository 4 times in 4, and Claude Code 2.1.333 exited
+    # ("didn't start because this folder isn't trusted") 1 time in 4.
+    #
+    # So a send to a YOUNG pane -- stamped @roost-started by `spawn` or `split`
+    # with a command, less than the bound ago -- with NO BADGE waits here,
+    # bounded, until the pane has drawn something to judge. Then the checks
+    # below read the badge and the screen once more, and a trust dialog is
+    # refused with exit 3 as before. The wait stops on the first of:
+    #
+    #   - a badge: a hook fired (the harness is past any dialog) or the trust
+    #     watcher badged the dialog; the blocked check below takes it from
+    #     there;
+    #   - a trust dialog on the screen (the table in roost-adapters.sh);
+    #   - a harness's ready screen (roost_adapter_starting: codex's status
+    #     line hint), at once;
+    #   - any other screen with something on it that has not changed for
+    #     ROOST_SEND_SETTLE (1 s): a drawn screen, not one still being drawn.
+    #     A codex banner that is still starting never counts, however still;
+    #   - the pane gone or dead (the checks below say which);
+    #   - the pane reaching the bound's age.
+    #
+    # WHY NOT "AN INPUT PROMPT": codex draws its input line FIRST. Measured on
+    # codex-cli 0.171.0 in an untrusted folder: a banner with `› Ask Codex to
+    # do anything` at 0.34-1.4 s after `spawn` was run, then the trust dialog
+    # in its place 40-80 ms later on a quiet machine (3 cold starts alone, 12
+    # six at a time), and 1.0-4.4 s later at a load average of about 400 (13
+    # cold starts), the banner unchanged all that time. A send that took the
+    # first prompt it saw for "ready" would type into that dialog, and so did
+    # the first cut of this wait, which took one still second for "ready": the
+    # live pass caught it. So the table in roost-adapters.sh names codex's
+    # banner, and its ready screen, which adds a status line and `← for
+    # agents`. Claude Code 2.1.333 draws its dialog as its very first screen
+    # (0.29-0.51 s alone, up to 1.1 s under that load; six at a time, it was
+    # already up at the first look after each `spawn` returned), and in a
+    # trusted folder animates its logo for about a second (last change at
+    # 1.1-2.2 s), so a still second works there, and the same for a harness
+    # nobody measured, a shell, or a test's stand-in.
+    #
+    # THE BOUND, and what happens at it. @roost-send-start-timeout, 15 s by
+    # default (the same as @roost-send-ready-timeout, which waits for a cold
+    # agent's input box for the same reason), at most 120, 0 for no wait at
+    # all; it is the pane's AGE, so a send to a pane 14 s old waits 1 s at
+    # most, and a pane older than the bound, or one with no stamp (every pane
+    # made before this, and every pane `restore`, `new` or tmux made), is sent
+    # to exactly as before. The slowest cold start measured showed its dialog
+    # 5.7 s after `spawn` (codex at that load); 15 s is more than twice that.
+    # At the bound the send goes on AS TODAY rather than refusing: a pane that
+    # never stops changing (a clock, a log being written) or never draws (a
+    # `cat`, a script reading stdin quietly) is still a pane `send` must
+    # reach, and skills/roost/SKILL.md sends into both; and a codex release
+    # that rewords its hint must cost a slow send, not a refused one. The
+    # checks right before the Enter (send_recheck, below) still stand between
+    # a later dialog and a key.
+    #
+    # BEFORE THE LOCK, for --when-idle's reason: two senders to one cold pane
+    # would otherwise spend the lock's bound waiting on each other's wait.
+    # Skipped with --force (it means "type anyway") and with --agent-only (a
+    # guard token exists only for a pane whose harness has reported through a
+    # hook, so it is past any dialog, and the guard refuses `blocked` on every
+    # key). Polled a tenth of a second at a time; the screen and the badge are
+    # read in ONE tmux command, so they are of one instant.
+    send_start_wait() {
+      local started bound now snap head id rest dead st screen last="" same=0 settle
+      [ "$force" = 0 ] && [ "$guard_given" = 0 ] && [ -n "$lock_pane" ] || return 0
+      started="$(roost_target_tmux show-options -pqv -t "$lock_pane" @roost-started 2>/dev/null || true)"
+      case "$started" in ''|*[!0-9]*) return 0 ;; esac
+      [ "${#started}" -le 12 ] || return 0
+      bound="$(roost_panelock_timeout "$(roost_target_tmux show-options -gqv @roost-send-start-timeout 2>/dev/null || true)" 15 120)"
+      [ "$bound" -gt 0 ] || return 0
+      now="$(date +%s)"
+      [ "$now" -lt $(( 10#$started + bound )) ] || return 0
+      # Tenths of a second the screen must hold still. Not a tmux option: it
+      # is a property of the harnesses measured, not a user's preference. The
+      # environment variable is for tests, as ROOST_TRUST_LOOK is.
+      settle="${ROOST_SEND_SETTLE:-10}"
+      case "$settle" in ''|*[!0-9]*) settle=10 ;; esac
+      [ -n "$(type -t roost_adapter_trust_dialog)" ] || . "$ROOST_HOME/scripts/lib/roost-adapters.sh"
+      while :; do
+        snap="$(roost_target_tmux display-message -p -t "$lock_pane" '#{pane_id} #{pane_dead} #{@agent_state}' \; capture-pane -p -t "$lock_pane" 2>/dev/null || true)"
+        head="${snap%%$'\n'*}"
+        screen="${snap#*$'\n'}"
+        [ "$screen" != "$snap" ] || screen=""
+        id="${head%% *}"; rest="${head#* }"
+        dead="${rest%% *}"; st="${rest#* }"
+        # The id is the test for a gone pane, never the exit status: tmux 3.6
+        # answers for a gone pane with exit 0 and an empty #{pane_id}.
+        [ "$id" = "$lock_pane" ] && [ "$dead" = 0 ] && [ -z "$st" ] || return 0
+        roost_adapter_trust_dialog "$screen" && return 0
+        if roost_adapter_starting "$screen"; then
+          # Drawn, and still deciding whether to ask about trust.
+          last=""; same=0
+        elif [ -n "$ROOST_START_READY" ]; then
+          # A harness's ready screen: nothing left to wait for.
+          return 0
+        elif [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ]; then
+          if [ "$screen" = "$last" ]; then
+            same=$((same + 1))
+            [ "$same" -lt "$settle" ] || return 0
+          else
+            last="$screen"; same=0
+          fi
+        else
+          last=""; same=0
+        fi
+        [ "$(date +%s)" -lt $(( 10#$started + bound )) ] || return 0
+        sleep 0.1 2>/dev/null || sleep 1
+      done
+    }
+    send_start_wait
     idle_waited=0
     if [ "$when_idle" -eq 1 ] && [ -n "$lock_pane" ]; then
       idle_timeout="$(roost_panelock_timeout "$(roost_target_tmux show-options -gqv @roost-send-idle-timeout 2>/dev/null || true)" 300 3600)"
@@ -2982,6 +3105,61 @@ JSON
         sleep 1
       done
     }
+    # LOOK AGAIN BEFORE EVERY KEY THAT COMMITS (#311). The badge and the
+    # screen checks above are one look, and a send takes a while after it:
+    # the input gate, a paste, @roost-send-enter-delay, the head check and
+    # its re-pastes, the Enter retries. A second reviewer of #40 saw a trust
+    # dialog draw after that look and before the Enter, with the watcher's
+    # badge already on the pane, and `send` still pressed Enter. So the badge
+    # is read again right before the first paste, before each re-paste,
+    # before the Enter and before each retry Enter, and so is the screen of a
+    # pane with no badge (a badge means a hook fired, so the harness is past
+    # any trust dialog, and a working agent may show those words for another
+    # reason -- the rule above). `blocked` (unless roost_unblock_pane can
+    # prove the dialog was declined, as above) or a trust dialog stops the
+    # send with exit 3 and no Enter. Between the paste and the Enter the draft
+    # is cleared on the way out by send_cleanup, as on every other way out
+    # there. After an Enter has gone nothing is cleared, as when the lock is
+    # lost there: that Enter may have landed, and more keys are not the way
+    # to find out.
+    #
+    # The same look stops a send whose agent opens a dialog after the paste
+    # (#294: an MCP form, badged `blocked` by the Elicitation hook). It is
+    # still a look and then a key, not one tmux command, so a dialog that
+    # opens in the few milliseconds between the two is not stopped; the
+    # window #294 measured was the whole span from the paste to the Enter.
+    #
+    # Skipped with --force, which skips the first look too. Skipped with
+    # --agent-only: the guard already refuses `blocked` inside the same tmux
+    # command as each key (scripts/lib/roost-send-guard.sh), which is
+    # stronger than this.
+    send_recheck() {
+      [ "$force" = 0 ] && [ "$guard_given" = 0 ] || return 0
+      local st on why="" scr
+      st="$(roost_target_tmux display-message -p -t "$tgt" '#{@agent_state}' 2>/dev/null || true)"
+      if [ "$st" = blocked ] && ! roost_unblock_pane "$tgt"; then
+        on="$(roost_target_tmux display-message -p -t "$tgt" '#{@roost-blocked-on}' 2>/dev/null || true)"
+        case "$on" in
+          'trust dialog: '*) why="is blocked — a trust dialog is open for ${on#trust dialog: }" ;;
+          *) why="is blocked — a dialog is open" ;;
+        esac
+      elif [ -z "$st" ]; then
+        [ -n "$(type -t roost_adapter_trust_dialog)" ] || . "$ROOST_HOME/scripts/lib/roost-adapters.sh"
+        scr="$(roost_target_tmux capture-pane -p -t "$tgt" 2>/dev/null || true)"
+        if roost_adapter_trust_dialog "$scr"; then
+          roost_trust_root "$tgt"
+          why="shows a trust dialog for ${ROOST_TRUST_ROOT:-its folder}"
+        fi
+      fi
+      [ -n "$why" ] || return 0
+      case "$1" in
+        paste) echo "roost send: target '$raw' $why — nothing was typed" >&2 ;;
+        enter) echo "roost send: target '$raw' $why — no Enter was sent, the draft is cleared, nothing was submitted" >&2 ;;
+        retry) echo "roost send: target '$raw' $why — one Enter was already sent and may not have submitted the text; no more were sent" >&2 ;;
+      esac
+      echo "roost send: a person answers it in the pane; roost does not. Wait, or pass --force to send anyway" >&2
+      exit 3
+    }
     # Two-step submit: literal text, a beat, then Enter. A single
     # `send-keys "$*" Enter` can drop or race the submit in a full-screen TUI.
     delay="$(roost_target_tmux show-options -gqv @roost-send-enter-delay 2>/dev/null)"
@@ -3006,6 +3184,7 @@ JSON
         exit 1
       fi
       send_input_gate
+      send_recheck paste
       send_key Enter
       # No turn is claimed here, and none is waited for (#92). A bare Enter is
       # not a prompt: it is the "unstick this pane" gesture the paragraph above
@@ -3472,6 +3651,7 @@ JSON
       exit 1
     fi
     send_input_gate send_refresh_baselines
+    send_recheck paste
     # For an unguarded numeric or named address, set BEFORE the paste, not
     # after: a paste that tmux accepted and then
     # failed to report is still text in the box, and the cleanup must clear
@@ -3532,6 +3712,9 @@ JSON
           echo "roost send: the send lock for '$raw' was taken from this send — nothing was submitted; the box may still hold this send's draft; retry the same target" >&2
           exit 1
         fi
+        # A dialog that drew since the paste (#311): no C-u and no re-paste
+        # into it. send_cleanup clears the draft on the way out.
+        send_recheck enter
         send_key C-u
         # And again between the C-u and the re-paste: without it the gap
         # between a check and a key is three tmux calls here, not one, and a
@@ -3625,6 +3808,9 @@ JSON
       echo "roost send: the send lock for '$raw' was taken from this send — nothing was submitted; the box may still hold this send's draft; retry the same target" >&2
       exit 1
     fi
+    # And the last look at the badge and the screen (#311): a dialog that
+    # drew since the paste stops the send here, with no Enter.
+    send_recheck enter
     # Once Enter lands the text is in: cleanup must not clear it.
     send_key Enter
 
@@ -3641,6 +3827,8 @@ JSON
         echo "roost send: the send lock for '$raw' was taken from this send after its Enter — no more Enters will be sent" >&2
         break
       fi
+      # Not into a dialog that drew since the last Enter (#311).
+      send_recheck retry
       # A cold TUI can swallow the first Enter entirely; try again. Guarded:
       # a pane that dies mid-loop must not abort the script with tmux's raw
       # error — it should fall through to the same conservative handling as

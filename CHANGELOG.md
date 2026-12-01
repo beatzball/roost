@@ -7,6 +7,27 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `roost send` right after `roost spawn` no longer types into a trust
+  dialog the harness has not drawn yet (#311). Before, the send could
+  get there first, and its text and Enter waited for the dialog: codex
+  then trusted the repository, and Claude Code exited. Now `spawn` and
+  `split` stamp a pane they start with a command, and a `send` to such
+  a pane, younger than `@roost-send-start-timeout` (15 s by default, 0
+  turns it off) and with no badge, waits until the pane has drawn: a
+  trust dialog is refused with exit 3, codex's banner is not taken for
+  ready (it comes before codex's dialog), and any other screen counts
+  once it holds still for a second. At the bound the send goes on as
+  before. A pane with no stamp is not waited on.
+- `roost send` now reads the badge and the screen again right before
+  the paste, before the Enter and before every retry, on every pane. A
+  🛑 `blocked` badge or a trust dialog that appeared mid-send stops it
+  with exit 3, no Enter, and the half-typed text cleared. This also
+  narrows #294, an MCP form that opens between the paste and the Enter,
+  to the few milliseconds between that look and the key. `--force`
+  skips the wait and these looks.
+
 ## [0.15.0]
 
 roost can now start an agent in its own git worktree. `roost spawn

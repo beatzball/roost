@@ -75,20 +75,13 @@ a shell command, a log tail, or a pager is not an agent and never shows a state.
 ```sh
 me="$(roost whoami)"
 helper="$(roost spawn helper claude)"  # NAME, then the command → its %N
-# A fresh pane has no badge until its first prompt, so wait, bounded, for the
-# harness's input prompt on its screen before the first send. Claude shows
-# "for shortcuts" in manual mode and "(shift+tab to cycle)" or "… mode on" in
-# the others; codex shows "? for shortcuts". A trust dialog shows none of them.
-ready=0
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-  if roost screen "$helper" 10 | grep -Eq 'for shortcuts|to cycle|mode on'; then ready=1; break; fi
-  sleep 1
-done
-if [ "$ready" = 0 ]; then
-  echo "helper not ready; check roost screen $helper" >&2   # do NOT send
+# Send at once: send waits, bounded, for a pane spawn just started to draw,
+# and refuses (exit 3) a trust dialog instead of typing into it.
+out="$(roost send --from "$me" "$helper" "[from $me] review the diff and reply with issues")"; rc=$?
+if [ "$rc" = 3 ]; then
+  echo "helper is blocked (a trust dialog?): roost screen $helper" >&2   # tell the human
   exit 1
 fi
-out="$(roost send --from "$me" "$helper" "[from $me] review the diff and reply with issues")"; rc=$?
 read -r pane turn <<<"$out"           # "%N TURN", or empty — see below
 if [ -n "$turn" ]; then
   roost wait-done --turn "$turn" "$pane" 120
@@ -122,14 +115,14 @@ folder and keeps the branch. If the pane shows 🛑 `blocked` with
 folder: tell the human, who answers it in the pane. Never `send --force` into
 it — Enter there exits Claude, or trusts the whole repository for codex.
 
-**Do not `send` the first prompt in the moment right after `spawn`.** roost
-refuses a send into a trust dialog only when the badge, or the screen it reads
-just before the first key, shows the dialog; a send before the harness has
-drawn it can still land in it (#311). Give the first prompt on the command
-line (`roost spawn NAME claude "PROMPT"`), or wait until `roost screen TARGET`
-shows the harness's input prompt (`for shortcuts|to cycle|mode on`), as the
-example above does, and do not send when the wait runs out. Do not wait for a
-badge: a fresh pane gets none until its first prompt.
+**`send` right after `spawn` is safe** (#311). For a pane `spawn` or `split`
+started with a command less than 15 s ago (`@roost-send-start-timeout`) and
+with no badge, `send` first waits until the harness has drawn: a trust dialog
+is refused with exit 3, and codex's banner, which comes before its dialog, is
+not taken for ready. Right before the paste, the Enter and every retry it looks
+again, so a dialog that opens mid-send stops it with exit 3 and no Enter. Exit
+3 means a person must answer the pane; tell the human, do not `--force`. Do
+not wait for a badge yourself: a fresh pane gets none until its first prompt.
 
 For an opencode helper, run plain `opencode`, never `opencode mini`. Mini does
 not report to roost: its pane shows no badge, and `roost wait-done` and
