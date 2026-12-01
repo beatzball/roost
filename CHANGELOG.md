@@ -7,6 +7,18 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The `roost restore` report no longer counts a pane as "not resumed"
+  when `roost revive` took it before the restore reached it. If the
+  revive landed while restore was saving after the pane before, the
+  report said `1 not resumed (reasons listed above)` with no reason,
+  and `--json` gave the pane `not reached`, though revive had resumed
+  it. Now it says `taken by another launcher`, as it already did when
+  the revive landed during the pace (#286). A revived agent that has
+  already started and reported in by then can still be listed as
+  `pane gone` (#320).
+
 ## [0.15.0]
 
 roost can now start an agent in its own git worktree. `roost spawn

@@ -1053,6 +1053,38 @@ print(r["%2102"]["launched"], r["%2102"]["reason"])' "$SHAPE_TMP/out")" "False t
 fi
 kill_sess q1 q2
 
+echo "== a pane revive took BEFORE the loop reached it: taken by another launcher too (#286) =="
+# The case above lands the revive in the pace. A person's revive can also
+# land during the previous launch's post-launch save, before the loop looks at
+# the next pane; that pane was then skipped with no result, reported "not
+# reached" and counted as not resumed (CI, twice). The seam holds the worker
+# right after q3's save, the revive takes q4 there, and only then does the
+# loop go on: no load, no timing. --pace 0, so no pace window exists at all.
+reset_run
+shape_of "q3|%2103|$D1|harness claude;session_id $U1;transcript $(tfile "$U1")" \
+         "q4|%2104|$D1|harness claude;session_id $U3;transcript $(tfile "$U3")"
+AH="$SHAPE_TMP/after-launch.hold"; rm -f "$AH" "$AH".at.*
+ROOST_TEST_RESUME_HOLD_AFTER_LAUNCH="$AH" "${RB[@]}" restore --json --pace 0 >"$SHAPE_TMP/out" 2>"$SHAPE_TMP/err" &
+RPID=$!
+end=$((SECONDS + 30)); while ! ls "$AH".at.* >/dev/null 2>&1 && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+ls "$AH".at.* >/dev/null 2>&1; assert_true $? "(fixture) the worker is held after q3's launch and save, before it looks at q4"
+q4="$(first_pane q4)"
+R revive "$q4" >/dev/null 2>&1; rvrc=$?
+touch "$AH"; wait "$RPID"; rc=$?
+wait_log "$U3" 50
+assert_eq "$rvrc|$rc|$(grep -c "$U1" "$STUB_LOG")|$(grep -c "$U3" "$STUB_LOG")" "0|0|1|1" \
+  "(fixture) revive launched q4 while the worker was held; restore exit 0; each launched once"
+assert_contains "$(cat "$SHAPE_TMP/err")" "launched 1 agents; skipped 0 (existing); 0 not resumed" \
+  "the report does not count a pane revived before the loop reached it as not resumed"
+assert_contains "$(cat "$SHAPE_TMP/err")" "$q4 (was %2104): taken by another launcher" "...and names what happened to it on stderr"
+if command -v python3 >/dev/null 2>&1; then
+  assert_eq "$(python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+r = {x["was"]: x for x in d["restored"]}
+print(r["%2104"]["launched"], r["%2104"]["reason"])' "$SHAPE_TMP/out")" "False taken by another launcher" "--json says the same, not 'not reached'"
+fi
+kill_sess q3 q4
+
 
 # --- the saver applies the hook-driven arrows (Part 4, Task 4.10) -------------
 # From here the conf is loaded, so the hooks run: pane-died and pane-exited
