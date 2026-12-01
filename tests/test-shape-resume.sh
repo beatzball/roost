@@ -163,8 +163,27 @@ wait_screen() { # PANE TEXT [TENTHS]
   done
   return 1
 }
-wait_file() { local i=0 n="${2:-50}"; while [ "$i" -lt "$n" ]; do [ -e "$1" ] && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
-wait_gone() { local i=0 n="${2:-100}"; while [ "$i" -lt "$n" ]; do [ -e "$1" ] || return 0; sleep 0.1; i=$((i+1)); done; return 1; }
+# wait_until SECS CMD... — until CMD succeeds, bounded by the clock (bash's
+# SECONDS), never by loop turns (#231): on a loaded runner each turn's tmux
+# and ls calls take longer than their sleep, so 50 turns of `sleep 0.1` ran
+# out before a -b hook's saver released a claim (CI, ubuntu shard 1/4, twice:
+# want [1|0] got [1|1]). Exit 1 when the time ran out.
+wait_until() { local end=$((SECONDS + $1)); shift; while ! "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.1; done; }
+# wait_file / wait_gone PATH [SECS] — until PATH exists / is gone, by the
+# clock as above. Exit 1 when the time ran out, so the assertion after still
+# fails if the file never comes.
+file_gone() { [ ! -e "$1" ]; }
+wait_file() { wait_until "${2:-10}" [ -e "$1" ]; }
+wait_gone() { wait_until "${2:-10}" file_gone "$1"; }
+# SAVER_WAIT — for a file a hook's saver (`roost save --auto`, started with
+# run-shell -b) writes or removes. That saver leaves a want and saves only if
+# no other saver holds lock/; when one does, the holder moves the file in its
+# next round (roost_shape_auto and roost_shape__arrows in
+# scripts/lib/roost-shape.sh). Nothing bounds how long that takes, and on a
+# loaded runner 10 s of loop turns ran out first (main CI, ubuntu shard 1/4,
+# 0.15.1, twice in a row: "want [died] got []", #318). 60 s by the clock; it
+# costs time only when the file never comes, and then the check still fails.
+SAVER_WAIT=60
 shells_wait() { local i=0; while [ "$i" -lt 30 ]; do [ -n "$(shells_for "$1")" ] && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
 first_pane() { TL list-panes -s -t "=$1:" -F '#{pane_id}' 2>/dev/null | head -1; }
 startcmd() { TL display -p -t "$1" '#{pane_start_command}' | tr -d '"\\'; }
@@ -704,7 +723,7 @@ ve="$(first_pane e1)"; wait_screen "$ve" "waiting to resume claude"
 RH="$SHAPE_TMP/resume.hold"; rm -f "$RH"
 ROOST_TEST_RESUME_HOLD="$RH" "${RB[@]}" restore --resume >/dev/null 2>&1 &
 WPID=$!
-wait_file "$PEND/$ve.launching" 50
+wait_file "$PEND/$ve.launching"
 TL send-keys -t "$ve" x
 wait_screen "$ve" "resuming claude now" 70; assert_true $? "(e) a key after .launching: the screen says resuming claude now"
 sleep 0.5
@@ -745,7 +764,9 @@ TL set-environment -g STUB_IDENTIFY_AS "$U3"
 shape_of "i2|%997|$D1|harness claude;session_id $U1;transcript $(tfile "$U1")"
 R restore --pace 0 >/dev/null 2>&1
 pi2="$(first_pane i2)"
-wait_file "$PEND/$pi2.failed" 80
+# Written by identify, not a hook's saver, so no lock/ wait; SAVER_WAIT still
+# bounds it by the clock, and costs nothing when the file comes.
+wait_file "$PEND/$pi2.failed" "$SAVER_WAIT"
 assert_eq "$(head -1 "$PEND/$pi2.failed" 2>/dev/null)|$( [ -e "$PEND/$pi2.launching" ] && echo left)|$(claim_of "$U1")" "replaced||" \
   "another conversation landed: %N.failed replaced (T12), no .launching, the claim released"
 assert_eq "$(grep -c '^origin' "$PEND/$pi2.failed")" "0" "...and no origin line left in it"
@@ -760,7 +781,7 @@ ROOST_TEST_LOOP_HOLD="$HOLD" "${RB[@]}" restore >/dev/null 2>&1 &
 RPID=$!
 i=0; while [ "$i" -lt 150 ]; do [ "$(ls "$PEND" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] && [ ! -e "$SD/restoring" ] && break; sleep 0.1; i=$((i+1)); done
 pi3="$(first_pane i3)"; wait_screen "$pi3" "waiting to resume claude"
-TL send-keys -t "$pi3" x; wait_file "$PEND/$pi3.taken" 50; shells_wait "$pi3"
+TL send-keys -t "$pi3" x; wait_file "$PEND/$pi3.taken"; shells_wait "$pi3"
 touch "$HOLD"; wait "$RPID"
 TL send-keys -t "$pi3" "STUB_IDENTIFY=1 claude --resume $U3" Enter
 wait_gone2 "$PEND/$pi3.taken"; assert_true $? "an agent started by hand in a taken pane identifies: %N.taken removed (T18)"
@@ -818,7 +839,7 @@ TL respawn-pane -k -t "$pd" 'sleep 300'
 stub_store_add "$U13" "$D1"
 R restore --resume >/dev/null 2>&1
 wait_screen "$pc" "claude was not resumed: store miss" 70
-TL send-keys -t "$pc" x; wait_file "$PEND/$pc.taken" 50; shells_wait "$pc"
+TL send-keys -t "$pc" x; wait_file "$PEND/$pc.taken"; shells_wait "$pc"
 TL send-keys -t "$pc" 'sleep 60' Enter; i=0; while [ "$i" -lt 30 ] && [ "$(TL display -p -t "$pc" '#{pane_current_command}')" != sleep ]; do sleep 0.1; i=$((i+1)); done
 stub_store_add "$U12" "$D1"
 assert_eq "$(head -1 "$PEND/$pd.failed" 2>/dev/null)" "pane changed" "(D) (fixture) respawned by hand: %N.failed pane changed"
@@ -913,7 +934,7 @@ WPID=$!
 i=0; while [ "$i" -lt 50 ] && ! ls "$FH".at.* >/dev/null 2>&1; do sleep 0.1; i=$((i+1)); done
 wait_screen "$pk" "claude was not resumed: store miss" 70; assert_true $? "the reason is on screen within 6 s"
 assert_eq "$(TL display -p -t "$pk" '#{pane_pid}')|$(shells_for "$pk")" "$pidk|" "...same pane_pid, no shell"
-TL send-keys -t "$pk" x; wait_file "$PEND/$pk.taken" 50; assert_true $? "one key: .taken"
+TL send-keys -t "$pk" x; wait_file "$PEND/$pk.taken"; assert_true $? "one key: .taken"
 shells_wait "$pk"; assert_eq "$(shells_for "$pk" | wc -l | tr -d ' ')" "1" "...and a shell"
 TL send-keys -t "$pk" 'sleep 60' Enter; sleep 0.5
 touch "$FH"; wait "$WPID"
@@ -949,7 +970,7 @@ py4="$(first_pane y4)"
 RH="$SHAPE_TMP/resume2.hold"; rm -f "$RH"
 ROOST_TEST_RESUME_HOLD="$RH" "${RB[@]}" restore --resume >/dev/null 2>&1 &
 WPID=$!
-wait_file "$PEND/$py4.launching" 50
+wait_file "$PEND/$py4.launching"
 i=0; while [ "$i" -lt 50 ] && ! ls "$RH".at.* >/dev/null 2>&1; do sleep 0.1; i=$((i+1)); done
 kill -9 "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
 [ -e "$PEND/$py4.launching" ]; assert_true $? "(fixture) the dead worker left %N.launching, its claim held"
@@ -1095,12 +1116,7 @@ echo "== §8.1 test 11, the hook half: Released, retry (B) =="
 TL set -g @roost-home "$PWD"; TL source-file tmux/roost.conf
 X1="$SHAPE_TMP/x1-bin"; mkdir -p "$X1"; cp "$STUB_WRAP/claude-exit1" "$X1/claude"
 X0="$SHAPE_TMP/x0-bin"; mkdir -p "$X0"; cp "$STUB_WRAP/claude-exit0" "$X0/claude"
-# wait_until SECS CMD... — until CMD succeeds, bounded by the clock (bash's
-# SECONDS), never by loop turns (#231): on a loaded runner each turn's tmux
-# and ls calls take longer than their sleep, so 50 turns of `sleep 0.1` ran
-# out before a -b hook's saver released a claim (CI, ubuntu shard 1/4, twice:
-# want [1|0] got [1|1]). Exit 1 when the time ran out.
-wait_until() { local end=$((SECONDS + $1)); shift; while ! "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.1; done; }
+# wait_until is defined near the top of this file (#231).
 pane_is_dead() { [ "$(TL display -p -t "$1" '#{pane_dead}' 2>/dev/null)" = 1 ]; }
 wait_dead() { wait_until 20 pane_is_dead "$1"; }
 first_line() { head -1 "$1" 2>/dev/null; }
@@ -1118,7 +1134,7 @@ reset_run
 shape_of "y1|%1101|$D1|harness claude;session_id $U41"
 place_only 1; p1="$(first_pane y1)"
 env PATH="$X1:$PATH" "${RB[@]}" restore --resume >/dev/null 2>&1
-wait_dead "$p1"; wait_file "$PEND/$p1.failed" 100; shape_settle "$SD"
+wait_dead "$p1"; wait_file "$PEND/$p1.failed" "$SAVER_WAIT"; shape_settle "$SD"
 assert_eq "$(first_line "$PEND/$p1.failed")|$(claims_for "$U41")" "died|0" "Released: a resume that exits 1 → %N.failed died, its claim gone (pane-died)"
 R restore --resume --retry >/dev/null 2>&1; rc=$?
 wait_log "$U41" 50
@@ -1133,7 +1149,7 @@ shape_of "y2|%1102|$D1|harness claude;session_id $U42" "y2b|%1112|$D1"
 place_only 1; p2="$(first_pane y2)"
 env PATH="$X0:$PATH" "${RB[@]}" restore --resume >/dev/null 2>&1
 i=0; while [ "$i" -lt 50 ] && TL list-panes -a -F '#{pane_id}' | grep -qx "$p2"; do sleep 0.1; i=$((i+1)); done
-wait_file "$PEND/$p2.failed" 100; shape_settle "$SD"
+wait_file "$PEND/$p2.failed" "$SAVER_WAIT"; shape_settle "$SD"
 assert_eq "$(first_line "$PEND/$p2.failed")|$(claims_for "$U42")" "exited|0" "the pane is gone, its file %N.failed exited, no claim"
 assert_contains "$(R restore --list 2>&1)" "$p2.failed" "...and --list names it"
 n0="$(TL list-windows -a | wc -l | tr -d ' ')"
@@ -1158,10 +1174,10 @@ op="$(tmux -S "$O1" list-panes -a -F '#{pane_id}' 2>/dev/null | head -1)"
 i=0; while [ "$i" -lt 50 ] && [ "$(tmux -S "$O1" display -p -t "$op" '#{pane_dead}' 2>/dev/null)" != 1 ]; do sleep 0.1; i=$((i+1)); done
 # Wait for the file the pane-died hook's saver writes, not a fixed 1.5 s: the
 # hook starts the saver with run-shell -b, and on a loaded runner it started
-# later than that (CI, 2026-11-05: "want [died] got []"). Bounded at 10 s; the
-# assertion below still fails if the file never comes.
+# later than that (CI, 2026-11-05: "want [died] got []"). Bounded by the
+# clock at SAVER_WAIT; the assertion below still fails if the file never comes.
 OB="$(tmux -S "$O1" display -p '#{start_time}-#{pid}' 2>/dev/null)"
-wait_file "$OSD/pending/$OB/$op.failed" 100
+wait_file "$OSD/pending/$OB/$op.failed" "$SAVER_WAIT"
 assert_eq "$(tmux -S "$O1" list-panes -a -F '#{pane_dead}' 2>/dev/null | tr '\n' ' ')" "1 " "the server is still running and lists one dead pane"
 assert_eq "$(first_line "$OSD/pending/$OB/$op.failed")" "died" "...its file %N.failed died"
 tmux -S "$O1" kill-server 2>/dev/null
@@ -1192,13 +1208,13 @@ U45=3fa3c0de-4545-4abc-8def-000000000045; U46=3fa3c0de-4646-4abc-8def-0000000000
 for u in "$U45" "$U46" "$U47"; do stub_store_add "$u" "$D1"; done
 shape_of "y5|%1105|$D1|harness claude;session_id $U45" "y6|%1106|$D1|harness claude;session_id $U46" "y7|%1107|$D1|harness claude;session_id $U47"
 place_only 3; k5="$(first_pane y5)"; k7="$(first_pane y7)"
-TL kill-pane -t "$k5"; wait_gone "$PEND/$k5" 100; shape_settle "$SD"
+TL kill-pane -t "$k5"; wait_gone "$PEND/$k5" "$SAVER_WAIT"; shape_settle "$SD"
 [ ! -e "$PEND/$k5" ]; assert_true $? "kill-pane of a waiting pane: its file is removed"
 wait_screen "$k7" "waiting to resume claude"
-TL send-keys -t "$k7" x; wait_file "$PEND/$k7.taken" 50; shells_wait "$k7"
+TL send-keys -t "$k7" x; wait_file "$PEND/$k7.taken"; shells_wait "$k7"
 TL send-keys -t "$k7" 'exit' Enter
 i=0; while [ "$i" -lt 50 ] && TL list-panes -a -F '#{pane_id}' | grep -qx "$k7"; do sleep 0.1; i=$((i+1)); done
-wait_gone "$PEND/$k7.taken" 100; shape_settle "$SD"
+wait_gone "$PEND/$k7.taken" "$SAVER_WAIT"; shape_settle "$SD"
 [ ! -e "$PEND/$k7.taken" ]; assert_true $? "a taken pane exited: its file is removed (pane-exited)"
 R restore --resume --pace 0 >/dev/null 2>&1
 wait_log "$U46" 50
