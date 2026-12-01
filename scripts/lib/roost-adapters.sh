@@ -410,35 +410,128 @@ roost_adapter_key() {
 # words, not roost's: a reworded dialog is missed until it is measured again,
 # and the version beside each row says when it last was. A row is
 #
-#   harness|measured on|text|second text
+#   harness|measured on|text|text|...
 #
-# and the dialog is on screen when the text AND the second text (if any) are
-# both on it. Codex needs both: "Trust this folder?" alone is a question a
-# person could have typed, and the choice under it is what makes it codex's
-# screen. The two screens, as measured, are tests/fixtures/trust-claude.txt
-# and tests/fixtures/trust-codex.txt.
-ROOST_TRUST_DIALOGS='claude|Claude Code 2.1.333|Yes, I trust this folder|
+# and the dialog is on screen when EVERY text BEGINS A LINE of it (see
+# roost_adapter__heads: after the indent, a selection marker such as `❯` or
+# `›`, and a choice number such as `1.`). Not anywhere on the screen (#311,
+# fix round 1, found by review): `send` reads the screen after its own paste,
+# and a message that QUOTED "Yes, I trust this folder" was refused as a
+# dialog, as was a shell command naming the words. Each harness needs more
+# than one line: one line is what a single-line message can draw at a line
+# start, and a draft is one line. Claude's are its two choices and its footer;
+# codex's are its question and its first choice ("Trust this folder?" alone is
+# a question a person could have typed, and the choice under it is what makes
+# it codex's screen). The two screens, as measured, are
+# tests/fixtures/trust-claude.txt and tests/fixtures/trust-codex.txt.
+ROOST_TRUST_DIALOGS='claude|Claude Code 2.1.333|No, exit|Yes, I trust this folder|Enter to confirm
 codex|codex-cli 0.171.0|Trust this folder?|Trust and continue'
 
+# roost_adapter__heads SCREEN -> ROOST_ADAPTER_HEADS: every line of SCREEN
+# with its indent, one leading token with no letter or digit in it (a
+# selection marker, a box glyph, `>_`; tmux 3.4 and a C-locale client draw a
+# non-ASCII one as `_`), and a choice number (`1.`) taken off, each line led by
+# a newline. So `case "$ROOST_ADAPTER_HEADS" in *"$NL$text"*)` asks "does a
+# line begin with TEXT", with no fork: this runs ten times a second while
+# `send` waits. Plain parameter expansion, no regex: the texts stay literal.
+roost_adapter__heads() {
+  local line tok nl='
+'
+  ROOST_ADAPTER_HEADS=""
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    tok="${line%%[[:space:]]*}"
+    case "$tok" in
+      ''|*[[:alnum:]]*) ;;
+      *) line="${line#"$tok"}"; line="${line#"${line%%[![:space:]]*}"}" ;;
+    esac
+    tok="${line%%[[:space:]]*}"
+    case "$tok" in
+      [0-9].|[0-9][0-9].) line="${line#"$tok"}"; line="${line#"${line%%[![:space:]]*}"}" ;;
+    esac
+    ROOST_ADAPTER_HEADS="$ROOST_ADAPTER_HEADS$nl$line"
+  done <<SCREEN
+$1
+SCREEN
+}
+
 # roost_adapter_trust_dialog SCREEN -> 0 and ROOST_TRUST_HARNESS when SCREEN
-# shows a dialog in the table; 1 otherwise. Plain substring matches: the texts
-# are quoted in the patterns, so the `?` in codex's is a question mark, not a
-# wildcard.
+# shows a dialog in the table; 1 otherwise. The texts are quoted in the
+# patterns, so the `?` in codex's is a question mark, not a wildcard.
 roost_adapter_trust_dialog() {
-  local screen="$1" row rest h a b
+  local row rest h text nl='
+' ok
   ROOST_TRUST_HARNESS=""
+  roost_adapter__heads "$1"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     h="${row%%|*}"; rest="${row#*|}"; rest="${rest#*|}"
-    a="${rest%%|*}"; b="${rest#*|}"
-    case "$screen" in *"$a"*) ;; *) continue ;; esac
-    if [ -n "$b" ]; then
-      case "$screen" in *"$b"*) ;; *) continue ;; esac
-    fi
+    ok=1
+    while :; do
+      text="${rest%%|*}"
+      case "$ROOST_ADAPTER_HEADS" in *"$nl$text"*) ;; *) ok=0; break ;; esac
+      [ "$rest" != "$text" ] || break
+      rest="${rest#*|}"
+    done
+    [ "$ok" = 1 ] || continue
     ROOST_TRUST_HARNESS="$h"
     return 0
   done <<ROWS
 $ROOST_TRUST_DIALOGS
+ROWS
+  return 1
+}
+
+# --- a harness that has drawn but is not ready yet (#311) ----------------------
+#
+# `send` waits for a pane that `spawn` started a moment ago to draw something
+# it can judge (bin/roost, send_start_wait). Most screens are judged by
+# holding still for a second. One is not safe to judge that way: codex draws
+# its banner, WITH its input line (`› Ask Codex to do anything`), before it
+# has decided whether to ask about trust, and then replaces it with the trust
+# dialog. Measured on codex-cli 0.171.0: 40-80 ms later on a quiet machine,
+# and up to 4.4 s later at a load average of about 400, the banner unchanged
+# all that time. Only once trust is settled does codex add its status line and
+# the hint `← for agents · ? for shortcuts` (also at 80 columns), so a banner
+# without that hint is still starting, however long it holds still.
+#
+# A row is
+#
+#   harness|measured on|text that says it is this harness's start|ready text
+#
+# and a screen where a line begins with the first text, and none with the
+# second, is still starting. Line starts as in roost_adapter_trust_dialog
+# (#311, fix round 1, found by review): anywhere on the screen, a folder
+# named `/tmp/for agents/repo` in the banner made it ready, and the dialog
+# took the text. ASCII only, for the reason given at placeholder_count in
+# bin/roost: tmux 3.4 and a C-locale client rewrite other bytes.
+#
+# Claude Code 2.1.333 has no row: in a folder it has not trusted its dialog is
+# its FIRST screen (every cold start measured, alone and six at a time), so a
+# screen that has drawn and held still is enough there. A reworded codex
+# screen is missed until it is measured again; then send falls back to
+# waiting for the bound, which is slow, not unsafe.
+ROOST_START_SCREENS='codex|codex-cli 0.171.0|OpenAI Codex (v|for agents'
+
+# roost_adapter_starting SCREEN -> 0 when SCREEN is a harness's start screen
+# that is not ready yet (ROOST_START_HARNESS names it); 1 otherwise, with
+# ROOST_START_READY naming the harness when SCREEN is its READY screen (both
+# texts on it), and empty for a screen the table knows nothing about.
+roost_adapter_starting() {
+  local row rest h a b nl='
+'
+  ROOST_START_HARNESS="" ROOST_START_READY=""
+  roost_adapter__heads "$1"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    h="${row%%|*}"; rest="${row#*|}"; rest="${rest#*|}"
+    a="${rest%%|*}"; b="${rest#*|}"
+    case "$ROOST_ADAPTER_HEADS" in *"$nl$a"*) ;; *) continue ;; esac
+    case "$ROOST_ADAPTER_HEADS" in *"$nl$b"*) ROOST_START_READY="$h"; return 1 ;; esac
+    ROOST_START_HARNESS="$h"
+    return 0
+  done <<ROWS
+$ROOST_START_SCREENS
 ROWS
   return 1
 }

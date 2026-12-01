@@ -7,7 +7,40 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.1]
+
+`roost send` no longer types into a harness's trust dialog right
+after `roost spawn`: it waits for a new pane to draw, and checks again
+before every key. The restore report also counts a pane that `roost
+revive` took correctly.
+
 ### Fixed
+
+- `roost send` right after `roost spawn` no longer types into a trust
+  dialog the harness has not drawn yet (#311). Before, the send could
+  get there first, and its text and Enter waited for the dialog: codex
+  then trusted the repository, and Claude Code exited. Now `spawn` and
+  `split` stamp a pane they start with a command, and a `send` to such
+  a pane, younger than `@roost-send-start-timeout` (15 s by default, 0
+  turns it off) and with no badge, waits until the pane has drawn: a
+  trust dialog is refused with exit 3, codex's banner is not taken for
+  ready (it comes before codex's dialog), and any other screen counts
+  once it holds still for a second. Two cases are not covered: a
+  command that prints its own line before the harness draws, and a
+  harness slower than the bound, where the send goes on as before. A
+  pane with no stamp is not waited on, and the wait works for a pane
+  addressed by its roost id too.
+- `roost send` now looks again right before the paste, before the
+  Enter and before every retry, on every pane: at the badge, and, on a
+  pane with no badge, at the screen. A 🛑 `blocked` badge or a trust
+  dialog that appeared mid-send stops it with exit 3 and no Enter. It
+  presses no other key then either, since the dialog has the keys, so
+  the text may still be in the input box under the dialog; stderr says
+  so. A dialog is matched by its own lines, so a message that quotes
+  its words is delivered. This also narrows #294, an MCP form that
+  opens between the paste and the Enter, to a few milliseconds.
+  `--force` skips the wait and these looks.
+
 
 - The `roost restore` report no longer counts a pane as "not resumed"
   when `roost revive` took it before the restore reached it. If the

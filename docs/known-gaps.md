@@ -1051,7 +1051,11 @@ already allowed (issue #106, 2 of 2 runs). What was not measured:
   (`--tool-hook`) would keep a subagent's form's badge after the form is gone.
   Neither case was measured.
 - **Deferred, with their issues.** A `roost send` that starts while the pane
-  reads working can still reach a form that opens during the send (#294). The
+  reads working can still reach a form that opens during the send (#294).
+  Since #311 `send` reads the badge again right before each paste and each
+  Enter, so the window is the few milliseconds between that look and the key,
+  plus one longer gap before a re-paste (the look comes before the C-u and the
+  buffer load); both stay on #294. The
   badge edge cases in #295: a clear is not matched to the dialog it closes (two
   forms; a subagent's result and a permission dialog; the main PostToolUse and
   a subagent's form); a form answered by the user's own Elicitation hook gets
@@ -2993,6 +2997,37 @@ pastes are accepted as before, without inspecting hidden contents or tracking
 ownership. `close` retains its existing exit-command behavior; `answer` has
 only selection actions, and spawn/split/resume launch argv without typing an
 initial prompt. Closing these gaps requires a broader input protocol.
+
+### `send` right after `spawn`: what the start wait does not cover (#311)
+
+`spawn` and `split` stamp a pane they start with a command
+(`@roost-started`). A `send` to a stamped pane younger than
+`@roost-send-start-timeout` (15 s) with no badge waits until it sees a badge,
+a trust dialog, codex's ready screen, or another screen that holds still for
+a second. Measured on Claude Code 2.1.333 and codex-cli 0.171.0 (the numbers
+are in bin/roost at `send_start_wait`). Two cases it does not cover, both
+accepted in the design:
+
+- **A command that prints before the harness draws.** A wrapper that prints a
+  startup line, then starts the harness more than a second later, holds still
+  for that second; the send takes it for ready and goes on before the trust
+  dialog. Review measured it: one line, the dialog 3 s later, exit 0 and the
+  dialog read the text. Severity: medium where such wrappers are used; roost's
+  own spawns run the harness directly.
+- **A harness slower than the bound.** At 15 s the send goes on as before, so
+  a dialog that draws later can still read it (measured: a dialog at 18 s
+  read the text). The slowest cold start measured drew its dialog at 5.7 s
+  (codex at a load average of about 400). Severity: low.
+
+In both, the look right before the Enter still stops a dialog that drew
+before it; what gets through is a dialog that draws after the Enter has gone.
+The skill and the Driving a Fleet page say: give the first prompt on the
+command line, or wait for the input prompt, for such a pane.
+
+When a dialog stops a send after its paste, `send` presses no other key (the
+dialog has the keys), so the text may stay in the input box under the dialog
+until a person clears it; stderr says so. The next `send` to that pane holds
+on the occupied box and exits 6 until it is cleared.
 
 ### `send --when-idle`: what it does not cover (#56)
 
