@@ -24,7 +24,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   report said `1 not resumed (reasons listed above)` with no reason,
   and `--json` gave the pane `not reached`, though revive had resumed
   it. Now it says `taken by another launcher`, as it already did when
-  the revive landed during the pace (#286).
+  the revive landed during the pace (#286). A revived agent that has
+  already started and reported in by then can still be listed as
+  `pane gone` (#320).
 
 ## [0.15.0]
 
