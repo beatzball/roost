@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.1]
+
+`roost send` no longer types into a harness's trust dialog right
+after `roost spawn`: it waits for a new pane to draw, and checks again
+before every key. The restore report also counts a pane that `roost
+revive` took correctly.
+
 ### Fixed
 
 - `roost send` right after `roost spawn` no longer types into a trust
@@ -33,6 +40,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
   its words is delivered. This also narrows #294, an MCP form that
   opens between the paste and the Enter, to a few milliseconds.
   `--force` skips the wait and these looks.
+
+
+- The `roost restore` report no longer counts a pane as "not resumed"
+  when `roost revive` took it before the restore reached it. If the
+  revive landed while restore was saving after the pane before, the
+  report said `1 not resumed (reasons listed above)` with no reason,
+  and `--json` gave the pane `not reached`, though revive had resumed
+  it. Now it says `taken by another launcher`, as it already did when
+  the revive landed during the pace (#286). A revived agent that has
+  already started and reported in by then can still be listed as
+  `pane gone` (#320).
 
 ## [0.15.0]
 

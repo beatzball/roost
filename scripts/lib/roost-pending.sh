@@ -694,6 +694,10 @@ roost_pending__one() {
   # file (§4.6 Overlay, roost_shape__pane); Part 3 held this save back until
   # that overlay existed.
   roost_shape_save_now "$_SOCKET_FLAG" "$SOCKET" respawn
+  # The test seam after a launch's save: the loop has not yet looked at the
+  # next pane, so a test can take that pane here (a `revive`) the way a
+  # person can while this save runs (#286).
+  roost_shape__seam ROOST_TEST_RESUME_HOLD_AFTER_LAUNCH
   argv=(); while IFS= read -r o; do argv+=("$o"); done < <(roost_resume_command "$h" "$id" "$tr")
   printf 'roost restore: %s (was %s): launched %s in %s\n' "$pane" "$ROOST_PENDING_WAS" "${argv[*]}" "$dir" >&2
   return 0
@@ -812,9 +816,19 @@ roost_pending_resume() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     f="${f#* }"; st="${f%% *}"; f="${f#* }"
-    if [ "$st" = waiting ]; then [ -e "$f" ] || continue; else [ -e "$f.failed" ] || continue; fi
-    if [ "$launched" = 1 ] && [ "$pace" != 0 ]; then sleep "$pace"; fi
-    r=0; roost_pending__one "$f" "$boot" "$st" || r=$?
+    # A file gone before its turn was taken by someone else (a key, another
+    # launcher such as `revive`) or removed with its pane: the pane is still
+    # this run's to report, through rc 2 below, which names who took it.
+    # Skipped with no result it read as "not reached" and was counted as not
+    # resumed (#286); the take can land during the previous launch's save,
+    # not only in the pace. No pace before a pane that is not launched.
+    r=0
+    if { [ "$st" = waiting ] && [ ! -e "$f" ]; } || { [ "$st" != waiting ] && [ ! -e "$f.failed" ]; }; then
+      r=2
+    else
+      if [ "$launched" = 1 ] && [ "$pace" != 0 ]; then sleep "$pace"; fi
+      roost_pending__one "$f" "$boot" "$st" || r=$?
+    fi
     # The result per pane, for restore's report (roost_restore_report):
     # `pane|launched|reason|harness`.
     b="${f##*/}"

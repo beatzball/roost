@@ -173,7 +173,33 @@ mkshape() {
 }
 # server_pid — the test server's pid, empty when it is not running.
 server_pid() { TL display -p '#{pid}' 2>/dev/null; }
-stop_server() { TL kill-server 2>/dev/null; local i=0; while [ "$i" -lt 30 ] && [ -n "$(server_pid)" ]; do sleep 0.1; i=$((i+1)); done; }
+# stop_server — kill the test server and wait until its socket REFUSES a
+# client and its process is gone, bounded at 20 s by the clock (#314). An
+# empty `display` is not enough. On Linux kill-server runs the conf's
+# session-closed hooks, and each forks a `run-shell -b` job; tmux's job child
+# keeps the server's listening socket until its closefrom(), after it has
+# copied the environment (job.c). For those milliseconds a client still
+# connects and is then dropped: `display` prints nothing (stderr reads
+# "server exited unexpectedly"), and the next `new-session` here met the
+# same socket and made no session (CI ubuntu-latest, 2026-12-01; caught again
+# in an Ubuntu container with every tmux call logged: the old server's pid
+# already gone, and no other tmux call in between). Only tmux's own
+# "no server running" / "error connecting" says the socket is closed. A
+# zombie (a container whose init does not reap) counts as gone.
+server_alive() { kill -0 "$1" 2>/dev/null && [ "$(ps -o stat= -p "$1" 2>/dev/null | cut -c1)" != Z ]; }
+stop_server() {
+  local pid end out
+  pid="$(server_pid)"
+  TL kill-server 2>/dev/null
+  end=$((SECONDS + 20))
+  while [ "$SECONDS" -lt "$end" ]; do
+    out="$(TL display -p '#{pid}' 2>&1)"
+    case "$out" in
+      *"no server running"*|*"error connecting"*) { [ -z "$pid" ] || ! server_alive "$pid"; } && return 0 ;;
+    esac
+    sleep 0.1
+  done
+}
 # first_pane SESSION -> the pane id of the session's first window's first pane
 first_pane() { TL list-panes -s -t "=$1:" -F '#{pane_id}' 2>/dev/null | head -1; }
 # A second throwaway server whose pane runs a REAL client of the test server
