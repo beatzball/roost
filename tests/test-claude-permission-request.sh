@@ -580,6 +580,38 @@ assert_eq "$r_state" "1" "...and it writes @agent_state itself, rather than trus
 # read is held open, an unblock runs inside that window and clears the badge,
 # and the stamp that follows has to put it back — because it writes the state
 # rather than assuming it.
+#
+# The hold is a GATE here, not the slow shim's 0.4 s (#302): the hook marks
+# that its read is done and then waits for the test to open the gate, so the
+# unblock lands inside the window however slowly the runner starts either
+# process. With a fixed `sleep 0.15` before the send, a slow macOS runner ran
+# the send after the 0.4 s had ended and the stamp had landed (want [0] got
+# [3], about half of the macOS shard-2 runs on 2026-12-01). Real answer, real
+# exit status, as the slow shim; the wait is bounded at 20 s by the clock.
+gate="$sdir/gate-tmux"; mkdir -p "$gate"
+gmark="$sdir/gate"; rm -f "$gmark.at" "$gmark.go"
+cat > "$gate/tmux" <<GATE
+#!/bin/sh
+_read=0 _state=0
+for a in "\$@"; do
+  case "\$a" in
+    display-message) _read=1 ;;
+    *@agent_state*)  _state=1 ;;
+  esac
+done
+if [ "\$_read" = 1 ] && [ "\$_state" = 1 ]; then
+  out="\$($realtmux "\$@")"; rc=\$?
+  printf '%s\n' "\$out"
+  : > "$gmark.at"
+  end=\$((\$(date +%s) + 20))
+  while [ ! -e "$gmark.go" ] && [ "\$(date +%s)" -lt "\$end" ]; do sleep 0.05; done
+  exit \$rc
+fi
+exec $realtmux "\$@"
+GATE
+chmod +x "$gate/tmux"
+# wait_for_file FILE SECS — until FILE exists, bounded by the clock.
+wait_for_file() { local end=$((SECONDS + $2)); while [ ! -e "$1" ]; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.05; done; }
 unbr="$sdir/unblock-repeat.jsonl"
 cp "$HERE/tests/fixtures/claude-transcript-no.jsonl" "$unbr"
 NO_SINCE=1789398932
@@ -587,11 +619,12 @@ tmux -S "$s" set-option -p -t "$pane" @agent_since "$NO_SINCE"
 tmux -S "$s" set-option -p -t "$pane" @agent_state blocked
 tmux -S "$s" set-option -p -t "$pane" @roost-transcript "$NO_SINCE $unbr"
 tmux -S "$s" set-option -p -t "$pane" @roost-blocked-on "Bash: the first dialog"
-{ env PATH="$slow:$PATH" TMUX="$s,0,0" TMUX_PANE="$pane" "$HOOK" blocked --permission-request-hook <<< "$EDIT_PR" ; } &
+{ env PATH="$gate:$PATH" TMUX="$s,0,0" TMUX_PANE="$pane" "$HOOK" blocked --permission-request-hook <<< "$EDIT_PR" ; } &
 repeatpid=$!
-sleep 0.15
+wait_for_file "$gmark.at" 20; assert_true $? "control: the hook reached its state read and is held there"
 "$ROOST" send "$pane" "" >/dev/null 2>&1
 unblocked_mid=$?
+: > "$gmark.go"
 wait "$repeatpid"
 assert_eq "$unblocked_mid" "0" "control: the unblock really did clear the pane mid-stamp"
 assert_eq "$(pstate)" "blocked" "a dialog stamped over an unblock that landed mid-stamp still leaves the pane blocked"
