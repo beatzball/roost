@@ -41,8 +41,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `blocked`, with `blocked_on` `trust dialog: <folder>`. Before, its
   pane had no badge, and `roost send` pressed Enter into the dialog.
   This holds for every `roost spawn` with a command, and `roost send`
-  also reads an unbadged pane's screen once before it types. Answer the
-  dialog in the pane; roost never does.
+  also reads an unbadged pane's screen once before its first key. That
+  stops a dialog already on screen, not one the harness has not drawn
+  yet: a `send` right after `spawn` can still reach it (#311). Answer
+  the dialog in the pane; roost never does.
 - `roost status --json` gains `worktree` and `branch` for each pane.
 
 ## [0.14.2]

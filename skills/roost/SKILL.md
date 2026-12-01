@@ -109,6 +109,12 @@ folder and keeps the branch. If the pane shows 🛑 `blocked` with
 folder: tell the human, who answers it in the pane. Never `send --force` into
 it — Enter there exits Claude, or trusts the whole repository for codex.
 
+**Do not `send` the first prompt in the moment right after `spawn`.** roost
+refuses a send into a trust dialog only once the dialog is on screen; a send
+before the harness has drawn it can still land in it (#311). Give the first
+prompt on the command line (`roost spawn NAME claude "PROMPT"`), or wait until
+`roost status` shows the pane with a badge before the first `send`.
+
 For an opencode helper, run plain `opencode`, never `opencode mini`. Mini does
 not report to roost: its pane shows no badge, and `roost wait-done` and
 `roost read` cannot see its turns. In a roost pane, roost refuses it and says so.

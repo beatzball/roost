@@ -582,36 +582,46 @@ EOF
 }
 
 # roost_wt_remove_guard PATH MAIN BRANCH -> 0 when nothing below is true;
-# else one line and 27. The cases git's own refusal misses:
+# else one line and 27. The cases git's own refusal misses (fix rounds 1 and
+# 2, every one found by review and reproduced on git 2.50.1):
 #
-#   a worktree inside this one: roost's `/.claude/worktrees/` line in
-#     info/exclude applies inside every worktree too, so an agent's own
-#     `git worktree add .claude/worktrees/x` there is invisible to status,
-#     and the outer removal deleted it with its work.
+#   anything in PATH/.claude/worktrees: roost's own `/.claude/worktrees/`
+#     line in info/exclude applies inside every worktree too, so whatever
+#     sits there is IGNORED, and `git worktree remove` deletes ignored files
+#     without a word. That was an agent's own nested worktree, and another
+#     repository's checkout with its untracked work. Round 1 looked for
+#     nested worktrees in git's listing; round 2 refuses on the folder
+#     itself, which covers both and needs no parsing (a worktree whose name
+#     held `|` split the listing's rows). An EMPTY folder is not in the way.
 #   a detached HEAD that no branch, tag or remote-tracking ref holds: the
 #     removal left the commit reachable from nothing. The hash and the
 #     `git branch` line that keeps it are printed.
-#   a file flagged --assume-unchanged or --skip-worktree that differs from
-#     its index entry: git does not look at it, and the edit was deleted. A
-#     flagged file that is still identical (its blob hash equals the index
-#     entry's), or that is not on disk at all (a sparse checkout), is not in
-#     the way.
+#   an index entry flagged --assume-unchanged (ls-files -v tags it in lower
+#     case): git does not look at that file, so an edit, a deletion or a
+#     mode change is invisible to it, and was deleted. Refused edited or not:
+#     telling an edit from none meant hashing files, which round 1 did and
+#     round 2 dropped (a tracked symlink or a submodule read as "changed",
+#     and 2000 files took 49 s). The line says how to clear the flag.
+#   an index entry flagged --skip-worktree (tag `S`) whose path is on disk.
+#     Absent from disk is what a sparse checkout looks like, and loses
+#     nothing.
 #   an untracked file under status.showUntrackedFiles=no: checked by the
 #     removal itself, which runs with that setting overridden (below).
+#
+# THE TAG IS MATCHED WITH [[:lower:]], NEVER [a-z]. In bash 3.2 under a
+# UTF-8 locale a bracket range is read by collation and [a-z] matches
+# capitals too, so every tracked file (`H`) was taken for a flagged one --
+# the round-2 P0. One `ls-files` call, and no git call per file.
 roost_wt_remove_guard() {
-  local path="$1" main="$2" branch="$3" row p head kept e tag f idx now changed=""
-  while IFS= read -r row; do
-    p="${row%%|*}"
-    case "$p" in
-      "$path"/*)
-        if [ -e "$p" ]; then
-          roost_wt_say worktree "'$path' holds another worktree, '$p'; remove that one first (git -C '$main' worktree remove '$p'). Nothing was removed"
-          return 27
-        fi ;;
-    esac
-  done <<EOF
-$ROOST_WT_ROWS
-EOF
+  local path="$1" main="$2" branch="$3" head kept e tag f what au="" sw="" nau=0 nsw=0
+  if [ -d "$path/.claude/worktrees" ]; then
+    # Full paths, at most three, so the line names exactly what would go.
+    what="$(ls -A "$path/.claude/worktrees" 2>/dev/null | head -n 3 | while IFS= read -r e; do printf "'%s/.claude/worktrees/%s' " "$path" "$e"; done | sed 's/ *$//')"
+    if [ -n "$what" ]; then
+      roost_wt_say worktree "'$path/.claude/worktrees' holds $what; git ignores that folder there (roost's exclude line), so removing '$path' would delete it unseen. Move or remove what is there first. Nothing was removed"
+      return 27
+    fi
+  fi
   if [ -z "$branch" ]; then
     head="$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
     if [ -n "$head" ]; then
@@ -624,18 +634,26 @@ EOF
     fi
   fi
   # -z: a path with a space, a quote or a newline stays one entry. The tag is
-  # one letter and a space; lowercase is --assume-unchanged, S --skip-worktree.
+  # one letter and a space.
   while IFS= read -r -d '' e; do
     tag="${e%% *}"; f="${e#* }"
-    case "$tag" in [a-z]|S) ;; *) continue ;; esac
-    [ -e "$path/$f" ] || [ -L "$path/$f" ] || continue
-    idx="$(git -C "$path" ls-files -s -z -- "$f" 2>/dev/null | tr '\0' '\n' | head -n 1)"
-    idx="${idx#* }"; idx="${idx%% *}"
-    now="$(git -C "$path" hash-object -- "$f" 2>/dev/null || true)"
-    [ -n "$now" ] && [ "$now" = "$idx" ] || changed="$changed '$f'"
+    case "$tag" in
+      [[:lower:]])
+        nau=$((nau + 1)); [ "$nau" -gt 3 ] || au="$au '$f'" ;;
+      S)
+        if [ -e "$path/$f" ] || [ -L "$path/$f" ]; then
+          nsw=$((nsw + 1)); [ "$nsw" -gt 3 ] || sw="$sw '$f'"
+        fi ;;
+    esac
   done < <(git -C "$path" ls-files -v -z 2>/dev/null || true)
-  if [ -n "$changed" ]; then
-    roost_wt_say worktree "'$path' has files git is told not to look at (--assume-unchanged or --skip-worktree) that differ from the index:$changed. Nothing was removed"
+  if [ "$nau" -gt 0 ]; then
+    roost_wt_say worktree "'$path' has $nau file(s) marked --assume-unchanged, which git does not check:$au. Nothing was removed"
+    roost_wt_say worktree "to clear the flag: git -C '$path' update-index --no-assume-unchanged FILE"
+    return 27
+  fi
+  if [ "$nsw" -gt 0 ]; then
+    roost_wt_say worktree "'$path' has $nsw file(s) marked --skip-worktree that are on disk, which git does not check:$sw. Nothing was removed"
+    roost_wt_say worktree "to clear the flag: git -C '$path' update-index --no-skip-worktree FILE"
     return 27
   fi
   return 0

@@ -216,9 +216,14 @@ badges the pane 🛑 `blocked` and sets `blocked_on` to
 `status` and `wait-done` show it, and `roost events` logs it. Answer the
 dialog in the pane yourself: roost never presses a key in it, and
 `roost answer` refuses it (exit `8`: there is no dialog record). `send` also
-reads an unbadged pane's screen once before it types, so a send in the
-moment before the watcher's first look is refused the same way. Once the
-dialog is gone from the screen, the badge
+reads an unbadged pane's screen once, before its first key, and refuses a
+dialog it finds there the same way. That stops only a dialog that is
+already drawn: a `send` in the first moment after `spawn`, before the
+harness has drawn its dialog, can still reach it
+([#311](https://github.com/beatzball/roost/issues/311)). Give a new agent
+its first prompt on its command line, or wait until its pane shows a badge
+or its prompt before you send to it. Once the dialog is gone from the
+screen, the badge
 goes too. The watcher looks for 30 seconds after the spawn, then waits up to
 an hour for the answer. If the harness's own hook fires first, the watcher
 does nothing. Both harnesses trust a repository as a whole, so a worktree

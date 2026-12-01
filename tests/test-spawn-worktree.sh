@@ -413,7 +413,17 @@ assert_contains "$err" "2 ignored path(s)" "the ignored paths that went with it 
 assert_contains "$err" "branch -d 'roost/listed'" "the next step for a person is printed"
 assert_eq "$(g "$L" config --get branch.roost/listed.roostBase)" "$(g "$work/lr.git" rev-parse main)" "the base in git config is kept with the branch"
 
-echo "=== roost worktree remove never loses work git does not report (fix round 1)"
+echo "=== roost worktree remove never loses work git does not report (fix rounds 1 and 2)"
+# Under a UTF-8 locale from here on: bash 3.2 in a UTF-8 locale reads a
+# bracket range like [a-z] by collation, so it matches capitals too (fix
+# round 2, found by review). The first locale of these that this machine has.
+utf8=""
+for u in en_US.UTF-8 C.UTF-8 C.utf8 en_US.utf8; do
+  if locale -a 2>/dev/null | grep -qx "$u"; then utf8="$u"; break; fi
+done
+[ -n "$utf8" ] || { printf '  FAIL: no UTF-8 locale on this machine to run the removal cases under\n'; exit 1; }
+echo "    (locale: $utf8)"
+export LANG="$utf8" LC_ALL="$utf8"
 # wtadd NAME [git worktree add flags...] — a worktree under .claude/worktrees
 # made by git itself, so no pane is in it.
 wtadd() { local n="$1"; shift; g "$L" worktree add -q "$@" "$L/.claude/worktrees/$n" "${WTBASE:-main}"; }
@@ -438,10 +448,26 @@ wtadd sw -b roost/sw --no-track
 g "$L/.claude/worktrees/sw" update-index --skip-worktree README; echo edit >> "$L/.claude/worktrees/sw/README"
 rr "$work" worktree remove "$L/.claude/worktrees/sw"
 assert_eq "$rc" 27 "an edited --skip-worktree file exits 27"
+# Round 2: any --assume-unchanged entry refuses, edited or not (git does not
+# look at it, so roost cannot tell an edit from none without hashing every
+# file), and the line says how to clear the flag.
 wtadd au2 -b roost/au2 --no-track
 g "$L/.claude/worktrees/au2" update-index --assume-unchanged README
 rr "$work" worktree remove "$L/.claude/worktrees/au2"
-assert_eq "$rc" 0 "control: an --assume-unchanged file that is unchanged is removed"
+assert_eq "$rc" 27 "an UNCHANGED --assume-unchanged file also refuses"
+assert_contains "$err" "update-index --no-assume-unchanged" "and the line says how to clear the flag"
+wtadd au3 -b roost/au3 --no-track
+g "$L/.claude/worktrees/au3" update-index --assume-unchanged README; rm "$L/.claude/worktrees/au3/README"
+rr "$work" worktree remove "$L/.claude/worktrees/au3"
+assert_eq "$rc" 27 "a DELETED --assume-unchanged file refuses"
+wtadd sw2 -b roost/sw2 --no-track
+g "$L/.claude/worktrees/sw2" update-index --skip-worktree README
+rr "$work" worktree remove "$L/.claude/worktrees/sw2"
+assert_eq "$rc" 27 "a --skip-worktree file present on disk refuses, edited or not"
+wtadd sw3 -b roost/sw3 --no-track
+g "$L/.claude/worktrees/sw3" update-index --skip-worktree README; rm "$L/.claude/worktrees/sw3/README"
+rr "$work" worktree remove "$L/.claude/worktrees/sw3"
+assert_eq "$rc" 0 "a --skip-worktree file absent from disk (a sparse checkout) does not block"
 # (c) a worktree inside the worktree: roost's own exclude line hides it.
 wtadd nest -b roost/nest --no-track
 g "$L/.claude/worktrees/nest" worktree add -q --no-track -b inner "$L/.claude/worktrees/nest/.claude/worktrees/inner" main
@@ -465,6 +491,45 @@ assert_contains "$err" "git -C '$L' branch NAME $lost" "and the line that keeps 
 wtadd det2 --detach
 rr "$work" worktree remove "$L/.claude/worktrees/det2"
 assert_eq "$rc" 0 "control: a detached HEAD that a branch holds is removed"
+
+echo "=== roost worktree remove: a clean worktree is not refused for what its files are (fix round 2)"
+git init -q -b main "$work/sy"
+echo r > "$work/sy/README"; ln -s README "$work/sy/link"
+g "$work/sy" add README link; g "$work/sy" commit -qm one
+g "$work/sy" -c protocol.file.allow=always submodule --quiet add "$work/repo.git" sub
+g "$work/sy" commit -qm sub
+g "$work/sy" worktree add -q --no-track -b roost/clean "$work/sy/.claude/worktrees/clean" main
+[ -L "$work/sy/.claude/worktrees/clean/link" ] && [ -d "$work/sy/.claude/worktrees/clean/sub" ]
+assert_true $? "control: the worktree has a tracked symlink and a submodule that is not checked out"
+rr "$work" worktree remove "$work/sy/.claude/worktrees/clean"
+assert_eq "$rc" 0 "a clean worktree with a tracked symlink and a submodule is removed"
+git init -q -b main "$work/big"
+i=0; while [ "$i" -lt 2000 ]; do printf '%s\n' "$i" > "$work/big/f$i"; i=$((i + 1)); done
+g "$work/big" add -A; g "$work/big" commit -qm big
+g "$work/big" worktree add -q --no-track -b roost/big "$work/big/.claude/worktrees/big" main
+t0="$(date +%s)"
+rr "$work" worktree remove "$work/big/.claude/worktrees/big"
+t1="$(date +%s)"
+assert_eq "$rc" 0 "a worktree of 2000 tracked files is removed"
+[ "$((t1 - t0))" -le 10 ]; assert_true $? "within 10 s (took $((t1 - t0)) s)"
+
+echo "=== roost worktree remove: nothing under <worktree>/.claude/worktrees is deleted (fix round 2)"
+wtadd host -b roost/host --no-track
+mkdir -p "$L/.claude/worktrees/host/.claude/worktrees"
+git clone -q "$work/repo.git" "$L/.claude/worktrees/host/.claude/worktrees/other"
+echo mine > "$L/.claude/worktrees/host/.claude/worktrees/other/untracked.txt"
+rr "$work" worktree remove "$L/.claude/worktrees/host"
+assert_eq "$rc" 27 "another repository's checkout under .claude/worktrees refuses"
+assert_contains "$err" "other" "and names what is there"
+[ -f "$L/.claude/worktrees/host/.claude/worktrees/other/untracked.txt" ]; assert_true $? "and its untracked file is still there"
+rm -rf "$L/.claude/worktrees/host/.claude/worktrees/other"
+wtadd pipe -b roost/pipe --no-track
+g "$L/.claude/worktrees/pipe" worktree add -q --no-track -b 'in|ner' "$L/.claude/worktrees/pipe/.claude/worktrees/in|ner" main
+rr "$work" worktree remove "$L/.claude/worktrees/pipe"
+assert_eq "$rc" 27 "a same-repository worktree whose name holds '|' refuses"
+[ -d "$L/.claude/worktrees/pipe/.claude/worktrees/in|ner" ]; assert_true $? "and it is still there"
+rr "$work" worktree remove "$L/.claude/worktrees/host"
+assert_eq "$rc" 0 "an EMPTY .claude/worktrees folder does not block"
 
 echo "=== roost worktree remove TGT: a live pane refuses, a gone pane's record names it"
 export ROOST_RECORD_DIR="$work/rec"
