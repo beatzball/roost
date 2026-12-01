@@ -5,8 +5,10 @@
 #
 # INSTRUMENTED, as the spec's oracle says (§1): no real harness runs here. A
 # stand-in prints one of the two measured dialog screens
-# (tests/fixtures/trust-claude.txt and trust-codex.txt, the lines §3.5
-# recorded), then waits for a person's answer on stdin. Each line it reads goes
+# (tests/fixtures/trust-claude.txt and trust-codex.txt: the real screens of
+# Claude Code 2.1.333 and codex-cli 0.171.0, captured on a throwaway server
+# in the #40 live pass, with the rig's path replaced by /path/to/repo), then
+# waits for a person's answer on stdin. Each line it reads goes
 # into its own log first, so a test can prove what was typed into it -- and,
 # as much, what was not. An answer clears the screen, as the harnesses do once
 # the dialog is answered.
