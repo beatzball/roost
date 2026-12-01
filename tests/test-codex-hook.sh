@@ -514,48 +514,82 @@ assert_eq "$(pstate "$ip")" "idle" "an Interrupt after an error moves on to idle
 assert_eq "$(tmux -S "$s" show-options -pqv -t "$ip" @roost-error-reason)" "" \
   "...and takes the error's reason with it"
 
-# --- the shared app-server sends no badge (#145) ------------------------------
+# --- who the parent is: the shared app-server, or a TUI (#141, #145) ---------
 #
 # A plain codex joins one shared background server, and codex runs every
 # attached TUI's hooks inside it, with ITS $TMUX_PANE: the first codex pane's,
-# or none (measured on 0.157.1 and 0.171.0; the adapter has the numbers). A
-# hook whose parent is that server must badge nothing, not the pane it names.
-# The stand-in parent is the one tests/test-identity.sh uses: a script whose
-# command line names `app-server`, which is what the adapter reads.
-printf '\n== a hook run by the shared app-server sends no badge (#145) ==\n'
-ap="$(tmux -S "$s" split-window -d -P -F '#{pane_id}' -t "$pane")"
-cat > "$sdir/app-server" <<EOF
-#!/usr/bin/env bash
-"$HOOK" "\$@"
-EOF
-chmod +x "$sdir/app-server"
-ahook() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" "$sdir/app-server" "$1"; }
-for ev in UserPromptSubmit:"$UPS_PAYLOAD" PostToolUse:"$POST_PAYLOAD" PermissionRequest:"$PERM_PAYLOAD" \
-  Stop:"$STOP_PAYLOAD" Interrupt:"$INTERRUPT_PAYLOAD"; do
-  name="${ev%%:*}"
-  # A preset none of the five events would write (Interrupt writes idle,
-  # Stop done), so a badge sent anyway is visible whichever event sent it.
-  tmux -S "$s" set-option -p -t "$ap" @agent_state error
-  ahook "$name" "${ev#*:}"
-  assert_eq "$(pstate "$ap")" "error" "$name under the shared app-server: the pane it names is not badged"
-done
-# The control: the same hooks with an ordinary parent (codex --no-daemon runs
-# them as children of the TUI itself) badge their own pane as before.
-chook() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" bash -c '"$0" "$1"' "$HOOK" "$1"; }
-chook UserPromptSubmit "$UPS_PAYLOAD"
-assert_eq "$(pstate "$ap")" "working" "(control) UserPromptSubmit through the TUI's own child badges its pane"
-chook PermissionRequest "$PERM_PAYLOAD"
-assert_eq "$(pstate "$ap")" "blocked" "(control) PermissionRequest through the TUI's own child badges blocked"
-# The real order after "1. Yes": PostToolUse clears blocked, then Stop. A Stop
-# straight after a dialog is held back by the sink, which is not this case.
-chook PostToolUse "$POST_PAYLOAD"
-chook Stop "$STOP_PAYLOAD"
-assert_eq "$(pstate "$ap")|$(preply "$ap")" "done|charlie" "(control) Stop through the TUI's own child badges done, with the reply"
-# Outside tmux the check is not made at all (no `ps`): the sink writes nothing
-# there anyway. Exit 0 both ways, because codex reads a hook's exit code.
-printf '%s' "$UPS_PAYLOAD" | env -u TMUX -u TMUX_PANE "$sdir/app-server" UserPromptSubmit
-assert_eq "$?" "0" "under the shared app-server outside tmux: exit 0"
-ahook Stop "$STOP_PAYLOAD"
-assert_eq "$?" "0" "under the shared app-server inside tmux: exit 0"
+# or none (measured on 0.157.1 and 0.171.0; the adapter has the numbers). Such
+# a hook still badges $TMUX_PANE, as it always has -- for one codex pane that
+# started the server that is the right pane, and its `blocked` keeps `roost
+# send` out of the dialog -- but writes no dialog record and no identity.
+#
+# The parent is a compiled stand-in (tests/lib.sh), so `ps` shows the real
+# command line: the codex binary, `app-server`, `--listen`. A TUI whose own
+# argv merely CONTAINS "app-server" -- a prompt, a `-C` path -- is not the
+# server (review round 1 of #145), and neither is a codex started by
+# shims/codex with `--no-daemon`: their hooks badge, record and identify.
+printf '\n== the shared app-server is told apart from a TUI by its shape (#145) ==\n'
+cxdir="$(mktemp -d /tmp/amx.XXXX)"
+if ! roost_test_codex_parent "$cxdir"; then
+  echo '  SKIP: the codex parent stand-in needs a C compiler'
+else
+  ap="$(tmux -S "$s" split-window -d -P -F '#{pane_id}' -t "$pane")"
+  # under ARGV... -- run HOOK for EVENT with a parent whose argv is ARGV, the
+  # payload on stdin, as codex would run it in pane $ap.
+  under() {
+    local ev="$1" pay="$2"; shift 2
+    printf '%s' "$pay" | env TMUX="$s,0,0" TMUX_PANE="$ap" ROOST_TEST_HOOK="$HOOK" ROOST_TEST_EVENT="$ev" \
+      "$cxdir/codex" "$@"
+  }
+  opt_ap() { tmux -S "$s" show-options -pqv -t "$ap" "$1"; }
+  # The preset is `error`, a state none of these events writes, so a badge
+  # that was not sent is visible whichever event should have sent it.
+  clear_ap() {
+    tmux -S "$s" set-option -p -t "$ap" @agent_state error
+    tmux -S "$s" set-option -pu -t "$ap" @roost-dialog 2>/dev/null
+    tmux -S "$s" set-option -pu -t "$ap" @roost-blocked-on 2>/dev/null
+    tmux -S "$s" set-option -pu -t "$ap" @roost-session 2>/dev/null
+  }
+  SERVER=(app-server --listen unix:// --managed-daemon)
+
+  # The shared server: badges, as main always did, with no record and no identity.
+  clear_ap
+  under UserPromptSubmit "$UPS_PAYLOAD" "${SERVER[@]}"
+  assert_eq "$(pstate "$ap")|$(opt_ap @roost-session)" "working|" \
+    "shared app-server: UserPromptSubmit still badges working, and writes no identity"
+  under PermissionRequest "$PERM_PAYLOAD" "${SERVER[@]}"
+  assert_eq "$(pstate "$ap")|$(opt_ap @roost-dialog)|$(opt_ap @roost-blocked-on)" "blocked||" \
+    "shared app-server: PermissionRequest still badges blocked (so send refuses), with no dialog record"
+  under PostToolUse "$POST_PAYLOAD" "${SERVER[@]}"
+  under Stop "$STOP_PAYLOAD" "${SERVER[@]}"
+  assert_eq "$(pstate "$ap")|$(preply "$ap")" "done|charlie" \
+    "shared app-server: Stop still badges done, with the reply"
+  # The updater's server has more options before and after --listen.
+  clear_ap
+  under PermissionRequest "$PERM_PAYLOAD" app-server --listen unix:// --analytics-default-enabled -c features.x=false
+  assert_eq "$(pstate "$ap")|$(opt_ap @roost-dialog)" "blocked|" \
+    "the updater's server shape (more options) is recognised too"
+
+  # TUIs whose argv holds the text: not the server.
+  for argv in "--no-daemon|fix the app-server crash" "-C|/src/web-app-server" "--no-daemon|"; do
+    a1="${argv%%|*}"; a2="${argv#*|}"
+    label="codex $a1${a2:+ '$a2'}"
+    clear_ap
+    if [ -n "$a2" ]; then set -- "$a1" "$a2"; else set -- "$a1"; fi
+    under UserPromptSubmit "$UPS_PAYLOAD" "$@"
+    assert_eq "$(pstate "$ap")|$(opt_ap @roost-session)" "working|01a04fb5-68ef-7020-b6e6-87058953ee62" \
+      "$label: a TUI, so it badges and writes its identity"
+    under PermissionRequest "$PERM_PAYLOAD" "$@"
+    assert_eq "$(pstate "$ap")|$(opt_ap @roost-blocked-on)" "blocked|Bash: echo escalate-me > /tmp/cx-esc.txt" \
+      "$label: a TUI, so its dialog is recorded with its description"
+  done
+  # `app-server` as the first word but no --listen: not the shape either.
+  clear_ap
+  under PermissionRequest "$PERM_PAYLOAD" app-server
+  assert_eq "$(opt_ap @roost-blocked-on)" "Bash: echo escalate-me > /tmp/cx-esc.txt" \
+    "codex app-server with no --listen is not the shared server's shape"
+  set --
+fi
+rm -rf "$cxdir"
 
 printf '\n%d passed, %d failed\n' "$ROOST_TESTS_PASS" "$ROOST_TESTS_FAIL"

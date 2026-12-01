@@ -1633,10 +1633,9 @@ verified_wr() {
 #
 # @roost-stop-swallowed is unset on EVERY entry, whatever set the badge —
 # round 2 again. It belongs to the DIALOG, not to the flag that stamped it, so
-# a codex dialog stamped flagless (adapters/codex/roost-codex-hook mapped its
-# PermissionRequest to a flagless `blocked` when its hook ran inside codex's
-# shared app-server, #142, until #145 made it send nothing there; it still
-# does under a tty) or an old Claude's
+# a codex dialog stamped flagless (adapters/codex/roost-codex-hook still maps
+# its PermissionRequest to a flagless `blocked` when its hook runs inside
+# codex's shared app-server, #142) or an old Claude's
 # permission_prompt Notification landing on a pane that had already spent its
 # Stop would otherwise inherit the spent mark, and the next Stop would paint ✅
 # done under a dialog that is open.
@@ -2178,8 +2177,8 @@ if [ "$state" = "$prev" ] && [ "$stale_job" = 0 ]; then
   # The SAME group the transition path writes, from the one function that
   # builds it — see roost_stamp_blocked above for what is in it and why. Any
   # caller reaches here, not just the two dialog hooks: a flagless `blocked`
-  # (codex's adapter under a tty, and under the shared app-server until #145;
-  # a human's `roost state blocked`) is a new dialog too, and it needs the spent-Stop mark
+  # (codex's adapter under the shared app-server, a human's `roost state
+  # blocked`) is a new dialog too, and it needs the spent-Stop mark
   # reset exactly as much (flock round 2). No label and no notification here —
   # the state did not change, and this path must stay as cheap as the bail it
   # replaces for every other repeat.

@@ -28,9 +28,12 @@
 # roost-pane-shell puts this directory first on PATH when a roost pane's shell
 # starts, and `roost spawn` / `roost split` do the same for the command they
 # run. Read shims/claude for why the server's own PATH cannot do it. A codex
-# started by its full path never reaches this file; adapters/codex/
-# roost-codex-hook then sends no badge from the shared server rather than a
-# wrong one.
+# started by its full path never reaches this file, and neither does one
+# typed in a login zsh whose ~/.zprofile runs `brew shellenv`: that puts
+# Homebrew's codex ahead of this directory (review round 1; #297). Such a
+# codex joins the shared server and badges as before #145 — right for a single
+# codex pane whose codex started that server, wrong or missing otherwise.
+# `roost doctor` warns about it from inside the pane.
 #
 # Which launches get the flag: the interactive ones only — `codex [OPTIONS]
 # [PROMPT]`, `codex resume ...` and `codex fork ...`, the three forms codex's

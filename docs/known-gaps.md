@@ -109,8 +109,9 @@ conversation. What it does NOT know:
   recorded conversation (13), then prints the rollouts of its directory (Part
   6, the entry on the printed resume lines). Since #145 a codex started
   through roost's shim runs with `--no-daemon`, so its hooks are its own and
-  it does get a key; one started by full path or with `ROOST_NO_SHIM` still
-  joins the shared server and has none. The live smoke sets the key by hand to
+  it does get a key; one that skips the shim still joins the shared server
+  and has none — and a codex typed in a login zsh whose `~/.zprofile` runs
+  `brew shellenv` usually skips it (the entry on the shared process below). The live smoke sets the key by hand to
   test the resume itself.
 - **Claims live in one place, saving on or off:**
   `${XDG_STATE_HOME:-~/.local/state}/roost/launch-claims/<server>/claims/<boot>/`,
@@ -178,10 +179,11 @@ agents through one engine (`scripts/lib/roost-pending.sh`), from the
   measured.
 - **codex badges after a restore.** §5.7: every resumed codex reported
   through the first one's app-server, so the badges landed on the first codex
-  pane. Since #145 the resume line (`codex resume ID`) runs through roost's
-  codex shim, which adds `--no-daemon`, so each resumed codex runs its own
-  server and badges its own pane — tested on the shim's argv, not on a live
-  restore. §8.2 item 6 (two real codex panes after a restore) has not been
+  pane. Since #145, on a wired server, the resume line (`codex resume ID`)
+  runs through roost-pane-shell and so roost's codex shim, which adds
+  `--no-daemon`, so each resumed codex runs its own server and badges its own
+  pane — tested on the shim's argv, not on a live restore. With wiring off it
+  is a plain codex, and restore's report says the badges land on the first. §8.2 item 6 (two real codex panes after a restore) has not been
   run.
 
 ### Saving on change: what Part 4 rests on, and what it leaves (#51, #191 Part 4)
@@ -994,16 +996,19 @@ the codex adapter, which that design does not touch. **What would close it:**
 a clearing event when `exec_command` yields, or a `Stop` guard that does not
 hold a `Stop` back once the dialog is known to be answered.
 
-### A second codex pane could badge the first (#145)
+### A second codex pane can badge the first (#145, #297)
 
-**Fixed for codex started through roost's shim; a codex that joins the shared
-server gets no badge.** Seen on codex-cli 0.157.1 and again on 0.171.0, where
-the shared server is the default: two codex panes on one `CODEX_HOME`, and
-every hook call of the second pane ran with the first pane's `TMUX_PANE`, so
-the first pane read the second pane's state and the second pane had no badge.
-Since #145 roost's codex shim starts an interactive codex with `--no-daemon`
-and the adapter sends no badge from the shared server; the entry "codex runs
-every hook in one shared process" below has the measurement. It was listed
+**Fixed for a codex started through roost's shim; still live for one that
+skips it, and a hand-typed codex usually does.** Seen on codex-cli 0.157.1
+and again on 0.171.0, where the shared server is the default: two codex panes
+on one `CODEX_HOME`, and every hook call of the second pane ran with the first
+pane's `TMUX_PANE`, so the first pane read the second pane's state and the
+second pane had no badge. Since #145 roost's codex shim starts an interactive
+codex with `--no-daemon`, which every `spawn`, `split`, `revive` and `restore`
+gets. A codex typed in a login zsh whose `~/.zprofile` runs `brew shellenv`
+finds Homebrew's codex first and still uses the shared server, badging as
+before (#297). The entry "codex runs every hook in one shared process" below
+has the measurement. It was listed
 here because a wrong pane's badge is the kind that makes `send` and
 `wait-done` act on the wrong pane. `roost answer` still has no codex keys:
 every codex dialog is refused with exit 8. That refusal was kept until #145
@@ -1338,10 +1343,11 @@ no dialog, also fires Interrupt and no Stop.
 
 ### codex runs every hook in one shared process: roost keeps its panes off it (#141, #145)
 
-**Severity was high; since #145 a codex started through roost's shim is not
-affected, and one that joins the shared server shows no badge.** It affected
-every codex badge, not only identity, on any machine running two codex agents
-at once.
+**Severity: high where it still applies.** Since #145 a codex started
+through roost's shim is not affected. One that skips the shim — usually any
+codex typed by hand in a login zsh with Homebrew — still is: with two or more
+such codex agents at once, every badge, not only identity, can land on the
+wrong pane (#297).
 
 **What was measured** (codex-cli 0.157.1, tmux 3.6, macOS, 2026-09-30): one
 throwaway `-S` server, its own `CODEX_HOME`, `HOME` and XDG dirs, a local model
@@ -1398,20 +1404,31 @@ marker variable, the parent chain and the payload):
 the claude and opencode shims, adds `--no-daemon` to an interactive codex
 (`codex [OPTIONS] [PROMPT]`, `codex resume`, `codex fork`), so its hooks report
 as its own pane. Every other subcommand and any `--remote` launch runs as
-typed, and so does a codex whose `--help` does not list `--no-daemon`. And the
-adapter sends **no badge** when its parent is the shared app-server, for every
-event, not only the identity and the dialog record: there `$TMUX_PANE` is
-another pane or none. Live check on 0.171.0: two plain `codex` panes started
-through the shim each badged their own pane.
+typed, and so does a codex whose `--help` does not list `--no-daemon`. The
+adapter keeps its old rule for a hook whose parent is the shared app-server:
+it badges `$TMUX_PANE` (right for a single codex pane whose codex started the
+server, and that pane's `blocked` is what keeps `roost send` out of its
+dialog), and writes no dialog record and no identity. Review round 1 of #145
+tried "no badge at all" there and reverted it: it took `blocked` away from the
+common single-pane case. The same round made the test match the server's real
+command line (`codex app-server ... --listen ...`) instead of the text
+`app-server` anywhere, which had taken a TUI whose prompt or `-C` path held
+that text for the server. Live check on 0.171.0: two plain `codex` panes
+started through the shim each badged their own pane.
 
 **What it costs, and what is left.**
 - A codex started through the shim is not on the shared server: `codex queue`
   and codex's remote control cannot reach it, and each codex pane runs its own
   app-server.
-- A codex started by its full path, with `ROOST_NO_SHIM`, in a pane whose
-  `PATH` does not start with roost's shims, or from `codex agents` joins the
-  shared server and shows **no badge** — not a wrong one. `roost doctor` does
-  not report it yet.
+- **A codex typed by hand usually skips the shim.** A pane's shell is a login
+  shell, and on a Mac with Homebrew `~/.zprofile` runs `brew shellenv`, which
+  puts `/opt/homebrew/bin` ahead of the shims roost-pane-shell put first
+  (measured in review round 1; the 2026-09-15 roost-owned-settings design, M2,
+  measured the same for claude). That codex, one started by its full path,
+  with `ROOST_NO_SHIM`, or from `codex agents`, joins the shared server and
+  badges as before #145: right for a single codex pane whose codex started the
+  server, wrong or missing otherwise. `roost doctor` run in the pane warns
+  when `codex` does not resolve to the shim. Making the shim win there: #297.
 - The shim reads codex's top-level options from a list of codex 0.171.0's
   value options, to tell a value from a subcommand; an option added later is
   read as the start of a prompt, which still adds the flag to what is an
@@ -2684,13 +2701,15 @@ places a reader of the log can still be wrong. Severity is stated on each.
   the agent's lines in one log and the close check's search in another, and
   no `closed` line is written. Closing it: record the log's directory in a
   server option the first time a line is written, and have the check read it.
-- **A second codex dialog in a row wrote no `blocked_on` line when codex's
-  hook ran in its shared app-server. Closed by #145.** Since #142 the codex
-  adapter passes its PermissionRequest payload, so a codex dialog has a
-  description like Claude's. Under codex's shared app-server the adapter used
-  to send a flagless `blocked`, with no description. Since #145 it sends
-  nothing there, and a codex started through roost's shim is not on that
-  server.
+- **A second codex dialog in a row writes no `blocked_on` line when codex's
+  hook runs in its shared app-server. Low.** Since #142 the codex adapter
+  passes its PermissionRequest payload, so a codex dialog has a description
+  like Claude's. But when the hook's parent is codex's shared app-server
+  (#145), the adapter sends a flagless `blocked` instead, because there the
+  pane it names may not be the pane showing the dialog. That stamp carries no
+  description, so nothing says the dialog changed. Since #145 a codex started
+  through roost's shim is not on that server; one that skips the shim still
+  is (#297).
 - **A line can land in a segment a reader has already left. Low.** A writer
   lists the segments, then appends to the newest. If another writer rotates in
   between — microseconds — the line goes into the segment just closed. It is

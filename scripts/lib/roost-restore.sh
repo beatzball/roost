@@ -739,8 +739,15 @@ roost_restore_report() {
       j="$j${j:+,}{\"was\":${ROOST_JSONOUT_STR[0]},\"pane\":${ROOST_JSONOUT_STR[1]},\"session\":${ROOST_JSONOUT_STR[2]},\"window\":$win,\"launched\":$( [ "$l" = 1 ] && echo true || echo false ),\"reason\":${ROOST_JSONOUT_STR[3]}}"
     fi
   done <<< "${ROOST_RESTORE_RECS:-}"
+  # §5.7's note. Since #145 a resume line (`codex resume ID`) on a WIRED
+  # server runs through roost-pane-shell, so roost's codex shim adds
+  # `--no-daemon` and each resumed codex badges its own pane. Without wiring
+  # it is a plain codex: they share codex's background server and its hooks
+  # report as the first. Both halves are said, rather than asking the server
+  # here, because the report runs after the launches and the wiring could have
+  # changed in between; the line stays one line on stderr.
   if [ "$ncodex" -gt 1 ]; then
-    printf 'roost restore: %s codex panes resumed; until #145 their badges all land on the first (%s)\n' "$ncodex" "$first_codex" >&2
+    printf "roost restore: %s codex panes resumed; with roost's wiring on each badges its own pane, without it their badges all land on the first (%s) (#145)\n" "$ncodex" "$first_codex" >&2
   fi
   n="$(printf '%s' "${ROOST_RESTORE_SKIPPED:-}" | grep -c . || true)"
   line="restored ${ROOST_RESTORE_SESSIONS:-0} sessions, ${ROOST_RESTORE_WINDOWS:-0} windows, ${ROOST_RESTORE_PANES:-0} panes; launched $a agents; skipped $n (existing); $nr not resumed (reasons listed above)"

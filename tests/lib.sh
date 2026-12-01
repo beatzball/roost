@@ -257,3 +257,42 @@ EOF
   PATH="$dir:$PATH" "$@"
   rm -rf "$dir"
 }
+
+# roost_test_codex_parent DIR -> build DIR/codex, a stand-in for a codex process
+# that runs one codex hook as its CHILD, so the hook's $PPID is a process whose
+# command line is whatever argv the test gives it. Prints nothing; returns 1
+# when there is no C compiler (callers SKIP then).
+#
+#   ROOST_TEST_HOOK=<hook path> ROOST_TEST_EVENT=<event> \
+#     DIR/codex app-server --listen unix:// --managed-daemon   < payload
+#
+# Why compiled (#145, review round 1): adapters/codex/roost-codex-hook decides
+# "this is codex's shared app-server" from the parent's COMMAND LINE shape --
+# the codex binary, then `app-server`, with `--listen`. A shell script parent
+# shows in `ps` as `bash /path/script ...`, so it could only ever stand in for
+# a loose match on the text, which is the bug the shape test replaced. The
+# same reasoning as tests/test-send-guard.sh's launcher: copying a system
+# binary to rename it can make macOS refuse to run it.
+roost_test_codex_parent() {
+  command -v cc >/dev/null 2>&1 || return 1
+  cat > "$1/codex-parent.c" <<'C'
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(void) {
+    const char *hook = getenv("ROOST_TEST_HOOK");
+    const char *event = getenv("ROOST_TEST_EVENT");
+    if (!hook || !event) return 2;
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        execl(hook, hook, event, (char *)0);
+        _exit(127);
+    }
+    int status;
+    return waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+C
+  cc -o "$1/codex" "$1/codex-parent.c" 2>/dev/null
+}

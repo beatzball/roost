@@ -311,8 +311,9 @@ roost_resume_store_check() {
 # ---------------------------------------------------------------------------
 # The printed store listings (#191 Part 6, §5.6, §2.8's "source if roost has
 # no key" column, §9 Q4 = A). For a pane that ran Claude or codex and has no
-# usable key — no id recorded (the 13 Claude panes of §2.6, every codex pane
-# under #145), or a stale one (§3.2) — every conversation the harness holds
+# usable key — no id recorded (the 13 Claude panes of §2.6, a codex pane on
+# codex's shared app-server: one that skipped roost's codex shim, #145), or a
+# stale one (§3.2) — every conversation the harness holds
 # for the pane's directory, newest first, as ready-to-type resume lines.
 #
 # PRINTED, NEVER RUN. Several panes share one directory, so the newest
@@ -1214,7 +1215,8 @@ roost_revive() {
     # the pane's directory, printed and never run — there is no key, so any
     # one of them is a guess, and a person picks. The harness is the
     # identity's, or for a pane with none (the 13 Claude panes of §2.6, a
-    # codex pane under #145) the one its own command names, by close's table
+    # codex pane on codex's shared app-server, #145) the one its own command
+    # names, by close's table
     # (Claude runs as its version string). The directory is where the pane
     # is now, else the record's.
     lh="$h"

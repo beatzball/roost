@@ -286,15 +286,24 @@ printf '%s' "$cpay" | cx PostToolUse
 assert_eq "$(opt @roost-session)" "keep" "PostToolUse never reads identity"
 # Codex 0.157.1 runs every hook inside ONE shared app-server process, started
 # by whichever codex came first, so $TMUX_PANE names THAT codex's pane for all
-# of them (measured; see the adapter). A hook whose parent is that process
-# cannot know its pane, and must not write another pane's identity.
+# of them (measured; see the adapter; again on 0.171.0, where it is the
+# default). A hook whose parent is that process cannot know its pane, and must
+# not write another pane's identity. The stand-in parent is compiled, so `ps`
+# shows the server's real shape (tests/lib.sh says why); a TUI whose prompt
+# merely holds the text "app-server" is not the server (#145 review round 1).
 mkdir -p "$sdir/bin"
-cat > "$sdir/bin/app-server" <<EOF
-#!/usr/bin/env bash
-"$HERE/adapters/codex/roost-codex-hook" "\$@"
-EOF
-chmod +x "$sdir/bin/app-server"
-printf '%s' "$cpay" | env TMUX="$s,0,0" TMUX_PANE="$pane" "$sdir/bin/app-server" UserPromptSubmit
-assert_eq "$(opt @roost-session)" "keep" "a hook run by codex's shared app-server writes no identity"
+if roost_test_codex_parent "$sdir/bin"; then
+  printf '%s' "$cpay" | env TMUX="$s,0,0" TMUX_PANE="$pane" \
+    ROOST_TEST_HOOK="$HERE/adapters/codex/roost-codex-hook" ROOST_TEST_EVENT=UserPromptSubmit \
+    "$sdir/bin/codex" app-server --listen unix:// --managed-daemon
+  assert_eq "$(opt @roost-session)" "keep" "a hook run by codex's shared app-server writes no identity"
+  printf '%s' "$cpay" | env TMUX="$s,0,0" TMUX_PANE="$pane" \
+    ROOST_TEST_HOOK="$HERE/adapters/codex/roost-codex-hook" ROOST_TEST_EVENT=UserPromptSubmit \
+    "$sdir/bin/codex" -C /src/web-app-server
+  assert_eq "$(opt @roost-session)" "01a0f0f6-4a8b-7c71" "a codex TUI whose -C path says app-server writes its identity"
+  R identify --session keep --cwd /keep --harness keep
+else
+  echo '  SKIP: the codex parent stand-in needs a C compiler'
+fi
 printf '%s' "$cpay" | env TMUX="$s,0,0" TMUX_PANE="$pane" bash -c '"$0" UserPromptSubmit' "$HERE/adapters/codex/roost-codex-hook"
 assert_eq "$(opt @roost-session)" "01a0f0f6-4a8b-7c71" "(control) the same payload through an ordinary parent does write it"
