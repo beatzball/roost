@@ -106,7 +106,43 @@ printf '\033[2J\033[H'
 cat "$2"
 while IFS= read -r line; do printf '%s\n' "$line" >> "$3"; done
 EOF
-chmod +x "$work/late" "$work/prompt" "$work/rawlog" "$work/twostep"
+# modal LOG KEYLOG FLAG FIXTURE — a raw-mode input box that echoes what it is
+# given and logs each Enter to LOG; once FLAG exists it draws FIXTURE (a
+# dialog, which takes the keys from then on) and logs every byte it gets, as
+# hex, to KEYLOG. What a real TUI's modal does: it keeps the draft in the box
+# underneath and answers keys itself.
+cat > "$work/modal" <<'EOF'
+#!/usr/bin/env python3
+import os, select, sys, tty, termios
+log, keylog, flag, fixture = sys.argv[1:5]
+fd = sys.stdin.fileno(); old = termios.tcgetattr(fd); tty.setraw(fd)
+out = sys.stdout
+out.write("box> "); out.flush()
+modal = False
+try:
+    while True:
+        if not modal and os.path.exists(flag):
+            modal = True
+            out.write("\r\n" + open(fixture).read().replace("\n", "\r\n")); out.flush()
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if not r:
+            continue
+        ch = os.read(fd, 1)
+        if not ch:
+            break
+        if modal:
+            with open(keylog, "a") as f: f.write(ch.hex() + "\n")
+            continue
+        if ch in (b"\r", b"\n"):
+            with open(log, "a") as f: f.write("ENTER\n")
+            continue
+        out.write(ch.decode("latin-1")); out.flush()
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+EOF
+chmod +x "$work/late" "$work/prompt" "$work/rawlog" "$work/twostep" "$work/modal"
+# rid PANE — the stable roost_id `spawn --json` would print for PANE.
+rid() { T show-options -pqv -t "$1" @roost-id; }
 mkdir -p "$work/plain"
 sp() { (cd "$work/plain" && "$ROOST" spawn "$@"); }
 
@@ -203,6 +239,78 @@ assert_eq "$rc" 0 "codex banner, then its ready screen: send exits 0"
 until_file "$work/log.br" hello-311
 assert_eq "$(cat "$work/log.br" 2>/dev/null)" "hello-311" "and the text and one Enter reached it"
 el=$((t1 - t0)); [ "$el" -ge 2000 ]; assert_true $? "and it waited for the ready screen, past the 1 s settle [$el ms]"
+
+echo "=== a banner whose folder name holds the ready text is still starting (fix round 1)"
+sed 's#/path/to/repo#/tmp/for agents/repo#' "$HERE/tests/fixtures/codex-banner.txt" > "$work/banner-fa.txt"
+grep -q 'for agents' "$work/banner-fa.txt"; assert_true $? "control: the banner now has the words 'for agents' on it"
+pa2="$(sp bannerfa "$work/twostep" "$work/banner-fa.txt" "$HERE/tests/fixtures/trust-codex.txt" "$work/log.fa" "$work/flag.fa")"
+require_pane "$pa2" "the for-agents banner pane"
+until_screen "$pa2" "Ask Codex to do anything"
+"$ROOST" send "$pa2" "hello-311" >/dev/null 2>"$work/err" & sp_pid=$!
+sleep 3; touch "$work/flag.fa"
+rc=0; wait "$sp_pid" || rc=$?
+assert_eq "$rc" 3 "banner naming 'for agents' in its path, then the dialog: send exits 3"
+sleep 0.5
+assert_eq "$(cat "$work/log.fa" 2>/dev/null)" "" "and nothing was read"
+
+echo "=== by roost_id, as spawn --json prints it (fix round 1)"
+# A stable target goes through a wrapper that ran the first cut's one-command
+# badge+screen read as a failed command; the wait ended at once and the
+# dialog took the text.
+pj="$(cd "$work/plain" && "$ROOST" spawn --json json-check "$work/late" /dev/null "$work/log.json" 0)"
+jid="$(printf '%s' "$pj" | python3 -c 'import json,sys; print(json.load(sys.stdin)["roost_id"] or "")')"
+case "$jid" in p-*) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "control: spawn --json prints a roost_id [$jid]"
+for which in claude codex; do
+  for when in mid after; do
+    log="$work/log.s$which.$when" flag="$work/flag.s$which.$when"
+    p="$(sp "stable-$which" "$work/late" "$HERE/tests/fixtures/trust-$which.txt" "$log" "$flag")"
+    require_pane "$p" "the stable $which pane ($when)"
+    id="$(rid "$p")"
+    case "$id" in p-*) ;; *) printf '  FAIL: no roost_id on %s\n' "$p"; exit 1 ;; esac
+    if [ "$when" = mid ]; then
+      T set-option -g @roost-send-enter-delay 1.5
+      T set-option -g @roost-send-start-timeout 2
+    fi
+    "$ROOST" send "$id" "hello-311" >/dev/null 2>"$work/err" & sp_pid=$!
+    case "$when" in
+      mid) until_screen "$p" hello-311 150; touch "$flag" ;;
+      after) sleep 3; touch "$flag" ;;
+    esac
+    rc=0; wait "$sp_pid" || rc=$?
+    T set-option -gu @roost-send-enter-delay
+    T set-option -gu @roost-send-start-timeout
+    assert_eq "$rc" 3 "by roost_id, $which, dialog $when: send exits 3"
+    sleep 0.5
+    assert_eq "$(cat "$log" 2>/dev/null)" "" "by roost_id, $which, dialog $when: no Enter reached it"
+  done
+done
+
+echo "=== a message that QUOTES a dialog's words is delivered (fix round 1)"
+# send reads the screen after its own paste. The draft is one line, and a
+# dialog is matched only by several lines that each begin with its words.
+for which in claude codex; do
+  case "$which" in
+    claude) msg='why does roost refuse on "Yes, I trust this folder" and "No, exit"?' ;;
+    codex) msg='Trust this folder? then 1. Trust and continue' ;;
+  esac
+  for age in young old; do
+    pq2="$(sp "quote-$which-$age" "$work/prompt" "$work/log.q$which$age" 0)"
+    require_pane "$pq2" "the quoting pane"
+    until_screen "$pq2" "ready>"
+    [ "$age" = old ] && T set-option -pu -t "$pq2" @roost-started
+    rc=0; "$ROOST" send "$pq2" "$msg" >/dev/null 2>"$work/err" || rc=$?
+    assert_eq "$rc" 0 "$which's words in the message, $age pane: send exits 0"
+    until_file "$work/log.q$which$age" "$msg"
+    assert_eq "$(cat "$work/log.q$which$age" 2>/dev/null)" "$msg" "$which's words in the message, $age pane: delivered whole"
+  done
+done
+# A message that is exactly one of the lines, too: one line is never a dialog.
+pq3="$(sp quote-exact "$work/prompt" "$work/log.qx" 0)"
+require_pane "$pq3" "the exact-line pane"
+until_screen "$pq3" "ready>"
+rc=0; "$ROOST" send "$pq3" "Yes, I trust this folder" >/dev/null 2>"$work/err" || rc=$?
+assert_eq "$rc" 0 "a message that is exactly 'Yes, I trust this folder': send exits 0"
 
 echo "=== with the trust watcher on, the same send is refused by the badge"
 pw="$(cd "$work/plain" && ROOST_TRUST_LOOK=8 "$ROOST" spawn watched "$work/late" "$HERE/tests/fixtures/trust-codex.txt" "$work/log.w" "$work/flag.w")"
@@ -323,10 +431,14 @@ T set-option -p -t "$pb" @agent_state blocked
 rc=0; wait "$sp_pid" || rc=$?
 assert_eq "$rc" 3 "blocked between the paste and the Enter: send exits 3"
 assert_contains "$(cat "$work/err.b")" "no Enter was sent" "and says no Enter was sent"
+assert_contains "$(cat "$work/err.b")" "may still be in its input box" "and that the draft may still be in the input box"
+# No C-u either (fix round 1): the dialog has the keys, not the box. Here the
+# "box" is the terminal's line, so a C-u would have emptied it; a person's
+# Enter after the dialog shows what is still there.
 T set-option -pu -t "$pb" @agent_state
 T send-keys -t "$pb" Enter
-sleep 0.5
-assert_eq "$(cat "$work/log.b" 2>/dev/null)" "" "the draft was cleared: a later Enter reads an empty line, not the text"
+until_file "$work/log.b" hello-311
+assert_eq "$(cat "$work/log.b" 2>/dev/null)" "hello-311" "no C-u was sent: the draft is still there for a person to clear"
 # (b) a trust dialog on the screen, with no badge
 pd="$(sp dialoged "$work/prompt" "$work/log.d" 0 "$work/flag.d" "$HERE/tests/fixtures/trust-claude.txt")"
 require_pane "$pd" "the mid-send dialog pane"
@@ -348,6 +460,22 @@ rc=0; "$ROOST" send "$pc" "hello-311" >/dev/null 2>"$work/err" || rc=$?
 assert_eq "$rc" 0 "control: no dialog, send exits 0"
 until_file "$work/log.c" hello-311
 assert_eq "$(cat "$work/log.c" 2>/dev/null)" "hello-311" "control: and the text was submitted"
+# (d) a modal that takes the keys gets NONE: no Enter and no C-u, for a badge
+# (#294's form) and for a trust dialog drawn on the screen.
+for kind in badge dialog; do
+  pm="$(sp "modal-$kind" "$work/modal" "$work/log.m$kind" "$work/keys.m$kind" "$work/flag.m$kind" "$HERE/tests/fixtures/trust-claude.txt")"
+  require_pane "$pm" "the $kind modal pane"
+  until_screen "$pm" "box>"
+  "$ROOST" send "$pm" "hello-311" >/dev/null 2>"$work/err.m" & sp_pid=$!
+  until_screen "$pm" "hello-311"
+  if [ "$kind" = badge ]; then T set-option -p -t "$pm" @agent_state blocked; fi
+  touch "$work/flag.m$kind"
+  rc=0; wait "$sp_pid" || rc=$?
+  sleep 0.5
+  assert_eq "$rc" 3 "modal ($kind) between the paste and the Enter: send exits 3"
+  assert_eq "$(cat "$work/keys.m$kind" 2>/dev/null)" "" "modal ($kind): it received no key at all, no Enter and no C-u"
+  assert_eq "$(cat "$work/log.m$kind" 2>/dev/null)" "" "modal ($kind): no Enter reached the box under it"
+done
 # (c) blocked after the first Enter, before a retry Enter
 T set-option -g @roost-send-enter-delay 1
 pr="$(sp retried "$work/rawlog" "$work/log.r")"

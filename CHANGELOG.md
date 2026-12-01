@@ -18,15 +18,21 @@ and this project uses [Semantic Versioning](https://semver.org/).
   turns it off) and with no badge, waits until the pane has drawn: a
   trust dialog is refused with exit 3, codex's banner is not taken for
   ready (it comes before codex's dialog), and any other screen counts
-  once it holds still for a second. At the bound the send goes on as
-  before. A pane with no stamp is not waited on.
-- `roost send` now reads the badge and the screen again right before
-  the paste, before the Enter and before every retry, on every pane. A
-  🛑 `blocked` badge or a trust dialog that appeared mid-send stops it
-  with exit 3, no Enter, and the half-typed text cleared. This also
-  narrows #294, an MCP form that opens between the paste and the Enter,
-  to the few milliseconds between that look and the key. `--force`
-  skips the wait and these looks.
+  once it holds still for a second. Two cases are not covered: a
+  command that prints its own line before the harness draws, and a
+  harness slower than the bound, where the send goes on as before. A
+  pane with no stamp is not waited on, and the wait works for a pane
+  addressed by its roost id too.
+- `roost send` now looks again right before the paste, before the
+  Enter and before every retry, on every pane: at the badge, and, on a
+  pane with no badge, at the screen. A 🛑 `blocked` badge or a trust
+  dialog that appeared mid-send stops it with exit 3 and no Enter. It
+  presses no other key then either, since the dialog has the keys, so
+  the text may still be in the input box under the dialog; stderr says
+  so. A dialog is matched by its own lines, so a message that quotes
+  its words is delivered. This also narrows #294, an MCP form that
+  opens between the paste and the Enter, to a few milliseconds.
+  `--force` skips the wait and these looks.
 
 ## [0.15.0]
 

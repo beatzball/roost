@@ -75,8 +75,9 @@ a shell command, a log tail, or a pager is not an agent and never shows a state.
 ```sh
 me="$(roost whoami)"
 helper="$(roost spawn helper claude)"  # NAME, then the command → its %N
-# Send at once: send waits, bounded, for a pane spawn just started to draw,
-# and refuses (exit 3) a trust dialog instead of typing into it.
+# send waits, bounded (15 s), for a pane spawn just started to draw, and
+# refuses (exit 3) a trust dialog instead of typing into it. See below for the
+# two cases it cannot see.
 out="$(roost send --from "$me" "$helper" "[from $me] review the diff and reply with issues")"; rc=$?
 if [ "$rc" = 3 ]; then
   echo "helper is blocked (a trust dialog?): roost screen $helper" >&2   # tell the human
@@ -115,14 +116,21 @@ folder and keeps the branch. If the pane shows 🛑 `blocked` with
 folder: tell the human, who answers it in the pane. Never `send --force` into
 it — Enter there exits Claude, or trusts the whole repository for codex.
 
-**`send` right after `spawn` is safe** (#311). For a pane `spawn` or `split`
+**`send` right after `spawn`** (#311). For a pane `spawn` or `split`
 started with a command less than 15 s ago (`@roost-send-start-timeout`) and
 with no badge, `send` first waits until the harness has drawn: a trust dialog
 is refused with exit 3, and codex's banner, which comes before its dialog, is
-not taken for ready. Right before the paste, the Enter and every retry it looks
-again, so a dialog that opens mid-send stops it with exit 3 and no Enter. Exit
-3 means a person must answer the pane; tell the human, do not `--force`. Do
-not wait for a badge yourself: a fresh pane gets none until its first prompt.
+not taken for ready. Two cases it cannot see: a command that prints its own
+line before the harness draws (a wrapper script), and a harness slower than
+the bound. For those, give the first prompt on the command line (`roost spawn
+NAME claude "PROMPT"`), or wait until `roost screen TARGET` shows the
+harness's input prompt (`for shortcuts|to cycle|mode on`; for codex, `for
+agents`), and do not send if it never does. Right before the paste, the Enter
+and every retry `send` looks again (the badge, and the screen of an unbadged
+pane), so a dialog that opens mid-send stops it with exit 3 and no Enter. The
+text may then still be in the input box under the dialog. Exit 3 means a
+person must answer the pane; tell the human, do not `--force`. Do not wait for
+a badge yourself: a fresh pane gets none until its first prompt.
 
 For an opencode helper, run plain `opencode`, never `opencode mini`. Mini does
 not report to roost: its pane shows no badge, and `roost wait-done` and

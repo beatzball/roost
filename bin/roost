@@ -31,7 +31,7 @@
 #   roost ssh HOST [ARGS]    run roost on a remote host (agents there, driven here)
 #   roost send [--force | --agent-only TOKEN] [--json] [--when-idle] [--from LABEL] TGT TEXT
 #   roost send --agent-token ID  print a token for the live agent in ID. Pass it to --agent-only with the same ID to guard the paste and submit. Exit 7 means the guard refused before input was delivered, and 8 means delivery may already have started.
-#                            paste TEXT + Enter into an agent, verifying the submit (exit 1 if it never leaves the input line; TGT = stable pane ID, %N pane, @N window, or [SESSION:]WINDOW; after a restore, was:%N is the pane that had id %N before it — a bare %N only addresses the running server, and exits 2 before acting if a different live pane carries @roost-was %N; use a name or session:window.pane to choose). Refuses a 🛑 blocked target unless --force, and a pane still waiting for its agent to be resumed (exit 3). A pane that spawn or split started with a command less than @roost-send-start-timeout (15 s, 0 = off) ago, with no badge, is first waited on until it has drawn: a trust dialog is refused (exit 3); at the bound it is sent to as before. Right before the paste, the Enter and each retry the badge and the screen are read again, and a blocked badge or a trust dialog stops the send with no Enter (exit 3; a typed draft is cleared). On a ✅/💤 agent it then waits, briefly, for a NEW turn to begin and prints "%N TURN" on stdout — the pane it delivered to and the turn that prompt started, ready for `wait-done --turn` and `read --turn` (exit 4 if no turn begins — the text WAS submitted, so do not resend). Both fields or neither: a pane with no badge is not an agent, and with no reply record there are no turn numbers. --from LABEL records who sent the prompt beside that turn (one word, at most 64 bytes, not beginning with a dash; exit 2 if not; a pane address is kept as pane:ID); without it, the sender's stable ID is recorded for a send from this server, else `human`. The pasted text is unchanged. A stable target is checked again before every key action. A lost ID before any input exits 2. After a paste or key action the exit describes the delivery so far. --when-idle holds the send while TGT reads ⏳ working, then sends it as usual (a 🛑 blocked TGT is still refused); the bound is @roost-send-idle-timeout, 300 s by default, at most 3600, and past it nothing is typed and the exit is 6. Before its first key (including bare Enter), readable occupied Claude/codex/pi input holds the send until clear; @roost-send-idle-timeout bounds it too (exit 6, nothing typed). Unknown/unreadable editors or a missing Python 3 reader pass through. --force skips the input check. After the first key delivery is unchanged. --json prints one JSON document instead, for a program
+#                            paste TEXT + Enter into an agent, verifying the submit (exit 1 if it never leaves the input line; TGT = stable pane ID, %N pane, @N window, or [SESSION:]WINDOW; after a restore, was:%N is the pane that had id %N before it — a bare %N only addresses the running server, and exits 2 before acting if a different live pane carries @roost-was %N; use a name or session:window.pane to choose). Refuses a 🛑 blocked target unless --force, and a pane still waiting for its agent to be resumed (exit 3). A pane that spawn or split started with a command less than @roost-send-start-timeout (15 s, 0 = off) ago, with no badge, is first waited on until it has drawn: a trust dialog is refused (exit 3); at the bound it is sent to as before, and a command that prints its own line before the harness draws is not waited past. Right before the paste, the Enter and each retry the badge, and an unbadged pane's screen, are read again, and a blocked badge or a trust dialog stops the send with no Enter and no other key (exit 3; the text may still be in the input box under the dialog). On a ✅/💤 agent it then waits, briefly, for a NEW turn to begin and prints "%N TURN" on stdout — the pane it delivered to and the turn that prompt started, ready for `wait-done --turn` and `read --turn` (exit 4 if no turn begins — the text WAS submitted, so do not resend). Both fields or neither: a pane with no badge is not an agent, and with no reply record there are no turn numbers. --from LABEL records who sent the prompt beside that turn (one word, at most 64 bytes, not beginning with a dash; exit 2 if not; a pane address is kept as pane:ID); without it, the sender's stable ID is recorded for a send from this server, else `human`. The pasted text is unchanged. A stable target is checked again before every key action. A lost ID before any input exits 2. After a paste or key action the exit describes the delivery so far. --when-idle holds the send while TGT reads ⏳ working, then sends it as usual (a 🛑 blocked TGT is still refused); the bound is @roost-send-idle-timeout, 300 s by default, at most 3600, and past it nothing is typed and the exit is 6. Before its first key (including bare Enter), readable occupied Claude/codex/pi input holds the send until clear; @roost-send-idle-timeout bounds it too (exit 6, nothing typed). Unknown/unreadable editors or a missing Python 3 reader pass through. --force skips the input check. After the first key delivery is unchanged. --json prints one JSON document instead, for a program
 #   roost read [--turn N] [-r|--render|--json] TGT [N]
 #                            print an agent's recorded reply; with none, falls back to its screen (last N non-blank lines, default 40) and says so on stderr. --render pipes the REPLY through preen to render its markdown; a screen fallback is never rendered (it is not markdown). --json prints one JSON document instead, for a program. Each turn is also kept whole on disk, so a reply past the 12 KB pane cap reads back in full, and a closed %N pane still reads its last reply. --turn N reads turn N (from 1), or with -N counts back from the newest (-1 is the newest); the newest 100 turns per pane are kept (ROOST_RECORD_KEEP)
 #   roost forget TGT | --gone | --all
@@ -2306,7 +2306,7 @@ JSON
       fi
       send_guard_unknown
     }
-    send_pasted=0 send_entered=0 send_guard_refused=0 send_inflight=0
+    send_pasted=0 send_entered=0 send_guard_refused=0 send_inflight=0 send_dialog_stop=0
     if [ "${2:-}" = --agent-token ]; then
       [ "$#" = 3 ] || { echo 'usage: roost send --agent-token ID' >&2; exit 2; }
       send_guard_setup
@@ -2576,9 +2576,16 @@ JSON
     # still this send's (a box that is another sender's by now is theirs to
     # clear), the draft is cleared with C-u. At an empty line C-u is a no-op
     # everywhere it is understood.
+    #
+    # EXCEPT when the send stopped because a DIALOG opened (send_recheck,
+    # #311 fix round 1, found by both reviewers): the dialog has the keys
+    # then, not the input box under it. A mock modal logged the C-u; on real
+    # Claude Code 2.1.333 the draft stayed in the box, and once the person
+    # answered, the next send held on the occupied box and exited 6. So no
+    # key at all on that way out; stderr says the draft may still be there.
     send_cleanup() {
       if [ "$send_pasted" = 1 ] && [ "$send_entered" = 0 ] && [ "$send_guard_refused" = 0 ] \
-        && [ "$send_inflight" = 0 ] && roost_panelock_check; then
+        && [ "$send_inflight" = 0 ] && [ "$send_dialog_stop" = 0 ] && roost_panelock_check; then
         # This draft belongs to the pane that received the paste, even if
         # its address moved. The original socket, boot and lock protect C-u.
         if [ -n "$RW_STABLE_ID" ]; then
@@ -2738,10 +2745,20 @@ JSON
     # Skipped with --force (it means "type anyway") and with --agent-only (a
     # guard token exists only for a pane whose harness has reported through a
     # hook, so it is past any dialog, and the guard refuses `blocked` on every
-    # key). Polled a tenth of a second at a time; the screen and the badge are
-    # read in ONE tmux command, so they are of one instant.
+    # key). Polled a tenth of a second at a time.
+    #
+    # TWO READS, the badge and then the screen, each its own tmux command
+    # (fix round 1, found by both reviewers): a stable target (`p-…`, what
+    # `spawn --json` prints as roost_id) goes through roost_target_tmux, which
+    # quotes every word into one if-shell, `\;` included. The one-command
+    # read then failed ("too many arguments"), the error was hidden, the
+    # empty snapshot read as "pane gone" and the wait ended at once: #311
+    # again, by roost_id. A dialog that draws between the two reads is seen
+    # on the next poll, or by the checks below. And A FAILED READ IS NEVER
+    # "READY": only a pane that is really gone, or a stable target that no
+    # longer names it, ends the wait that way.
     send_start_wait() {
-      local started bound now snap head id rest dead st screen last="" same=0 settle
+      local started bound now info id rest dead st screen last="" same=0 settle
       [ "$force" = 0 ] && [ "$guard_given" = 0 ] && [ -n "$lock_pane" ] || return 0
       started="$(roost_target_tmux show-options -pqv -t "$lock_pane" @roost-started 2>/dev/null || true)"
       case "$started" in ''|*[!0-9]*) return 0 ;; esac
@@ -2757,15 +2774,26 @@ JSON
       case "$settle" in ''|*[!0-9]*) settle=10 ;; esac
       [ -n "$(type -t roost_adapter_trust_dialog)" ] || . "$ROOST_HOME/scripts/lib/roost-adapters.sh"
       while :; do
-        snap="$(roost_target_tmux display-message -p -t "$lock_pane" '#{pane_id} #{pane_dead} #{@agent_state}' \; capture-pane -p -t "$lock_pane" 2>/dev/null || true)"
-        head="${snap%%$'\n'*}"
-        screen="${snap#*$'\n'}"
-        [ "$screen" != "$snap" ] || screen=""
-        id="${head%% *}"; rest="${head#* }"
+        info="$(roost_target_tmux display-message -p -t "$lock_pane" '#{pane_id} #{pane_dead} #{@agent_state}' 2>/dev/null)" || info=""
+        id="${info%% *}"; rest="${info#* }"
         dead="${rest%% *}"; st="${rest#* }"
-        # The id is the test for a gone pane, never the exit status: tmux 3.6
-        # answers for a gone pane with exit 0 and an empty #{pane_id}.
-        [ "$id" = "$lock_pane" ] && [ "$dead" = 0 ] && [ -z "$st" ] || return 0
+        screen=""
+        if [ "$id" != "$lock_pane" ]; then
+          # The id is the test for a gone pane, never the exit status: tmux
+          # 3.6 answers for a gone pane with exit 0 and an empty #{pane_id}.
+          # Asked plainly of the %N, which never falls back, and of the
+          # stable target's identity; either one gone ends the wait, and the
+          # checks below say which. Anything else is a read that failed on a
+          # pane that is still there: not ready, so look again.
+          if [ "$(t display-message -p -t "$lock_pane" '#{pane_id}' 2>/dev/null || true)" != "$lock_pane" ] \
+             || ! roost_target_matches; then
+            return 0
+          fi
+        else
+          [ "$dead" = 0 ] && [ -z "$st" ] || return 0
+          # A capture that fails is a blank screen: not ready either.
+          screen="$(roost_target_tmux capture-pane -p -t "$lock_pane" 2>/dev/null)" || screen=""
+        fi
         roost_adapter_trust_dialog "$screen" && return 0
         if roost_adapter_starting "$screen"; then
           # Drawn, and still deciding whether to ask about trust.
@@ -3117,11 +3145,13 @@ JSON
     # any trust dialog, and a working agent may show those words for another
     # reason -- the rule above). `blocked` (unless roost_unblock_pane can
     # prove the dialog was declined, as above) or a trust dialog stops the
-    # send with exit 3 and no Enter. Between the paste and the Enter the draft
-    # is cleared on the way out by send_cleanup, as on every other way out
-    # there. After an Enter has gone nothing is cleared, as when the lock is
-    # lost there: that Enter may have landed, and more keys are not the way
-    # to find out.
+    # send with exit 3 and no Enter, and NO OTHER KEY EITHER: the dialog has
+    # the keys now, so send_cleanup's C-u would go to it and not to the input
+    # box (send_dialog_stop; fix round 1). The draft may still be in the box
+    # under the dialog, and stderr says so: clear it once the dialog is
+    # answered. After an Enter has gone nothing is cleared either, as when
+    # the lock is lost there: that Enter may have landed, and more keys are
+    # not the way to find out.
     #
     # The same look stops a send whose agent opens a dialog after the paste
     # (#294: an MCP form, badged `blocked` by the Elicitation hook). It is
@@ -3154,8 +3184,9 @@ JSON
       [ -n "$why" ] || return 0
       case "$1" in
         paste) echo "roost send: target '$raw' $why — nothing was typed" >&2 ;;
-        enter) echo "roost send: target '$raw' $why — no Enter was sent, the draft is cleared, nothing was submitted" >&2 ;;
-        retry) echo "roost send: target '$raw' $why — one Enter was already sent and may not have submitted the text; no more were sent" >&2 ;;
+        enter) send_dialog_stop=1
+               echo "roost send: target '$raw' $why — no Enter was sent and nothing was submitted, but the text may still be in its input box under the dialog: clear it after the dialog is answered" >&2 ;;
+        retry) echo "roost send: target '$raw' $why — one Enter was already sent and may have submitted the text; no more were sent. Look at the pane before any retry" >&2 ;;
       esac
       echo "roost send: a person answers it in the pane; roost does not. Wait, or pass --force to send anyway" >&2
       exit 3
