@@ -121,6 +121,38 @@ _roost_hooks_root() {
 # 2.1.278, tests/test-claude-permission-request.sh) and stays wired as the
 # fallback for a Claude old enough not to have the event at all.
 #
+# Elicitation and ElicitationResult sit between them, because a form is the
+# same kind of thing: a human prompt on the pane (#106). An MCP server's tool
+# that is already allowed fires no PermissionRequest when it asks the human a
+# question through MCP elicitation; it fires Elicitation, about 34 ms after
+# PreToolUse, as the form opens, and the `elicitation_dialog` Notification
+# about 6.4 s later (measured on 2.1.333, the issue's last comment). Without
+# the first one the pane read `working` for those seconds and `roost send`
+# typed into the form and pressed Enter, which submits Accept. Elicitation
+# stamps `blocked` and records a dialog of kind `elicitation`, which `roost
+# answer` refuses by name.
+#
+# ElicitationResult fires when the form closes, by a button or by Escape
+# (`cancel`), and the tool goes on. It badges `working` with its own flag,
+# --elicitation-result-hook, which carries a background hold through the form
+# the way --tool-hook carries one through a permission dialog (flock round 1
+# on #106: a plain `working` dropped it). It has no --tool-hook, and that is
+# a choice: --tool-hook would keep the badge when a
+# SUBAGENT's form closes (its payload names an agent_id), and a subagent's
+# Elicitation stamped that badge in the first place, so the pane would stay
+# blocked over a form that is gone until the main agent's next event. A pane
+# stuck at blocked refuses every `send`; the other side of the trade, a
+# subagent's form closing while the main agent has a DIFFERENT dialog open, is
+# two dialogs at once and was not measured.
+#
+# The Notification matcher takes the two form types as well
+# (`elicitation_dialog`, and `elicitation_url_dialog` for a form that asks the
+# human to open a link), so a Claude old enough to have no Elicitation event
+# still badges, six seconds late. It does NOT take `agent_needs_input`, which
+# #106 first planned: in 2.1.333 Claude sends that one when ANOTHER session in
+# its agent list starts waiting, so the pane whose hook runs has no dialog on
+# it, and badging it would refuse every `send` to a free prompt.
+#
 # PermissionRequest takes NO matcher. Its matcher would be a TOOL NAME, and
 # roost badges a dialog whatever asked for it: an MCP server's tool name is
 # not knowable in advance, and a list of the built-in ones would miss whichever
@@ -178,7 +210,7 @@ roost_hooks_claude() {
   local target context
   if [ $# -ge 1 ]; then target="$1"
   else target="$(_roost_hooks_root)/scripts/roost-agent-state"; fi
-  # SessionStart runs a DIFFERENT script from the other ten, so it cannot use
+  # SessionStart runs a DIFFERENT script from the other twelve, so it cannot use
   # $target. It is derived as a sibling of $target rather than from
   # _roost_hooks_root because $target may have been injected by a caller (the
   # installer, or a test with a fixed path) and must stay the authority on
@@ -199,8 +231,14 @@ roost_hooks_claude() {
     "PermissionRequest": [
       { "hooks": [ { "type": "command", "command": "$target blocked --permission-request-hook" } ] }
     ],
+    "Elicitation": [
+      { "hooks": [ { "type": "command", "command": "$target blocked --elicitation-hook" } ] }
+    ],
+    "ElicitationResult": [
+      { "hooks": [ { "type": "command", "command": "$target working --elicitation-result-hook" } ] }
+    ],
     "Notification": [
-      { "matcher": "permission_prompt",
+      { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
         "hooks": [ { "type": "command", "command": "$target blocked --notification-hook" } ] }
     ],
     "PostToolUse": [

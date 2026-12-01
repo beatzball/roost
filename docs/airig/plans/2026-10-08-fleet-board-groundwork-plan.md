@@ -1,7 +1,7 @@
 # Fleet board groundwork (Phase 0) — Plan
 
-Design:     `searoost/docs/airig/plans/2026-09-29-searoost-plan.md` §4.1 and §6
-            (the sibling repository, `github.com/beatzball/searoost`), plus the
+Design:     `boardwalk/docs/airig/plans/2026-09-29-boardwalk-plan.md` §4.1 and §6
+            (the sibling repository, `github.com/beatzball/boardwalk`), plus the
             roost issues each lane names. Decided 2026-09-30 (D1, D2) and
             committed to on 2026-10-08.
 Repository: one worktree per lane, under the primary checkout:
@@ -23,7 +23,8 @@ Unattended: no — the human merges every pull request and decides lane C's
 
 A board over every agent in a roost: one page, one card per pane, a column
 for what each agent needs from you, a reply box on every card, and it works
-from a phone. That board is [searoost](https://github.com/beatzball/searoost).
+from a phone. That board is [boardwalk](https://github.com/beatzball/boardwalk)
+(called searoost until December 2026).
 Its plan (§6) puts the board itself in Phase 1 and later, and says the board
 cannot start until roost has six small primitives it lacks today. Those six
 are **Phase 0**, and this document is the plan for them.
@@ -923,7 +924,7 @@ exits 0; `bash tests/test-release-gate.sh` → all `PASS`.
 
 ## 11. Phase 0 is done when
 
-From the searoost plan's acceptance for this phase, made checkable:
+From the boardwalk plan's acceptance for this phase, made checkable:
 
 1. `bash tests/run.sh` exits 0 on macOS and in the Ubuntu container, on
    `main`, after lane G.
@@ -952,7 +953,7 @@ From the searoost plan's acceptance for this phase, made checkable:
 
 ## 13. Not in Phase 0, and where it goes
 
-- **Spawn into a worktree** (#40, R4): Phase 3 of the searoost plan.
+- **Spawn into a worktree** (#40, R4): Phase 3 of the boardwalk plan.
 - **The turn-over fixes** (#95, #97, #105, R7): their own design is decided
   (`docs/airig/specs/2026-09-29-turn-over-design.md`, steps 1–5 not started).
   They run as a separate loop; lane D here is only a count and does not
@@ -962,5 +963,5 @@ From the searoost plan's acceptance for this phase, made checkable:
 - **The `send` envelope and `--when-idle`** (#56's other half): after lane E
   ships, if coordinators still ask for it.
 - **`wait-done --json`** (#110): step 3 of the turn-over loop.
-- **The board itself**: searoost, Phase 1, read-only, as a roost extension.
+- **The board itself**: boardwalk, Phase 1, read-only, as a roost extension.
   It starts after lanes A, B and C are on `main`.

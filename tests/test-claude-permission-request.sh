@@ -185,7 +185,9 @@ hooks_out="$("$ROOST" hooks)"
 assert_contains "$hooks_out" '"PermissionRequest"' "roost hooks wires Claude's PermissionRequest event"
 assert_contains "$hooks_out" "$HOOK blocked --permission-request-hook" \
   "...to roost-agent-state blocked --permission-request-hook"
-assert_contains "$hooks_out" '"matcher": "permission_prompt"' \
+# The matcher grew the two MCP form types with #106; permission_prompt is
+# still its first alternative.
+assert_contains "$hooks_out" '"matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog"' \
   "...and keeps the permission_prompt Notification as the fallback for an older Claude"
 # No matcher. The matcher on this event is a TOOL NAME, and roost badges every
 # dialog whatever asked for it — an MCP tool's name is not knowable in advance,
