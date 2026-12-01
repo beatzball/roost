@@ -35,6 +35,7 @@ An agent (or you) can coordinate the fleet from inside roost.
 
 - `roost whoami` — this pane's stable ID
 - `roost spawn NAME [cmd]` — open a co-agent **window** without attaching; prints its `%N`
+- `roost spawn --worktree NAME [cmd]` — the same, in a git worktree and branch of its own; prints its `%N` and the path (see below)
 - `roost split [-h|-v] [-t P] [-n NAME] [cmd]` — a helper **pane** in your current window (prints its `%N`); compose layouts by splitting a specific pane, `-n NAME` labels it (border, tab, switcher) instead of showing the raw process name
 - `roost view [-n NAME] cmd…` — show `cmd` to the **human**: a pane beside you if your pane is wide enough, a window if it is not. Never steals focus, and a second call with the same `NAME` replaces the first view instead of adding another. See below
 - `roost send TARGET "…"` — reliably paste a prompt into an agent and submit it (refuses a 🛑 blocked target; see below)
@@ -80,6 +81,144 @@ Another pane gave you a task, and is waiting on your reply:
 - **Never `send` to a busy pane.** A `working` coordinator cannot verify delivery, and two workers finishing together collide on one input line. `send` holds a per-pane lock since 0.9.0, so the second one waits, and may give up with exit 1.
 - **A message that arrives mid-turn is folded into the running turn by the harness.** So message N is not turn N. Identify messages by an id in the text, not by turn order.
 - **Empty output from `send` with exit 0 means submitted, with no turn number.** The stderr line that starts `roost send: no turn number:` says why. It is not a failed delivery: do not send it again.
+
+## Give each agent its own checkout: `roost spawn --worktree`
+
+Two agents in one checkout share one git index. When one agent runs
+`git add`, the next commit can include the other agent's files. Give each
+agent its own git worktree. A worktree is a second checkout of the same
+repository, on its own branch:
+
+```sh
+roost spawn --worktree fix-login claude
+# %12 /home/you/src/api/.claude/worktrees/fix-login-k7q
+read -r pane path <<<"$(roost spawn --worktree fix-login claude)"
+```
+
+roost makes the worktree, then opens the window in it. It prints the pane
+and the worktree path. The path is last, so a path with spaces survives
+`read -r pane path`. With no command, the window is a plain shell in the
+worktree.
+
+roost's own flags go **before** `NAME`. Every word after `NAME` works as it
+did before. Without any of these flags, `spawn` does exactly what it did
+before:
+
+| flag | what it does |
+|---|---|
+| `--worktree` | make a worktree and a branch, and start the pane in the worktree |
+| `--base REF` | start from `REF` (with `--worktree`). No fetch |
+| `--exact` | use `NAME` as given, with no suffix (with `--worktree`). A clash is refused |
+| `--cwd DIR` | start in `DIR`, and use `DIR`'s repository. The default is your current folder. Also works without `--worktree` |
+| `--json` | print one JSON document instead (see below) |
+
+**One name for three things.** `NAME` gets a three-letter random suffix:
+
+| thing | value | example |
+|---|---|---|
+| window | `<name>-<sfx>` | `fix-login-k7q` |
+| worktree | `<main checkout>/.claude/worktrees/<name>-<sfx>` | `…/.claude/worktrees/fix-login-k7q` |
+| branch | `roost/<name>-<sfx>` | `roost/fix-login-k7q` |
+
+The suffix is new every time. A branch that is still open in a pull request
+often looks free on your machine, and a new worker on the same name could
+push over it. roost also checks the local branches, the remote-tracking
+branches and the folder, and draws a new suffix if one is taken. List every
+fleet branch with `git branch --list 'roost/*'`.
+
+**The base.** By default roost fetches the remote's default branch (`origin`,
+or the only remote) and starts there. Your local default branch does not
+move, and the new branch tracks nothing. A coordinator on a feature branch
+that wants its workers to have its unpushed commits passes `--base HEAD`.
+With no remote, roost starts from `HEAD` and says so. Your uncommitted changes
+are never copied into the worktree and never touched.
+
+**The place.** The worktree is always under the repository's **main**
+checkout, also when you spawn from inside another worktree. If git does not
+ignore `.claude/worktrees/` yet, roost adds `/.claude/worktrees/` to the
+repository's own `.git/info/exclude` once, and says so. That file is local and
+never committed. Without it, `git status` in the main checkout shows the
+worktrees, and a `git add -A` there would commit them.
+
+**Copy ignored files.** A new worktree has no `.env`. List the files to copy
+in the repository's local git config:
+
+```sh
+git config --add roost.worktreeCopy .env
+git config --add roost.worktreeCopy config/local.yml
+```
+
+Each path is relative to the main checkout. roost copies it only when it
+exists there and git ignores it. Anything else is skipped with one line on
+stderr. roost reads only the local config, never a committed file, so a
+repository you clone cannot make roost copy anything. roost does not run a
+setup command; the agent installs dependencies itself.
+
+### Exit codes for `roost spawn --worktree`
+
+Each refusal prints one line on stderr. Before every check passes, roost
+makes nothing.
+
+| exit | meaning |
+|---|---|
+| `0` | made: the pane and the path are printed |
+| `1` | tmux could not make the pane. roost removed the new worktree and its branch again |
+| `2` | usage: a bad flag, a `NAME` with `/`, or a `NAME` git refuses as a branch |
+| `20` | the folder is not in a git repository |
+| `21` | the repository is bare: it has no main checkout |
+| `22` | the branch exists, locally or on a remote (with `--exact`, or after 5 draws). Also: the repository has a branch named exactly `roost` |
+| `23` | the folder exists, even an empty one |
+| `24` | no base: `--base` names no commit, the fetch failed, or there are several remotes and none is `origin` |
+| `25` | git refused to make the worktree; git's reason is on the line |
+
+### Remove a worktree: `roost worktree remove`
+
+```sh
+roost close %12                          # first, end the agent in it
+roost worktree remove %12                # by the pane it was made for, live or gone
+roost worktree remove ./.claude/worktrees/fix-login-k7q
+roost worktree list                      # every worktree under .claude/worktrees/
+```
+
+A word with a `/` in it is a path; any other word is a pane target. roost
+removes only a worktree under `.claude/worktrees/` that git knows. It never
+uses `--force`, and it **keeps the branch**, because the branch holds the
+work. It prints the `git branch -d` to run once that work is merged.
+
+| exit | meaning |
+|---|---|
+| `0` | removed. stdout is the path; stderr counts the git-ignored paths that went with it |
+| `2` | not a worktree roost can remove: outside `.claude/worktrees/`, unknown to git, or a target that names no worktree |
+| `26` | a live pane on this server is in it. `roost close` that pane first; roost never closes a pane for you |
+| `27` | git refused: the worktree has modified or untracked files. Nothing was removed |
+
+git deletes ignored files in a worktree without a word, so a build or a local
+note in it goes with the folder. That is why roost counts them. To throw
+uncommitted work away, run `git worktree remove --force` yourself.
+
+`roost worktree list [--cwd DIR] [--json]` prints one line per worktree: the
+live pane in it (or `-`), the branch, the base roost started it from (`-` for
+one roost did not make), and the path.
+
+### The trust dialog
+
+A harness that starts in a folder it has never been told to trust stops on a
+dialog first: Claude Code asks "Yes, I trust this folder", codex asks "Trust
+this folder?". No hook fires while it is open, so the pane had no badge, and a
+`roost send` would press Enter into it. On Claude Code that picks "No, exit".
+On codex it trusts the whole repository.
+
+So `roost spawn` watches every pane it starts with a command, with or
+without `--worktree`. When one of these dialogs is on the screen, roost
+badges the pane 🛑 `blocked` and sets `blocked_on` to
+`trust dialog: <folder>`. `send` then refuses the pane with exit `3`,
+`status` and `wait-done` show it, and `roost events` logs it. Answer the
+dialog in the pane yourself: roost never presses a key in it, and
+`roost answer` refuses it. Once the dialog is gone from the screen, the badge
+goes too. The watcher looks for 30 seconds after the spawn, then waits up to
+an hour for the answer. If the harness's own hook fires first, the watcher
+does nothing. Both harnesses trust a repository as a whole, so a worktree
+of a repository you have already trusted never stops on this dialog.
 
 ## Show a human something: `roost view`
 
@@ -426,6 +565,9 @@ roost send --force api "run the tests"  # send anyway
 `--force` must come **before** the target. Anywhere later it would be
 indistinguishable from a message that happens to start with that word.
 
+A harness's trust dialog, which no hook reports, is refused the same way:
+roost badges that pane itself ([The trust dialog](#the-trust-dialog)).
+
 To answer the dialog itself, from wherever you are, use
 [`roost answer`](#answer-a-dialog-from-anywhere-roost-answer). `send --force`
 never does: it types your text into the dialog.
@@ -699,6 +841,8 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 | `panes[].verified` | bool or `null` | whether the report that set this badge came from inside the pane's own process tree. `true` when roost checked it; `false` when the check could not run (no working `ps`, or the pane's process is not visible, as in a container), so the report was accepted unchecked; `null` before any report, and for a badge set by a roost older than this check |
 | `panes[].refused` | integer or `null` | epoch seconds of the last state report the pane turned away because it came from a process outside the pane's tree (a detached app or a shell that copied the pane's `TMUX_PANE`); `null` when there has been none. `roost doctor` names such a pane, with the process id |
 | `panes[].was` | string or `null` | the `%N` the pane had before a restore, or `null` for a pane no restore placed. Address it as `was:%930` ([Persistent Sessions](/docs/persistent-sessions)); a bare old `%N` is never redirected |
+| `panes[].worktree` | string or `null` | the worktree `roost spawn --worktree` made for the pane, or `null` |
+| `panes[].branch` | string or `null` | that worktree's branch, or `null` |
 | `panes[].dialog` | object or `null` | the dialog a 🛑 blocked pane is showing, for [`roost answer`](#answer-a-dialog-from-anywhere-roost-answer). `null` unless `state` is `blocked` and the agent's hook described the dialog (Claude Code, and codex) |
 | `panes[].dialog.fingerprint` | string | twelve hex characters, new for each dialog: what `roost answer --expect` takes |
 | `panes[].dialog.harness` | string | `claude` or `codex` |
@@ -711,6 +855,25 @@ The four identity fields (`session_id`, `cwd`, `harness`, `transcript`) are alwa
 Two names are not the obvious ones, on purpose. The key is `session_id`, not `session`, because `session` has meant the tmux session since schema 1, and giving a key a new meaning would be a breaking change. And roost keeps the transcript in the tmux option `@roost-transcript-path`, not `@roost-transcript`: that older option holds a different record (the time a permission dialog opened, then a path), and it is removed each time a dialog is declined, so the transcript would disappear with it.
 
 A codex pane is identified at its first prompt, because that is when codex first says anything. On codex-cli 0.157.1 it is not identified at all: that version runs every agent's hooks in one shared background process, which cannot tell roost which pane is whose, so a codex pane's four fields stay `null` rather than risk naming another agent's session. An opencode 2 pane is identified from the chat in front: switching tabs identifies the chat you switched to, and the home screen leaves the pane's identity as it was. At startup that may be another agent's, from a harness that ran in that pane before. Its `cwd` is where opencode was started, and it has no `transcript`, because opencode 2 keeps its conversations in its own storage.
+
+### `roost spawn --json`
+
+```json
+{"schema":1,"command":"spawn","pane":"%12","roost_id":"p-k7q-2x9-z","name":"fix-login-k7q","worktree":"/home/you/src/api/.claude/worktrees/fix-login-k7q","branch":"roost/fix-login-k7q","base":"origin/main","base_commit":"96c4e22f0d1e8a7b3c5d9e2f4a6b8c0d1e3f5a7b","excluded":false,"copied":[".env"]}
+```
+
+`name` is the settled name: the window, and with `--worktree` the folder.
+`base` is what the base was asked as (`origin/main`, `HEAD`, or your
+`--base REF`), and `base_commit` the full commit. `excluded` is `true` when
+this spawn added the line to `.git/info/exclude`. `copied` lists the
+`roost.worktreeCopy` paths it copied. Without `--worktree` the six worktree
+keys are `null`.
+
+`roost worktree list --json` prints
+`{"schema":1,"command":"worktree-list","repository":"…","worktrees":[{"path":"…","branch":"roost/fix-login-k7q","base":"96c4e22…","pane":"%12"}]}`,
+with `branch`, `base` and `pane` `null` when there is none. `roost worktree
+remove --json` prints
+`{"schema":1,"command":"worktree-remove","worktree":"…","branch":"roost/fix-login-k7q","repository":"…","ignored_removed":2}`.
 
 ### `roost whoami --json`
 

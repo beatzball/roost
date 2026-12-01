@@ -7,6 +7,29 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `roost spawn --worktree NAME [CMD]` starts an agent in a git worktree
+  of its own, so two agents never share one git index. roost makes
+  `.claude/worktrees/NAME-xxx` under the repository's main checkout, on
+  the branch `roost/NAME-xxx`, from the remote's default branch fetched
+  just before. Your local default branch does not move. It prints the
+  pane and the path. `--base REF` starts from another commit, `--exact`
+  drops the random suffix, `--cwd DIR` uses another folder, and `--json`
+  prints one document. Each refusal has its own exit code (20 to 25),
+  and nothing is made before every check passes.
+- `roost.worktreeCopy` in a repository's local git config names
+  ignored files, such as `.env`, to copy into each new worktree.
+- `roost worktree list` and `roost worktree remove`. `remove` takes a
+  path or the pane the worktree was made for. It never uses `--force`,
+  refuses a worktree a live pane is in, and keeps the branch.
+- A harness that stops on its folder-trust dialog is now badged 🛑
+  `blocked`, with `blocked_on` `trust dialog: <folder>`. Before, its
+  pane had no badge, and `roost send` pressed Enter into the dialog.
+  This holds for every `roost spawn` with a command. Answer the dialog
+  in the pane; roost never does.
+- `roost status --json` gains `worktree` and `branch` for each pane.
+
 ## [0.14.2]
 
 A target that matches nothing is now refused. Before, a typo in a

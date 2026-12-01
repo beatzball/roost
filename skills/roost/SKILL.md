@@ -90,6 +90,25 @@ fi
 `%N`. Omit CMD to open a shell you can `roost send` into later. Spawned agents
 are real and cost tokens — only spawn what you need.
 
+**A helper that will commit gets its own worktree.** Two agents in one
+checkout share one git index, so one agent's `git add` can land in the other's
+commit. `--worktree` (before NAME) gives the helper its own checkout and
+branch, and prints the pane and the path:
+
+```sh
+read -r helper path <<<"$(roost spawn --worktree fix-login claude)"
+# helper=%12  path=<main checkout>/.claude/worktrees/fix-login-k7q
+# branch: roost/fix-login-k7q, from the remote's default branch, fetched now
+```
+
+Pass `--base HEAD` when the helper needs your own unpushed commits. Exit 20 to
+25 is a refusal and nothing was made (the line says why). When the helper is
+finished and its pane is closed, `roost worktree remove "$helper"` removes the
+folder and keeps the branch. If the pane shows 🛑 `blocked` with
+`blocked_on` "trust dialog: …", the harness is asking whether to trust the
+folder: tell the human, who answers it in the pane. Never `send --force` into
+it — Enter there exits Claude, or trusts the whole repository for codex.
+
 For an opencode helper, run plain `opencode`, never `opencode mini`. Mini does
 not report to roost: its pane shows no badge, and `roost wait-done` and
 `roost read` cannot see its turns. In a roost pane, roost refuses it and says so.
