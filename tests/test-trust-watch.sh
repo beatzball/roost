@@ -147,6 +147,31 @@ pc="$(cd "$work/plain" && "$ROOST" spawn ctl "$work/dialog" "$HERE/tests/fixture
 until_opt "$pc" @agent_state blocked
 assert_eq "$(opt "$pc" @agent_state)" blocked "control: the same screen, inside the bound, is badged"
 
+echo "=== send reads the screen itself: no typing into a dialog the watcher has not badged yet (fix round 1)"
+# ROOST_TRUST_LOOK=0 starts no watcher, which is the moment right after a
+# spawn, before the watcher's first look, held open for as long as needed.
+# until_screen PANE TEXT — wait, bounded, for TEXT on the pane's screen.
+until_screen() { local n=100; while [ "$n" -gt 0 ]; do T capture-pane -p -t "$1" | grep -qF -- "$2" && return 0; sleep 0.1; n=$((n - 1)); done; return 1; }
+for which in claude codex; do
+  pe="$(cd "$work/plain" && ROOST_TRUST_LOOK=0 "$ROOST" spawn "early-$which" "$work/dialog" "$HERE/tests/fixtures/trust-$which.txt" "$work/log.e-$which")"
+  require_pane "$pe" "the early $which pane"
+  case "$which" in claude) until_screen "$pe" "Yes, I trust this folder" ;; codex) until_screen "$pe" "Trust and continue" ;; esac
+  assert_eq "$(opt "$pe" @agent_state)" "" "$which: the pane has no badge yet (control)"
+  rc=0; "$ROOST" send "$pe" "hello" >/dev/null 2>"$work/err" || rc=$?
+  assert_eq "$rc" 3 "$which: send on the unbadged dialog exits 3"
+  assert_contains "$(cat "$work/err")" "trust dialog" "$which: and its line says trust dialog"
+  sleep 0.5
+  assert_eq "$(cat "$work/log.e-$which" 2>/dev/null)" "" "$which: nothing was typed into the dialog"
+done
+printf 'nothing to see here\n' > "$work/calm.txt"
+pq="$(cd "$work/plain" && ROOST_TRUST_LOOK=0 "$ROOST" spawn calm "$work/dialog" "$work/calm.txt" "$work/log.q")"
+require_pane "$pq" "the calm pane"
+until_screen "$pq" "nothing to see here"
+rc=0; "$ROOST" send "$pq" "hello" >/dev/null 2>"$work/err" || rc=$?
+assert_eq "$rc" 0 "control: send to an unbadged pane with no dialog on screen exits 0"
+n=0; while [ "$n" -lt 50 ] && ! grep -q hello "$work/log.q" 2>/dev/null; do sleep 0.1; n=$((n + 1)); done
+assert_eq "$(cat "$work/log.q" 2>/dev/null)" "hello" "control: and the text reached the program"
+
 echo "=== a hook that writes first wins: before the dialog, and while it is up"
 pb="$(cd "$work/plain" && "$ROOST" spawn prebadged "$work/dialog" "$HERE/tests/fixtures/trust-claude.txt" "$work/log.p" 2)"
 require_pane "$pb" "the pre-badged pane"

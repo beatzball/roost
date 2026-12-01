@@ -296,6 +296,18 @@ roost_wt_copy() {
       //*) why="it is not a path relative to the main checkout" ;;
       */../*|*/./*) why="it may not contain '.' or '..'" ;;
     esac
+    # Never the worktrees folder, a folder that holds it, or anything in it
+    # (fix round 1, found by review). `.claude` is the natural value for a
+    # person who wants .claude/settings.local.json in every worktree, and it
+    # copied every older worktree into the new one: each copy keeps a `.git`
+    # FILE naming the ORIGINAL worktree's git dir, so a `git add` inside the
+    # copy writes into another agent's index -- the hazard #40 exists to end.
+    if [ -z "$why" ]; then
+      case "$v" in
+        .claude|.claude/worktrees|.claude/worktrees/*)
+          why="it is or holds .claude/worktrees, where the other worktrees live; name the files inside .claude instead" ;;
+      esac
+    fi
     if [ -z "$why" ] && [ ! -e "$main/$v" ] && [ ! -L "$main/$v" ]; then
       why="it does not exist in the main checkout"
     fi
@@ -569,6 +581,66 @@ EOF
   printf '%s]}\n' "$doc"
 }
 
+# roost_wt_remove_guard PATH MAIN BRANCH -> 0 when nothing below is true;
+# else one line and 27. The cases git's own refusal misses:
+#
+#   a worktree inside this one: roost's `/.claude/worktrees/` line in
+#     info/exclude applies inside every worktree too, so an agent's own
+#     `git worktree add .claude/worktrees/x` there is invisible to status,
+#     and the outer removal deleted it with its work.
+#   a detached HEAD that no branch, tag or remote-tracking ref holds: the
+#     removal left the commit reachable from nothing. The hash and the
+#     `git branch` line that keeps it are printed.
+#   a file flagged --assume-unchanged or --skip-worktree that differs from
+#     its index entry: git does not look at it, and the edit was deleted. A
+#     flagged file that is still identical (its blob hash equals the index
+#     entry's), or that is not on disk at all (a sparse checkout), is not in
+#     the way.
+#   an untracked file under status.showUntrackedFiles=no: checked by the
+#     removal itself, which runs with that setting overridden (below).
+roost_wt_remove_guard() {
+  local path="$1" main="$2" branch="$3" row p head kept e tag f idx now changed=""
+  while IFS= read -r row; do
+    p="${row%%|*}"
+    case "$p" in
+      "$path"/*)
+        if [ -e "$p" ]; then
+          roost_wt_say worktree "'$path' holds another worktree, '$p'; remove that one first (git -C '$main' worktree remove '$p'). Nothing was removed"
+          return 27
+        fi ;;
+    esac
+  done <<EOF
+$ROOST_WT_ROWS
+EOF
+  if [ -z "$branch" ]; then
+    head="$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+    if [ -n "$head" ]; then
+      kept="$(git -C "$main" for-each-ref --count=1 --format='%(refname)' --contains "$head" refs/heads refs/tags refs/remotes 2>/dev/null || true)"
+      if [ -z "$kept" ]; then
+        roost_wt_say worktree "'$path' is on a detached HEAD, $head, that no branch or tag holds; removing it would lose that commit. Nothing was removed"
+        roost_wt_say worktree "to keep it: git -C '$main' branch NAME $head"
+        return 27
+      fi
+    fi
+  fi
+  # -z: a path with a space, a quote or a newline stays one entry. The tag is
+  # one letter and a space; lowercase is --assume-unchanged, S --skip-worktree.
+  while IFS= read -r -d '' e; do
+    tag="${e%% *}"; f="${e#* }"
+    case "$tag" in [a-z]|S) ;; *) continue ;; esac
+    [ -e "$path/$f" ] || [ -L "$path/$f" ] || continue
+    idx="$(git -C "$path" ls-files -s -z -- "$f" 2>/dev/null | tr '\0' '\n' | head -n 1)"
+    idx="${idx#* }"; idx="${idx%% *}"
+    now="$(git -C "$path" hash-object -- "$f" 2>/dev/null || true)"
+    [ -n "$now" ] && [ "$now" = "$idx" ] || changed="$changed '$f'"
+  done < <(git -C "$path" ls-files -v -z 2>/dev/null || true)
+  if [ -n "$changed" ]; then
+    roost_wt_say worktree "'$path' has files git is told not to look at (--assume-unchanged or --skip-worktree) that differ from the index:$changed. Nothing was removed"
+    return 27
+  fi
+  return 0
+}
+
 # roost_wt_remove PATH JSON — `roost worktree remove` once the caller has
 # turned a TGT into a PATH (§4.8). Never `--force`, and the branch is KEPT:
 # its commits are the work. roost prints the `git branch -d` a person may run
@@ -603,13 +675,22 @@ roost_wt_remove() {
     roost_wt_say worktree "the pane $ROOST_WT_IN is in '$path'; roost close it first (roost never closes a pane to remove a worktree)"
     return 26
   fi
+  # Work git's own check does not see (fix round 1, every case found by
+  # review and reproduced on git 2.50.1). `git worktree remove` without
+  # --force refuses modified and untracked files, but it judges them the way
+  # `git status` does, so each of these passed it and the work was deleted.
+  # roost refuses them itself, with 27, and names what is in the way.
+  roost_wt_remove_guard "$path" "$main" "$branch" || return $?
   # Counted BEFORE the removal: `git worktree remove` deletes ignored files
   # without a word (M7), so this count is the only trace of them. A folder
   # git ignores whole counts once (--directory), so a node_modules is one
   # path, not thirty thousand files.
   count="$(git -C "$path" ls-files --others --ignored --exclude-standard --directory 2>/dev/null | grep -c . || true)"
   rc=0
-  err="$(git -C "$main" worktree remove "$path" 2>&1)" || rc=$?
+  # status.showUntrackedFiles=no (the repository's config or a person's own)
+  # makes git's check blind to a new file, and it was deleted with the folder.
+  # Overridden for this one command; never --force.
+  err="$(git -c status.showUntrackedFiles=normal -C "$main" worktree remove "$path" 2>&1)" || rc=$?
   if [ "$rc" != 0 ]; then
     printf '%s\n' "$err" >&2
     roost_wt_say worktree "git refused to remove '$path' (nothing was removed; roost has no --force: a person who wants to discard the work runs git worktree remove --force)"

@@ -150,7 +150,8 @@ git config --add roost.worktreeCopy config/local.yml
 
 Each path is relative to the main checkout. roost copies it only when it
 exists there and git ignores it. Anything else is skipped with one line on
-stderr. roost reads only the local config, never a committed file, so a
+stderr, and so is `.claude`, `.claude/worktrees` or anything in it: that is
+where the other worktrees live. Name the files inside `.claude` instead. roost reads only the local config, never a committed file, so a
 repository you clone cannot make roost copy anything. roost does not run a
 setup command; the agent installs dependencies itself.
 
@@ -190,7 +191,7 @@ work. It prints the `git branch -d` to run once that work is merged.
 | `0` | removed. stdout is the path; stderr counts the git-ignored paths that went with it |
 | `2` | not a worktree roost can remove: outside `.claude/worktrees/`, unknown to git, or a target that names no worktree |
 | `26` | a live pane on this server is in it. `roost close` that pane first; roost never closes a pane for you |
-| `27` | git refused: the worktree has modified or untracked files. Nothing was removed |
+| `27` | the worktree holds work: modified or untracked files (whatever `status.showUntrackedFiles` says), a file marked `--assume-unchanged` or `--skip-worktree` that was edited, another worktree inside it, or a detached HEAD commit that no branch or tag holds (roost prints the `git branch` line that keeps it). Nothing was removed |
 
 git deletes ignored files in a worktree without a word, so a build or a local
 note in it goes with the folder. That is why roost counts them. To throw
@@ -214,7 +215,10 @@ badges the pane 🛑 `blocked` and sets `blocked_on` to
 `trust dialog: <folder>`. `send` then refuses the pane with exit `3`,
 `status` and `wait-done` show it, and `roost events` logs it. Answer the
 dialog in the pane yourself: roost never presses a key in it, and
-`roost answer` refuses it. Once the dialog is gone from the screen, the badge
+`roost answer` refuses it (exit `8`: there is no dialog record). `send` also
+reads an unbadged pane's screen once before it types, so a send in the
+moment before the watcher's first look is refused the same way. Once the
+dialog is gone from the screen, the badge
 goes too. The watcher looks for 30 seconds after the spawn, then waits up to
 an hour for the answer. If the harness's own hook fires first, the watcher
 does nothing. Both harnesses trust a repository as a whole, so a worktree

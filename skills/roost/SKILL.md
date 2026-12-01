@@ -102,7 +102,7 @@ read -r helper path <<<"$(roost spawn --worktree fix-login claude)"
 ```
 
 Pass `--base HEAD` when the helper needs your own unpushed commits. Exit 20 to
-25 is a refusal and nothing was made (the line says why). When the helper is
+25 is a refusal: no worktree and no pane was made (the line says why). When the helper is
 finished and its pane is closed, `roost worktree remove "$helper"` removes the
 folder and keeps the branch. If the pane shows 🛑 `blocked` with
 `blocked_on` "trust dialog: …", the harness is asking whether to trust the

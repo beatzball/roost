@@ -247,6 +247,25 @@ assert_contains "$err" "'missing' skipped" "a missing file is skipped with a lin
 assert_contains "$err" "'../outside' skipped" "a path that climbs out is skipped with a line"
 g "$R" config --unset-all roost.worktreeCopy
 
+echo "=== roost.worktreeCopy never copies the worktrees folder (fix round 1)"
+mkremote cl
+C="$work/cl"
+printf '/.claude/\n' >> "$C/.git/info/exclude"
+mkdir -p "$C/.claude"; echo '{}' > "$C/.claude/settings.local.json"
+rr "$C" spawn --worktree --exact older
+g "$C" config --add roost.worktreeCopy .claude
+g "$C" config --add roost.worktreeCopy .claude/worktrees
+g "$C" config --add roost.worktreeCopy .claude/worktrees/older
+g "$C" config --add roost.worktreeCopy .claude/settings.local.json
+rr "$C" spawn --worktree --exact newer
+assert_eq "$rc" 0 "spawn with .claude in the copy list exits 0"
+assert_contains "$err" "'.claude' skipped" "the value .claude is skipped with a line"
+assert_contains "$err" "'.claude/worktrees' skipped" "the value .claude/worktrees is skipped with a line"
+assert_contains "$err" "'.claude/worktrees/older' skipped" "a path under .claude/worktrees is skipped with a line"
+[ ! -e "$C/.claude/worktrees/newer/.claude/worktrees" ]; assert_true $? "no worktree was copied into the new one"
+assert_eq "$(cat "$C/.claude/worktrees/newer/.claude/settings.local.json" 2>/dev/null)" "{}" \
+  "control: .claude/settings.local.json is copied"
+
 echo "=== two panes commit without touching each other's index (#40)"
 rr "$R" spawn --worktree --exact ia
 pa="${out%% *}"; wa="${out#* }"
@@ -393,6 +412,59 @@ assert_eq "$(g "$L" rev-parse roost/listed)" "$tip" "the branch is kept, with it
 assert_contains "$err" "2 ignored path(s)" "the ignored paths that went with it are counted (out/ is one)"
 assert_contains "$err" "branch -d 'roost/listed'" "the next step for a person is printed"
 assert_eq "$(g "$L" config --get branch.roost/listed.roostBase)" "$(g "$work/lr.git" rev-parse main)" "the base in git config is kept with the branch"
+
+echo "=== roost worktree remove never loses work git does not report (fix round 1)"
+# wtadd NAME [git worktree add flags...] — a worktree under .claude/worktrees
+# made by git itself, so no pane is in it.
+wtadd() { local n="$1"; shift; g "$L" worktree add -q "$@" "$L/.claude/worktrees/$n" "${WTBASE:-main}"; }
+# (a) status.showUntrackedFiles=no hides a new file from git's own check.
+g "$L" config status.showUntrackedFiles no
+wtadd ua -b roost/ua --no-track; echo new > "$L/.claude/worktrees/ua/new.txt"
+rr "$work" worktree remove "$L/.claude/worktrees/ua"
+assert_eq "$rc" 27 "an untracked file under status.showUntrackedFiles=no exits 27"
+[ -f "$L/.claude/worktrees/ua/new.txt" ]; assert_true $? "and the file is still there"
+wtadd ub -b roost/ub --no-track
+rr "$work" worktree remove "$L/.claude/worktrees/ub"
+assert_eq "$rc" 0 "control: the same config with no new file is removed"
+g "$L" config --unset status.showUntrackedFiles
+# (b) an edit hidden by --assume-unchanged or --skip-worktree.
+wtadd au -b roost/au --no-track
+g "$L/.claude/worktrees/au" update-index --assume-unchanged README; echo edit >> "$L/.claude/worktrees/au/README"
+rr "$work" worktree remove "$L/.claude/worktrees/au"
+assert_eq "$rc" 27 "an edited --assume-unchanged file exits 27"
+assert_contains "$err" "README" "and names the file"
+assert_eq "$(tail -n 1 "$L/.claude/worktrees/au/README" 2>/dev/null)" "edit" "and the edit is still there"
+wtadd sw -b roost/sw --no-track
+g "$L/.claude/worktrees/sw" update-index --skip-worktree README; echo edit >> "$L/.claude/worktrees/sw/README"
+rr "$work" worktree remove "$L/.claude/worktrees/sw"
+assert_eq "$rc" 27 "an edited --skip-worktree file exits 27"
+wtadd au2 -b roost/au2 --no-track
+g "$L/.claude/worktrees/au2" update-index --assume-unchanged README
+rr "$work" worktree remove "$L/.claude/worktrees/au2"
+assert_eq "$rc" 0 "control: an --assume-unchanged file that is unchanged is removed"
+# (c) a worktree inside the worktree: roost's own exclude line hides it.
+wtadd nest -b roost/nest --no-track
+g "$L/.claude/worktrees/nest" worktree add -q --no-track -b inner "$L/.claude/worktrees/nest/.claude/worktrees/inner" main
+echo work > "$L/.claude/worktrees/nest/.claude/worktrees/inner/w.txt"
+rr "$work" worktree remove "$L/.claude/worktrees/nest"
+assert_eq "$rc" 27 "a worktree with another worktree inside it exits 27"
+assert_contains "$err" "nest/.claude/worktrees/inner" "and names the inner worktree"
+[ -f "$L/.claude/worktrees/nest/.claude/worktrees/inner/w.txt" ]; assert_true $? "and the inner worktree's work is still there"
+rm "$L/.claude/worktrees/nest/.claude/worktrees/inner/w.txt"
+g "$L" worktree remove "$L/.claude/worktrees/nest/.claude/worktrees/inner"
+rr "$work" worktree remove "$L/.claude/worktrees/nest"
+assert_eq "$rc" 0 "control: once the inner worktree is gone the outer one is removed"
+# (d) a commit on a detached HEAD that no branch or tag holds.
+wtadd det --detach; g "$L/.claude/worktrees/det" commit -q --allow-empty -m lost
+lost="$(g "$L/.claude/worktrees/det" rev-parse HEAD)"
+rr "$work" worktree remove "$L/.claude/worktrees/det"
+assert_eq "$rc" 27 "a detached HEAD on no branch or tag exits 27"
+assert_contains "$err" "$lost" "and prints the commit"
+assert_contains "$err" "git -C '$L' branch NAME $lost" "and the line that keeps it"
+[ -d "$L/.claude/worktrees/det" ]; assert_true $? "and the worktree is still there"
+wtadd det2 --detach
+rr "$work" worktree remove "$L/.claude/worktrees/det2"
+assert_eq "$rc" 0 "control: a detached HEAD that a branch holds is removed"
 
 echo "=== roost worktree remove TGT: a live pane refuses, a gone pane's record names it"
 export ROOST_RECORD_DIR="$work/rec"

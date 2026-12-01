@@ -687,8 +687,9 @@ ONE tmux command that runs only while `#{@agent_state}` is still empty (an
 `@roost-blocked-on "trust dialog: <main checkout>"`. Then it appends the
 event line with `roost_events_line` (`from` null, `to` `blocked`, `reason`
 the same text), the way `roost_died_pane` logs its line. It writes no dialog
-record, so `roost answer` refuses this pane (exit 6); a person answers the
-dialog in the pane itself.
+record, so `roost answer` refuses this pane (exit 8, "no dialog record":
+it reads the badge first, and the pane IS blocked; corrected from 6 when
+Part 1 was built); a person answers the dialog in the pane itself.
 
 **Phase 2, clear (at most 3600 s).** It keeps reading every 2 s. When the
 dialog text has left the screen and the pane's `@agent_since` is still the

@@ -28,15 +28,21 @@ and this project uses [Semantic Versioning](https://semver.org/).
   prints one document. Each refusal has its own exit code (20 to 25),
   and nothing is made before every check passes.
 - `roost.worktreeCopy` in a repository's local git config names
-  ignored files, such as `.env`, to copy into each new worktree.
+  ignored files, such as `.env`, to copy into each new worktree. It never
+  copies `.claude/worktrees` or a folder that holds it.
 - `roost worktree list` and `roost worktree remove`. `remove` takes a
   path or the pane the worktree was made for. It never uses `--force`,
-  refuses a worktree a live pane is in, and keeps the branch.
+  refuses a worktree a live pane is in, and keeps the branch. It also
+  refuses work git's own check misses: an untracked file under
+  `status.showUntrackedFiles=no`, an edited `--assume-unchanged` or
+  `--skip-worktree` file, a worktree inside it, and a detached commit
+  that no branch or tag holds.
 - A harness that stops on its folder-trust dialog is now badged 🛑
   `blocked`, with `blocked_on` `trust dialog: <folder>`. Before, its
   pane had no badge, and `roost send` pressed Enter into the dialog.
-  This holds for every `roost spawn` with a command. Answer the dialog
-  in the pane; roost never does.
+  This holds for every `roost spawn` with a command, and `roost send`
+  also reads an unbadged pane's screen once before it types. Answer the
+  dialog in the pane; roost never does.
 - `roost status --json` gains `worktree` and `branch` for each pane.
 
 ## [0.14.2]
