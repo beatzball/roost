@@ -190,9 +190,15 @@ it. `--json` prints the same as one document on stdout:
 `{"restored":[{"was","pane","session","window","launched","reason"}],"skipped":[…],"from":"STAMP-GEN"}`.
 
 **codex.** When more than one codex pane is resumed, the report says
-`N codex panes resumed; until #145 their badges all land on the first (%M)`:
-every resumed codex reports its state through the first one's background
-process, so their badges all show on that pane until #145 is fixed.
+`N codex panes resumed; with roost's wiring on each badges its own pane,
+without it their badges are wrong or missing (first: %M) (#145)`. With
+roost's wiring on (the default), each resume runs through roost's codex shim,
+which starts it with `--no-daemon`, so each resumed codex badges its own pane
+— unless your shell's startup files put codex's own directory ahead of the
+shim. With wiring off, a resumed codex joins codex's shared background
+server, which reports every codex's state as whichever codex started it, or
+as no pane when it was started elsewhere, so their badges are wrong or
+missing.
 
 ### Which save a restore picks
 
@@ -603,7 +609,9 @@ a program.
 
 Some panes ran Claude Code or codex but roost never learned which
 conversation they had. A Claude pane started before roost recorded ids is
-one; most codex panes are another (#145). A pane whose agent left a key
+one; a codex pane that used codex's shared background server is another
+(#145): codex started outside roost's shim — by its full path, or typed in a
+shell whose startup files put another codex first. A pane whose agent left a key
 that no longer fits it (a stale key) counts the same. `revive` exits `13`
 for such a pane, and `restore` leaves it a shell. Then both print every
 conversation the harness still has for the pane's directory, newest first:

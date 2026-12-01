@@ -189,14 +189,16 @@ assert_eq "$keys" "hooks" "the generated file has exactly one top-level key, hoo
 # six to seven with #91's PermissionRequest entry, to eight with the
 # PostToolUseFailure entry that round 1 of #91's flock review added beside
 # PostToolUse, to ten with the SubagentStart and SubagentStop pair
-# (Phase 0 lane D: a subagent count on the pane), and to eleven with the
-# SessionEnd entry (#188: a held pane released when Claude exits).
+# (Phase 0 lane D: a subagent count on the pane), to eleven with the
+# SessionEnd entry (#188: a held pane released when Claude exits), and to
+# thirteen with the Elicitation and ElicitationResult pair (#106: an MCP
+# server's form badges blocked, and back to working when it closes).
 install_claude
 want="$(triples "$B/home/.claude/settings.json")"
 got="$(triples "$gen")"
 [ -n "$want" ]; assert_true $? "roost install wrote claude hooks into the sandbox (the comparison below is not two empty strings)"
 assert_eq "$got" "$want" "upgrade: every generated hook command is identical to the one roost install wrote, so each runs once"
-assert_eq "$(printf '%s\n' "$got" | grep -c .)" "11" "the generated file carries all eleven roost hook entries"
+assert_eq "$(printf '%s\n' "$got" | grep -c .)" "13" "the generated file carries all thirteen roost hook entries"
 # The pair by name, not only by count: `roost install` and this generated file
 # both come from roost_hooks_claude by construction, and this is the line that
 # says the construction still includes them. A tab-separated triple, as
@@ -207,6 +209,12 @@ assert_contains "$got" "SubagentStop"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-
   "the generated settings carry the SubagentStop entry"
 assert_contains "$got" "SessionEnd"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state --session-end-hook" \
   "the generated settings carry the SessionEnd entry"
+assert_contains "$got" "Elicitation"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state blocked --elicitation-hook" \
+  "the generated settings carry the Elicitation entry"
+assert_contains "$got" "ElicitationResult"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state working --elicitation-result-hook" \
+  "the generated settings carry the ElicitationResult entry"
+assert_contains "$got" "Notification"$'\t'"permission_prompt|elicitation_dialog|elicitation_url_dialog"$'\t'"$HERE/scripts/roost-agent-state blocked --notification-hook" \
+  "the generated settings carry the widened Notification matcher"
 
 oc="$(wdir_of "$B/xdg")/opencode/plugin/roost.js"
 [ -L "$oc" ] && [ "$oc" -ef "$HERE/adapters/opencode/roost.js" ]
@@ -633,12 +641,33 @@ out="$(doc "$DP" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
 assert_contains "$out" "✓ claude in this pane runs through roost's shim" "doctor: on, shim first → ok"
 out="$(doc "$B/real:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
 assert_contains "$out" "! claude in this pane resolves to $B/real/claude, not roost's shim" "doctor: on, shim bypassed → warn with the path that won"
+# The codex row (#145): asked only when a real codex is installed. A fake one
+# in its own directory, so the claude rows above keep their PATHs.
+mkdir -p "$B/cxreal"; printf '#!/bin/sh\nexit 0\n' > "$B/cxreal/codex"; chmod +x "$B/cxreal/codex"
+out="$(doc "$HERE/shims:$B/cxreal:$B/real:$OC1STUB:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
+assert_contains "$out" "✓ codex in this pane runs through roost's shim" "doctor: codex resolves to roost's shim → ok"
+assert_lacks "$out" "starts with --no-daemon" \
+  "doctor: ...and the ✓ does not promise --no-daemon (the shim passes an older codex through)"
+out="$(doc "$B/cxreal:$HERE/shims:$B/real:$OC1STUB:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
+assert_contains "$out" "! codex in this pane resolves to $B/cxreal/codex, not roost's shim — it uses codex's shared server" \
+  "doctor: a codex ahead of the shim (a login shell's Homebrew line) → warn with the path that won"
+assert_contains "$out" "start codex with --no-daemon" "doctor: ...and the warning says how to fix it"
+out="$(doc "$HERE/shims:$B/cxreal:$B/real:$OC1STUB:$(dirname "$TMUXBIN"):/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_NO_SHIM=1 ROOST_WIRING_DIR="$W")"
+assert_contains "$out" "· ROOST_NO_SHIM is set here — a codex started from this shell uses codex's shared server" \
+  "doctor: codex through the shim but ROOST_NO_SHIM set → a note that it uses the shared server"
+assert_lacks "$out" "✓ codex in this pane runs through roost's shim" "doctor: ...and no ✓ for the codex shim then"
+# No real codex: tmux's own directory is left off, because Homebrew keeps a
+# real codex beside tmux; doctor reads the switch through ROOST_TMUX.
+out="$(doc "$HERE/shims:$B/real:$OC1STUB:/usr/bin:/bin" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_WIRING_DIR="$W")"
+assert_eq "$(env -i PATH="$HERE/shims:$B/real:$OC1STUB:/usr/bin:/bin" /bin/sh -c '. "$1"; roost_which codex' _ "$HERE/scripts/lib/roost-have.sh")" "" \
+  "the no-codex PATH really has no real codex on it (the control for the next check)"
+assert_lacks "$out" "codex in this pane" "doctor: no real codex installed → no codex shim row"
 out="$(doc "$DP" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN" ROOST_NO_SHIM=1 ROOST_WIRING_DIR="$W")"
 assert_contains "$out" "· ROOST_NO_SHIM is set here" "doctor: ROOST_NO_SHIM → info"
-assert_lacks "$out" "runs through roost's shim" "doctor: with ROOST_NO_SHIM set, no ✓ says the shim adds roost's hooks"
+assert_lacks "$out" "claude in this pane runs through roost's shim" "doctor: with ROOST_NO_SHIM set, no ✓ says the shim adds roost's hooks"
 out="$(doc "$DP" TMUX="$S,1,0" ROOST_TMUX="$TMUXBIN")"
 assert_contains "$out" "! this pane has no ROOST_WIRING_DIR" "doctor: a pane opened before wiring was on → warn, open a new pane"
-assert_lacks "$out" "runs through roost's shim" "doctor: no ✓ for a pane whose shim has no settings to add"
+assert_lacks "$out" "claude in this pane runs through roost's shim" "doctor: no ✓ for a pane whose shim has no settings to add"
 out="$(doc "$NOTMUX" TMUX="$S,1,0" ROOST_WIRING_DIR="$W")"
 assert_contains "$out" "! the claude shim cannot read the server switch here" "doctor: no ROOST_TMUX and no tmux on PATH → warn"
 out="$(doc "$DP" TMUX="$S,1,0" ROOST_WIRING_DIR="$W")"

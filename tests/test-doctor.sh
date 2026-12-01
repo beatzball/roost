@@ -966,6 +966,16 @@ rdoctor() { run_doctor "$EMPTY" PATH="$cxshim:$PATH" CODEX_HOME="$cxhome" COLORT
 out="$(rdoctor)"
 assert_contains "$out" "roost hooks codex" "doctor names the exact command when codex hooks are not written"
 
+# 1b. roost's own shims/codex is not codex (#145 review round 1): a PATH that
+# holds the shim directory and no real codex gets no codex row at all. Before,
+# `command -v codex` found the shim and doctor said "codex found, roost hooks
+# not written" on a machine with no codex. The same PATH plus the fake codex
+# is the control: the row is back.
+out="$(run_doctor "$EMPTY" PATH="$HERE/shims:/usr/bin:/bin" CODEX_HOME="$cxhome" COLORTERM=truecolor 2>&1)"
+assert_eq "$(printf '%s\n' "$out" | grep -c 'codex found')" "0" "doctor: only roost's codex shim on PATH, no real codex -> no codex row"
+out="$(run_doctor "$EMPTY" PATH="$HERE/shims:$cxshim:/usr/bin:/bin" CODEX_HOME="$cxhome" COLORTERM=truecolor 2>&1)"
+assert_contains "$out" "codex found, roost hooks not written" "(control) the same PATH with a real codex behind the shim -> the row is back"
+
 # 2. a hooks.json that wires some other tool
 printf '{"hooks":{}}\n' > "$cxhome/hooks.json"
 out="$(rdoctor)"

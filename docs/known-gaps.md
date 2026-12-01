@@ -103,12 +103,16 @@ conversation. What it does NOT know:
   directory, which found the conversation. Which directory the resumed
   session then works in — the start directory or back in the worktree — was
   not measured.
-- **codex panes usually have no key.** Under codex's shared app-server the
-  hooks' parent is the app-server, so identity is skipped (#145, the entry
-  below), and `revive` of such a pane says it has no recorded conversation
-  (13), then prints the rollouts of its directory (Part 6, the entry on the
-  printed resume lines). The live smoke sets the key by hand to test the
-  resume itself.
+- **A codex pane that joined codex's shared server has no key.** Under the
+  shared app-server the hooks' parent is the app-server, so identity is
+  skipped (#145, the entry below), and `revive` of such a pane says it has no
+  recorded conversation (13), then prints the rollouts of its directory (Part
+  6, the entry on the printed resume lines). Since #145 a codex started
+  through roost's shim runs with `--no-daemon`, so its hooks are its own and
+  it does get a key; one that skips the shim still joins the shared server
+  and has none — and a codex typed in a login zsh whose `~/.zprofile` runs
+  `brew shellenv` usually skips it (the entry on the shared process below). The live smoke sets the key by hand to
+  test the resume itself.
 - **Claims live in one place, saving on or off:**
   `${XDG_STATE_HOME:-~/.local/state}/roost/launch-claims/<server>/claims/<boot>/`,
   never the shape directory (coordinator ruling, Part 2 review round 2). Round 1 put them in the shape
@@ -173,10 +177,14 @@ agents through one engine (`scripts/lib/roost-pending.sh`), from the
   long-running mean. Consistent with §2.9's hypothesis (cold starts, not the
   resident set, were the boot's weight), not proof: start cost was not
   measured.
-- **codex badges after a restore.** §5.7: every resumed codex reports through
-  the first one's app-server, so the badges land on the first codex pane
-  until #145; the report says so. §8.2 item 6 (two real codex panes after a
-  restore) has not been run.
+- **codex badges after a restore.** §5.7: every resumed codex reported
+  through the first one's app-server, so the badges landed on the first codex
+  pane. Since #145, on a wired server, the resume line (`codex resume ID`)
+  runs through roost-pane-shell and so roost's codex shim, which adds
+  `--no-daemon`, so each resumed codex runs its own server and badges its own
+  pane — tested on the shim's argv, not on a live restore. With wiring off it
+  is a plain codex, and restore's report says the badges land on the first. §8.2 item 6 (two real codex panes after a restore) has not been
+  run.
 
 ### Saving on change: what Part 4 rests on, and what it leaves (#51, #191 Part 4)
 
@@ -988,16 +996,71 @@ the codex adapter, which that design does not touch. **What would close it:**
 a clearing event when `exec_command` yields, or a `Stop` guard that does not
 hold a `Stop` back once the dialog is known to be answered.
 
-### A second codex pane can badge the first (#145)
+### A second codex pane can badge the first (#145, #297)
 
-**A live risk, high if it holds up. Seen once, on codex-cli 0.157.1.** Two
-codex panes on one `CODEX_HOME`: all six hook calls of the second pane ran
-with the first pane's `TMUX_PANE`, so the first pane read `blocked` for a
-dialog on the second pane's screen, and the second pane had no badge. #145 has
-the measurement and owns the fix. It is listed here because a wrong pane's
-badge is the kind that makes `send` and `wait-done` act on the wrong pane. It
-is also why `roost answer` has no codex keys yet: every codex dialog is
-refused with exit 8 until #145 is understood.
+**Fixed for a codex started through roost's shim; still live for one that
+skips it, and a hand-typed codex usually does.** Seen on codex-cli 0.157.1
+and again on 0.171.0, where the shared server is the default: two codex panes
+on one `CODEX_HOME`, and every hook call of the second pane ran with the first
+pane's `TMUX_PANE`, so the first pane read the second pane's state and the
+second pane had no badge. Since #145 roost's codex shim starts an interactive
+codex with `--no-daemon`, which every `spawn`, `split`, `revive` and `restore`
+gets. A codex typed in a login zsh whose `~/.zprofile` runs `brew shellenv`
+finds Homebrew's codex first and still uses the shared server, badging as
+before (#297). The entry "codex runs every hook in one shared process" below
+has the measurement. It was listed
+here because a wrong pane's badge is the kind that makes `send` and
+`wait-done` act on the wrong pane. `roost answer` still has no codex keys:
+every codex dialog is refused with exit 8. That refusal was kept until #145
+was understood; adding the keys is separate work, not done here.
+
+### An MCP server's form (#106): what the badge rests on
+
+**A live risk, narrow.** A Claude pane with an MCP elicitation form open reads
+🛑 blocked from the `Elicitation` hook, and goes back to ⏳ working on
+`ElicitationResult`. The timeline these rest on was measured on Claude Code
+2.1.333 for one form with no fields, `mode: "form"`, from a tool that was
+already allowed (issue #106, 2 of 2 runs). What was not measured:
+
+- **A form with fields, and a URL-mode form.** Both fire the same two hooks
+  by Claude's own hook schema, and the `Notification` matcher takes
+  `elicitation_url_dialog`; neither was driven. `roost answer` refuses every
+  form by kind, so nothing is sent to one whatever its shape.
+- **Ctrl-C does not close a form, and that is measured.** On 2.1.333 (the
+  live check for #106: a real Claude, a stand-in Messages API, a local MCP
+  server that elicits, roost's own hooks), one Ctrl-C and then a second one
+  left the form on screen, fired no hook, and the pane read 🛑 the whole
+  time, which is right: the form was still open. Escape fired
+  `ElicitationResult` `cancel` and the pane read ⏳ working 0.14 s later;
+  Enter fired `accept` and it read ⏳ working 0.08 s later. What could still
+  strand a 🛑 is a form that closes with NO `ElicitationResult` and no tool
+  result after it (the MCP server crashing, say), which was not driven. #38's
+  transcript check does not clear that: it matches a declined permission
+  dialog's three records. `roost send` refuses the pane with exit 3 meanwhile,
+  which is the safe side.
+- **A late `elicitation_dialog` Notification.** On the 2.1.333 runs it came 6
+  to 12 seconds after the form opened, and two forms answered within about
+  two seconds fired none. A form closed just before its Notification could,
+  in principle, still have it fire and badge a working pane 🛑 with no form
+  open. The rule that a dialog answered in time fires no Notification was
+  measured for a permission dialog (a flat 6.00 s, 2.1.278); for a form it is
+  only what those runs showed.
+- **Two dialogs at once.** `ElicitationResult` badges `working` with no
+  subagent check, so a subagent's form closing while the main agent has a
+  DIFFERENT dialog open would clear that dialog's badge. The other choice
+  (`--tool-hook`) would keep a subagent's form's badge after the form is gone.
+  Neither case was measured.
+- **Deferred, with their issues.** A `roost send` that starts while the pane
+  reads working can still reach a form that opens during the send (#294). The
+  badge edge cases in #295: a clear is not matched to the dialog it closes (two
+  forms; a subagent's result and a permission dialog; the main PostToolUse and
+  a subagent's form); a form answered by the user's own Elicitation hook gets
+  no result and stays 🛑; a URL-mode form leaves a "waiting" dialog open while
+  the pane reads working; a form on a finished pane leaves it working.
+- **`agent_needs_input` is not wired.** Claude 2.1.333 sends it when ANOTHER
+  session in its agent list starts waiting (read from the shipped code, not
+  driven). The pane whose hook runs has no dialog on it, so badging it would
+  refuse every `send` to a free prompt.
 
 ### `roost answer` (#142): what it refuses, and what it cannot prove
 
@@ -1326,10 +1389,13 @@ no dialog, also fires Interrupt and no Stop.
   does a message queued mid-turn; either makes the tail unrecognisable. That is
   the intended answer to "cannot tell", and a new prompt clears it anyway.
 
-### codex 0.157.1 runs every hook in one shared process: a second codex pane's badges land on the first (#141)
+### codex runs every hook in one shared process: roost keeps its panes off it (#141, #145)
 
-**Severity: high, and older than #141.** It affects every codex badge, not only
-identity, on any machine running two codex agents at once on this version.
+**Severity: high where it still applies.** Since #145 a codex started
+through roost's shim is not affected. One that skips the shim — usually any
+codex typed by hand in a login zsh with Homebrew — still is: with two or more
+such codex agents at once, every badge, not only identity, can land on the
+wrong pane (#297).
 
 **What was measured** (codex-cli 0.157.1, tmux 3.6, macOS, 2026-09-30): one
 throwaway `-S` server, its own `CODEX_HOME`, `HOME` and XDG dirs, a local model
@@ -1354,18 +1420,71 @@ machine had a 0.159.2 app-server running too, with parent pid 1 — detached, so
 its `$TMUX_PANE` is whatever pane first started it, or none.
 
 **What #141 did about it:** only the identity. `adapters/codex/roost-codex-hook`
-skips identity when its parent's command line names `app-server`. So a codex
-pane on this version should read four `null`s in `status --json` instead of
-another agent's session — **inferred, not seen**: the guard is tested against a
-stand-in parent script named `app-server`, and no live codex has run the final
-hook. The badge is sent exactly as before. The upshot is that codex identity is
-delivered for no version measured so far.
+skipped identity when its parent's command line named `app-server`, and still
+sent the badge to `$TMUX_PANE`.
 
-**What would close it:** a way for a hook to learn its own TUI's pane. Nothing in
-the payload names the TUI or its terminal. Candidates to measure: whether the
-TUI passes anything per-session to the app-server that a hook can see; whether
-codex can be run without the shared app-server; or keying the pane from the
-session id — the pane whose codex process owns that session's rollout file.
+**Re-measured on codex-cli 0.171.0** (2026-12-01, tmux 3.6, macOS; one
+throwaway `-S` server per run, its own `CODEX_HOME`, `HOME`, XDG dirs and
+`COPILOT_HOME`, a logger on seven hook events recording `TMUX_PANE`, a per-pane
+marker variable, the parent chain and the payload):
+
+- The shared server is now the **default** for a plain `codex`: with no daemon
+  package installed, a plain `codex` refused to start and said to rerun with
+  `--no-daemon`. With one installed, the first TUI started
+  `codex app-server --listen unix:// --managed-daemon` as its child, and the
+  second pane's three hooks ran under it with the FIRST pane's `TMUX_PANE` and
+  the first pane's marker variable: the whole environment is the starter's.
+  The first pane read ✅ for the second pane's turn; the second had no badge.
+- A server started outside tmux (codex's own updater keeps one running, parent
+  pid 1) gave its hooks no `TMUX_PANE` at all: no codex pane badged.
+- `codex --no-daemon`, and any `-c key=value` override, ran the app-server
+  inside the TUI (`rpc.transport="in-process"` in codex's own log), even with
+  a shared server running: each pane's hooks were its own TUI's children and
+  saw its own `TMUX_PANE`.
+- `features.daemon_auto_start = false` in `config.toml` is not enough: it
+  stops codex starting a shared server, but a plain `codex` still joined one
+  that was running, and its hooks saw no pane.
+- The payload carries `session_id`, `turn_id`, `transcript_path`, `cwd`,
+  `model`, `permission_mode` (and the event's own fields). Nothing names the
+  TUI or its terminal, and no file a TUI holds open names its session.
+
+**What #145 did about it.** `shims/codex`, first on `PATH` in a roost pane like
+the claude and opencode shims, adds `--no-daemon` to an interactive codex
+(`codex [OPTIONS] [PROMPT]`, `codex resume`, `codex fork`), so its hooks report
+as its own pane. Every other subcommand and any `--remote` launch runs as
+typed, and so does a codex whose `--help` does not list `--no-daemon`. The
+adapter keeps its old rule for a hook whose parent is the shared app-server:
+it badges `$TMUX_PANE` (right for a single codex pane whose codex started the
+server, and that pane's `blocked` is what keeps `roost send` out of its
+dialog), and writes no dialog record and no identity. Review round 1 of #145
+tried "no badge at all" there and reverted it: it took `blocked` away from the
+common single-pane case. Live check on 0.171.0: two plain `codex` panes
+started through the shim each badged their own pane.
+
+**What it costs, and what is left.**
+- A codex started through the shim is not on the shared server: `codex queue`
+  and codex's remote control cannot reach it, and each codex pane runs its own
+  app-server.
+- **A codex typed by hand usually skips the shim.** A pane's shell is a login
+  shell, and on a Mac with Homebrew `~/.zprofile` runs `brew shellenv`, which
+  puts `/opt/homebrew/bin` ahead of the shims roost-pane-shell put first
+  (measured in review round 1; the 2026-09-15 roost-owned-settings design, M2,
+  measured the same for claude). That codex, one started by its full path,
+  with `ROOST_NO_SHIM`, or from `codex agents`, joins the shared server and
+  badges as before #145: right for a single codex pane whose codex started the
+  server, wrong or missing otherwise. `roost doctor` run in the pane warns
+  when `codex` does not resolve to the shim. Making the shim win there: #297.
+- The shim reads codex's top-level options from a list of codex 0.171.0's
+  value options, to tell a value from a subcommand; an option added later is
+  read as the start of a prompt, which still adds the flag to what is an
+  interactive launch anyway.
+- **A codex TUI whose own argv holds the text `app-server` is taken for the
+  shared server (#303).** The adapter skips the dialog record and identity
+  when its parent's command line contains `app-server` anywhere, so
+  `codex --no-daemon 'fix the app-server crash'` or `codex -C
+  ~/src/web-app-server` badges but records neither. A strict match was tried
+  in review round 1 and reverted in round 2: real server shapes it missed
+  would have written one session's identity onto another pane.
 
 ### A codex pane's 💥 error is inferred, and some dead turns still read ✅ done
 
@@ -2640,7 +2759,9 @@ places a reader of the log can still be wrong. Severity is stated on each.
   like Claude's. But when the hook's parent is codex's shared app-server
   (#145), the adapter sends a flagless `blocked` instead, because there the
   pane it names may not be the pane showing the dialog. That stamp carries no
-  description, so nothing says the dialog changed. Closing it: #145.
+  description, so nothing says the dialog changed. Since #145 a codex started
+  through roost's shim is not on that server; one that skips the shim still
+  is (#297).
 - **A line can land in a segment a reader has already left. Low.** A writer
   lists the segments, then appends to the newest. If another writer rotates in
   between — microseconds — the line goes into the segment just closed. It is

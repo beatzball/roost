@@ -36,7 +36,29 @@ agent starts. It does this without editing your own config files.
   `roost doctor` tells you when this applies.
   opencode 2 badges through `roost install` instead — see
   [State Badges](/docs/state-badges).
-- **codex, pi and copilot** still badge only through `roost install`. See
+- **codex** runs through a small roost shim too. When you start codex
+  interactively — `codex`, `codex resume`, `codex fork` — it adds one flag,
+  `--no-daemon`, so that codex runs on its own instead of joining codex's
+  shared background server. On that server every codex pane's hooks report as
+  the pane that started it, so with several codex panes the badges land on
+  the wrong pane (see [State Badges](/docs/state-badges)). Every other codex
+  command runs exactly as you typed it. codex's hooks themselves still come
+  from `roost install`.
+
+  With roost's wiring on, `roost spawn`, `roost split`, `roost revive` and
+  `roost restore` go through the shim — unless your shell's startup files put
+  codex's own directory ahead of it again (for example a `brew shellenv` line
+  in `~/.zshenv`, which the shell that `roost spawn NAME "codex"` starts
+  reads). A `codex` you **type** in a pane often does not: a pane's shell
+  is a login shell, and on a Mac with Homebrew your `~/.zprofile` usually runs
+  `brew shellenv`, which puts Homebrew's codex ahead of roost's shims. That
+  codex uses the shared server and badges as it did before: right when it is
+  the one codex pane and its codex started that server; wrong or missing with
+  several codex panes, or when the server was started elsewhere (codex's own
+  updater can keep one running). `roost doctor` run in the pane tells you
+  which one you get. To fix it, put roost's shims first again after your
+  startup files, or start codex with `--no-daemon`.
+- **pi and copilot** still badge only through `roost install`. See
   [State Badges](/docs/state-badges).
 
 Each roost checkout gets its own folder under `~/.config/roost/wiring/`, so a
@@ -52,7 +74,8 @@ You can back out at every level:
 | to run without roost's wiring | do this |
 |---|---|
 | one `claude` | `ROOST_NO_SHIM=1 claude` |
-| every `claude` you type in one shell | `export ROOST_NO_SHIM=1` (a `roost spawn` from that shell is still wired — unless that command is what starts the roost server, which then opts out every pane until `roost wiring on`) |
+| one `codex` (it joins codex's shared server, so its badge is right only while it is the one codex pane and started that server) | `ROOST_NO_SHIM=1 codex` |
+| every `claude` or `codex` you type in one shell | `export ROOST_NO_SHIM=1` (a `roost spawn` from that shell is still wired — unless that command is what starts the roost server, which then opts out every pane until `roost wiring on`) |
 | new panes in one roost session | `roost wiring off -t SESSION` (undo: `roost wiring on -t SESSION`) |
 | this roost server, until it stops | `roost wiring off` (undo: `roost wiring on`) |
 | every roost server, from the start | `set -g @roost-wiring-enabled off` in `~/.config/roost/roost.conf` |
@@ -61,7 +84,9 @@ You can back out at every level:
 `ROOST_NO_SHIM` must have a value: `ROOST_NO_SHIM=` with nothing after it is not
 a request to back out. For one opencode run, use
 `env -u OPENCODE_CONFIG_DIR opencode`. You can also run `claude` by its full
-path, which never goes through the shim.
+path, which never goes through the shim. The same is true of `codex` by its
+full path: it joins codex's shared server, so its badge is right only while it
+is the one codex pane and started that server.
 
 `roost wiring remove` deletes `~/.config/roost/wiring/` and leaves a
 `~/.config/roost/wiring.off` marker, so the next server start does not wire

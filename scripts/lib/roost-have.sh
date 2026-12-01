@@ -5,7 +5,8 @@
 #
 # Why not `command -v NAME`: inside a roost pane, roost's own shim directory
 # (shims/, marked by its .roost-shim file) is first on PATH, and it holds a
-# `claude` and an `opencode` that are roost's wrappers, not the harnesses.
+# `claude`, an `opencode` and a `codex` that are roost's wrappers, not the
+# harnesses.
 # `command -v opencode` then answers "yes" on a machine with no opencode at
 # all. Every place roost asks "is this harness installed?" — install's list of
 # harnesses to wire, doctor's opencode checks, the opencode version probe that

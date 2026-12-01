@@ -16,6 +16,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0]
+
+roost can now start an agent in its own git worktree. `roost spawn
+--worktree NAME CMD` makes a fresh worktree and branch from the
+remote's default branch, starts the agent there, and prints the pane
+and the path. `roost worktree list` and `roost worktree remove` manage
+them, and removal refuses whenever the worktree may still hold work.
+
 ### Added
 
 - `roost spawn --worktree NAME [CMD]` starts an agent in a git worktree
@@ -51,6 +59,79 @@ and this project uses [Semantic Versioning](https://semver.org/).
   refuses a send only when the badge, or the screen at that check, shows
   the dialog; answer the dialog in the pane.
 - `roost status --json` gains `worktree` and `branch` for each pane.
+
+## [0.14.4]
+
+Each codex pane that roost starts now shows its own badge, even with
+several codex panes. A codex you type by hand may still use codex's
+shared server, as before; `roost doctor` tells you when.
+
+### Fixed
+
+- A codex that roost starts in a pane now shows its own badge, even
+  with several codex panes (#145). Before, a plain `codex` joined
+  codex's shared background server, and codex ran every pane's hooks
+  inside it as the pane that started it: the first pane showed the
+  second pane's state, and the second showed nothing. Now roost's new
+  codex shim adds `--no-daemon` when codex starts interactively
+  (`codex`, `codex resume`, `codex fork`) in a pane whose `PATH` puts
+  roost's shims first: with roost's wiring on, `roost spawn`, `roost
+  split`, `roost revive`, `roost restore`, and a shell with no startup
+  file that moves another codex ahead. Every other codex command runs
+  as you typed it, and so does a codex too old to have the flag. Such a codex is not on the
+  shared server, so `codex queue` and codex's remote control cannot
+  reach it.
+- Not fixed: a `codex` you type in a login zsh whose `~/.zprofile` runs
+  `brew shellenv` (the usual Homebrew setup) finds Homebrew's codex
+  first and skips the shim, as does codex by its full path or with
+  `ROOST_NO_SHIM=1`. It uses the shared server and badges as before:
+  right for a single codex pane whose codex started that server, wrong
+  or missing otherwise (#297). `roost doctor` now warns when `codex` in
+  a pane does not resolve to roost's shim.
+- `roost doctor` no longer says "codex found" on a machine whose only
+  `codex` is roost's shim.
+
+## [0.14.3]
+
+roost no longer accepts an MCP server's form for you. When a tool asks
+you to confirm something, such as "Permanently delete …?", the pane now
+reads 🛑 blocked, and `roost send` refuses it instead of pressing Enter
+on Accept. Run `roost upgrade` to get the new hooks.
+
+### Fixed
+
+- A Claude pane with an MCP server's form open now reads 🛑 blocked, and
+  `roost send` refuses it with exit `3`. An MCP server can ask you to fill
+  in a form or confirm something (MCP calls this *elicitation*), for
+  example "Permanently delete …?". When the tool was already allowed, no
+  permission dialog opened, so the pane read ⏳ working. `roost send`
+  typed its text, which the form ignored, and its Enter submitted the
+  selected button, **Accept**. `send` exited `0` and the text was lost
+  (#106). roost now wires Claude's `Elicitation` hook, which fires as the
+  form opens, and `ElicitationResult`, which puts the pane back to ⏳
+  working when the form closes by a button or by Esc. The `Notification`
+  matcher also takes `elicitation_dialog` and `elicitation_url_dialog`,
+  so an older Claude without these hooks still badges, later: on the
+  2.1.333 runs measured, that Notification came 6 to 12 seconds after the
+  form opened. `wait-done` waits on a form as it waits on a permission dialog,
+  and the event log records it with the form's message as the reason.
+- With the `Elicitation` hook, `roost status --json` names the form:
+  `dialog.kind` is `elicitation`. `roost answer` still sends nothing to a
+  form and exits `8`, and now says why: *this is an MCP form (an MCP server
+  asked for input). roost has no keys for it; answer it at the pane*. A
+  form badged only by the `Notification` has no dialog record: `dialog` is
+  `null`, and `roost answer` refuses it with its usual line for a dialog it
+  cannot name.
+- **To get the fix on a machine that is already set up**, run
+  `roost upgrade`. Measured on a temporary home with a roost server
+  running: it rewrites both Claude settings files that roost writes. Those
+  are your `~/.claude/settings.json` and the file a running roost server
+  gives its panes. After `git pull` and `roost install`, only
+  `~/.claude/settings.json` is new. Then run `roost wiring on`, or restart
+  the roost server, to update the server's file. `roost doctor` names
+  each file that still lacks the `Elicitation` hook. Your own hooks in
+  `settings.json` are kept. A Claude that was already running can keep
+  its old hooks until it restarts (not measured here).
 
 ## [0.14.2]
 
