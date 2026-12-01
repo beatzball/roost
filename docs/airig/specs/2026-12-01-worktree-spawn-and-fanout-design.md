@@ -1,9 +1,8 @@
 # Spawn into a worktree (#40), then fan-out (#288) — design
 
-Status: **draft for the user, 2026-12-01. Nothing here is built.** Eight
-questions are open; they are all in §0, numbered, each with two options, the
-cost of each and a recommendation. Everything else in this file follows the
-recommended answer, and says where it would change.
+Status: **decided 2026-12-01. Nothing here is built.** The user answered
+the eight questions in §0 on 2026-12-01 (option A for each); the rest of
+this file follows those answers.
 
 Base: `main` at `f83bd67` (roost 0.14.2). Measured on macOS, 2026-12-01, with
 git 2.50.1, tmux 3.6, Claude Code 2.1.333 and codex-cli 0.171.0. Every
@@ -32,104 +31,73 @@ Words used before they are explained:
 
 ---
 
-## 0. Decisions for the user
+## 0. Decisions
 
-Answer each with A or B. The recommendation is first and marked.
+All eight were decided by the user on 2026-12-01: option A for each. The
+rest of this file follows them. Each rejected option is kept in one line
+with its cost, so a later reader can see why it lost.
 
-**1. Where does a new worktree start, when the caller names no base?**
+1. **Base: the remote's default branch, fetched just before.** roost
+   fetches it (M1, M6), branches with `--no-track`, and leaves the local
+   default branch alone. `--base REF` overrides; `--base HEAD` is the
+   caller's own commit, which a coordinator on a feature branch must pass to
+   give its workers its unpushed commits. One network round trip per spawn,
+   one per fan-out.
+   *Rejected: the caller's checked-out commit (`HEAD`) — a main checkout
+   that has not pulled gives every worker an old base, silently.*
 
-- **A (recommended) — the remote's default branch, fetched just before.**
-  roost fetches it (M1, M6), branches with `--no-track`, and leaves the local
-  default branch alone. `--base REF` overrides; `--base HEAD` is the caller's
-  own commit. Cost: a coordinator on a feature branch must pass `--base HEAD`
-  or its workers miss its unpushed commits. One network round trip per spawn
-  (one per fan-out in Part 2).
-- **B — whatever the caller's directory has checked out (`HEAD`).** This is
-  what the board's comment on #40 asked for. Cost: a main checkout that has
-  not pulled for a week gives every worker a week-old base, silently. No
-  network.
+2. **Names: a short random suffix every time** (`fix-login-k7q`): three
+   letters of the stable-ID alphabet, 32,768 values, re-drawn on a local
+   clash. `--exact` drops the suffix and accepts a refusal on a clash.
+   *Rejected: a number only on a clash (`fix-login-2`) — a branch still open
+   in a pull request often looks free locally; measured (M2), the new
+   worker's `--force-with-lease` push replaced the pull request's commit.*
 
-**2. How does roost keep a name from being reused?**
+3. **Branch: `roost/<name>-<suffix>`.** The worktree folder and the window
+   are `<name>-<suffix>`. Every fleet branch lists with `git branch --list
+   'roost/*'`. A repository with a branch named exactly `roost` cannot hold
+   `roost/…` (git's rule), and spawn refuses there.
+   *Rejected: `<name>-<suffix>`, the same word everywhere — no namespace, so
+   a fleet's branches mix with a person's.*
 
-- **A (recommended) — a short random suffix every time:** `fix-login-k7q`.
-  Three letters of the stable-ID alphabet, 32,768 values, re-drawn on a local
-  clash. `--exact` drops the suffix for a caller that wants the bare name and
-  accepts a refusal. Cost: names are less pretty; a person types the suffix.
-- **B — a number only on a clash:** `fix-login`, then `fix-login-2`. Cost: a
-  name is "free" when nothing local holds it, and a branch still open in a
-  pull request is often not held locally. Measured (M2): the new worker took
-  the name, a plain push was rejected, and `--force-with-lease` replaced the
-  pull request's commit.
+4. **Ignore: add `/.claude/worktrees/` to the repository's own
+   `info/exclude`, once, and say so on stderr.** That file is local and
+   never committed; measured to hide the worktrees (M3).
+   *Rejected: leave it — `git status` in the main checkout shows
+   `?? .claude/`, and a `git add -A` there commits the other agents'
+   checkouts as gitlinks.*
 
-**3. What is the branch called?**
+5. **Trust dialog: detect it and badge the pane `blocked`.** A bounded
+   watcher reads the screen for the measured dialog text and writes the
+   badge from outside the pane (§4.10). `send` then refuses the pane;
+   `status`, `wait-done` and `fanout wait` show it; a person answers it in
+   the pane. It runs for every spawn with a command, not only
+   `--worktree`, because a harness in a new plain folder stops on the same
+   dialog (M5). No `--accept-trust`.
+   *Rejected: also `--accept-trust` — roost would answer a dialog on its
+   own, and Claude's default choice there is "No, exit".*
 
-- **A (recommended) — `roost/<name>-<suffix>`.** The worktree folder and the
-  window are `<name>-<suffix>`. Every fleet branch lists with
-  `git branch --list 'roost/*'`. Cost: the branch is not the same word as the
-  folder; a repository that already has a branch named exactly `roost`
-  cannot hold `roost/…` (git's own rule), and spawn refuses there.
-- **B — `<name>-<suffix>`, the same word for folder, window and branch.**
-  Cost: no namespace; a fleet's branches mix with a person's.
+6. **No setup command in Part 1; it gets its own issue.** Part 1 copies a
+   named list of git-ignored files (`.env`) and stops there. An agent in a
+   fresh worktree may spend its first minutes installing dependencies.
+   *Rejected: setup in Part 1 — a failed setup leaves a pane with no agent
+   and no badge, which a fan-out must tell apart from a slow start; it
+   doubles Part 1's tests.*
 
-**4. A repository that does not ignore `.claude/worktrees/` shows every
-worktree as untracked in its main checkout (M3). What does roost do?**
+7. **Done: an explicit `roost fanout done ID WORKER`.** The first prompt
+   roost gives a worker ends with that exact line. It works for every
+   harness and for a plain command. A worker whose turn ends without it
+   shows as `idle`, not `done`; anyone (the coordinator, a person, a board)
+   may run the line for it.
+   *Rejected: the end of the worker's first turn — a turn that ends on a
+   question counts as done, and codex hooks can record a turn on another
+   codex pane (#145), which breaks a best-of-N with codex in it.*
 
-- **A (recommended) — add `/.claude/worktrees/` to the repository's own
-  `info/exclude`, once.** That file is local and is never committed. Measured
-  to hide it. Cost: roost writes one line into a file under `.git` that the
-  person did not ask it to touch; spawn says so on stderr the one time.
-- **B — leave it.** Cost: `git status` in the main checkout shows
-  `?? .claude/` for as long as any worktree exists, and an agent there that
-  runs `git add -A` commits the other agents' checkouts as gitlinks.
-
-**5. A harness started in a repository it has never trusted stops on a trust
-dialog that no hook reports (M5). What does roost do?**
-
-- **A (recommended) — detect it and badge the pane `blocked`.** A bounded
-  watcher reads the screen for the measured dialog text and sets the badge
-  through the normal state path. `send` then refuses the pane, `status`,
-  `wait-done` and `fanout wait` show it, and a person answers it in the
-  pane (`roost answer` does not cover this dialog; §4.10). Cost: a
-  screen read every 0.5 s for up to 30 s per spawn, and every 2 s until a
-  found dialog is answered (at most an hour); the dialog text is matched, so a
-  harness that rewords it is missed until the text is re-measured.
-- **B — A, plus `--accept-trust`, which answers the dialog for a caller whose
-  person chose the directory.** Cost: roost then answers a dialog on its own,
-  which it has never done (`roost answer` is a person's verb). Claude's
-  default choice on that dialog is "No, exit", so a wrong key closes the
-  agent.
-
-**6. Should Part 1 run a setup command (for example `npm ci`) in a new
-worktree?**
-
-- **A (recommended) — not in Part 1; its own issue.** Part 1 copies a named
-  list of git-ignored files (`.env`) and stops there. Cost: an agent in a
-  fresh worktree may spend its first minutes installing dependencies.
-- **B — in Part 1: the pane runs the command, then the agent.** Cost: a
-  failed setup leaves a pane with no agent and no badge, which a fan-out then
-  has to tell apart from a slow start. It doubles Part 1's test matrix.
-
-**7. How does a fan-out worker say it is done?**
-
-- **A (recommended) — an explicit verb: `roost fanout done ID WORKER`.** The
-  first prompt roost gives a worker ends with that exact line. Works for
-  every harness and for a plain command. A worker whose turn ends without it
-  shows as `idle`, not `done`. Cost: it depends on the agent running the
-  line; one that forgets holds the barrier open until a person or the
-  coordinator runs it for it.
-- **B — the end of the worker's first turn** (glue over the turn records
-  `wait-done --turn` already reads). No cooperation needed. Cost: a turn that
-  ends on a question counts as done. And codex hooks run in one shared
-  app-server, so a turn can be recorded on another codex pane
-  (`docs/known-gaps.md`, #145): a best-of-N with codex in it would be wrong.
-
-**8. How long after a worker starts may roost call it `gone`?**
-
-- **A (recommended) — 15 s.** Cost: a harness that takes longer than 15 s to
-  start and then crashes is reported a little later than it could be; none
-  is reported early.
-- **B — 60 s.** Cost: a worker whose pane closes at once (a typo in its
-  command) holds `fanout wait` for a minute.
+8. **Gone: never before 15 s after a worker starts.** A harness that takes
+   longer than 15 s to start and then crashes is reported a little later
+   than it could be; none is reported early.
+   *Rejected: 60 s — a worker whose pane closes at once (a typo in its
+   command) holds `fanout wait` for a minute.*
 
 ---
 
@@ -504,13 +472,14 @@ is an assertion in `tests/test-spawn-worktree.sh` (§1) or a docs task (§4.11).
 
 The board's comment on #40 adds five: `--cwd DIR` (§4.1); the worktree under
 the main checkout, never nested (§4.4); one name for window, folder and
-branch, printed (§4.2; decision 3 is where it differs); print the directory,
-and one JSON document with `--json` (§4.6); the trust dialog detected and
-badged, or an explicit `--accept-trust`, never answered silently (§4.10,
-decision 5). Where it asked to branch from the caller's checkout, decision 1
-is the choice. Two earlier comments on #40 ask for a setup command (decision
-6) and a copied list of ignored files (§4.4), and record the base in git
-config (§4.7).
+branch, printed (§4.2; the branch adds the `roost/` namespace, decision 3);
+print the directory, and one JSON document with `--json` (§4.6); the trust
+dialog detected and badged, never answered silently (§4.10, decision 5; no
+`--accept-trust`). It asked to branch from the caller's checkout; decision 1
+chose the fetched remote default instead, with `--base HEAD` for that case.
+Two earlier comments on #40 ask for a setup command (left to its own issue,
+decision 6) and a copied list of ignored files (§4.4), and record the base
+in git config (§4.7).
 
 ### 4.1 The interface
 
@@ -562,7 +531,7 @@ From NAME and a suffix (decision 2):
 
 ### 4.3 The base
 
-Decision 1, A:
+Decision 1:
 
 1. `--base REF` given: `git rev-parse --verify REF^{commit}` in DIR. No
    fetch. Exit 24 if it does not resolve.
@@ -591,7 +560,7 @@ Then: `git worktree add --quiet --no-track -b <branch> <path> <base>`.
 - The main checkout is `dirname` of `git rev-parse --path-format=absolute
   --git-common-dir` (M3). Never the caller's own worktree.
 - `mkdir -p <main>/.claude/worktrees`.
-- Decision 4, A: if `git check-ignore -q .claude/worktrees/<leaf>` says it is
+- Decision 4: if `git check-ignore -q .claude/worktrees/<leaf>` says it is
   not ignored, append `/.claude/worktrees/` to `<common dir>/info/exclude`
   and print one stderr line saying so. Never `.gitignore`, never a committed
   file.
@@ -699,7 +668,7 @@ whose directory is in it, if any.
 worktree. Nothing in §4.2–§4.8 looks at what runs in the pane. The trust
 watcher (§4.10) starts only when CMD is given.
 
-### 4.10 The trust watcher (decision 5, A)
+### 4.10 The trust watcher (decision 5)
 
 When CMD is given, spawn starts one background watcher for the new pane and
 returns at once. The watcher is a process `spawn` starts, outside the pane,
@@ -742,9 +711,7 @@ drives both phases.
 The watcher runs for every spawn with a CMD, not only `--worktree`: a
 harness in a new plain folder stops on the same dialog (M5). Plain spawn's
 output is unchanged; this is the one addition a no-flag spawn gets, and it
-is invisible unless a dialog is on screen. *If the user wants no-flag spawn
-strictly untouched, the watcher can be limited to `--worktree`; say so with
-decision 5.*
+is invisible unless a dialog is on screen (decided with decision 5).
 
 ### 4.11 Docs
 
@@ -898,7 +865,7 @@ Worked out on every read; only `done` and `gone` are stored.
 | `idle` | badge `done` or `idle` with no done marker: the turn ended, the worker has not said it is done |
 | `error` | badge `error`, no marker |
 
-**Done (decision 7, A).** `roost fanout done ID WORKER` writes the marker
+**Done (decision 7).** `roost fanout done ID WORKER` writes the marker
 with link(2): the first writer wins, a second exits 6 ("already done" or
 "already gone") and changes nothing. No such fan-out or worker: exit 3. Anyone may run it: the worker, the
 coordinator after reading it, a person, a board. `--note TEXT` (or `-` for
@@ -906,7 +873,7 @@ stdin) stores the worker's report beside the marker. Explicit arguments,
 never `$TMUX_PANE` or environment: a codex worker's tool commands can run
 with another codex pane's environment (#145).
 
-**Gone (decision 8, A).** `fanout wait` and `fanout status` write `gone`
+**Gone (decision 8).** `fanout wait` and `fanout status` write `gone`
 when ALL of these hold:
 
 1. there is no `done` marker;
@@ -1041,7 +1008,7 @@ verbs), `CHANGELOG.md`, version bump in the feature PR.
 - **codex identity and turns under the shared app-server (#145).** Codex
   workers get no session id in the manifest, and their badges can land on
   another codex pane, so `fanout status` can show a codex worker's state
-  wrong. Done and gone do not depend on badges (decision 7, A), so the
+  wrong. Done and gone do not depend on badges (decision 7), so the
   barrier stays right. *Not measured on 0.171.0*; last measured on 0.157.1.
 - **A sandboxed worker may not be able to run `roost fanout done`.** It
   writes under `XDG_STATE_HOME`, outside a workspace sandbox. *Not
@@ -1065,7 +1032,7 @@ verbs), `CHANGELOG.md`, version bump in the feature PR.
 
 Committing, pushing, pull requests, merge tracking, branch deletion (apart
 from §4.5's undo of a branch roost made a moment earlier), diff viewing,
-port assignment, environment sync, a setup command (decision 6, A), picking
+port assignment, environment sync, a setup command (decision 6: its own issue), picking
 a best-of-N winner, `split --worktree`, and roost answering any dialog by
 itself.
 
