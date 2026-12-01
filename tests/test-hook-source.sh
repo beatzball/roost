@@ -108,6 +108,15 @@ assert_eq "$claude_out" "$bare_out" \
 # that entry (Claude's SessionEnd default is 1.5 s), and the prose line on
 # what it records grew to say `/clear` and `/resume` record interrupted:
 # one changed JSON line, and two prose lines became three.
+#
+# Two more for #106, claude only: Elicitation (`blocked --elicitation-hook`)
+# and ElicitationResult (`working --elicitation-result-hook`, a plain `working`
+# until flock round 1), inserted between
+# PermissionRequest and Notification, and the Notification matcher widened to
+# `permission_prompt|elicitation_dialog|elicitation_url_dialog`. Re-captured
+# the same way: six added JSON lines, one changed matcher line, the
+# Notification prose paragraph rewritten (five lines became thirteen), and
+# "the other ten" becoming "the other twelve".
 expected_claude="$(sed "s|@@ROOST_HOME@@|$HERE|g" "$HERE/tests/fixtures/hooks-claude.txt")"
 assert_eq "$claude_out" "$expected_claude" \
   "'roost hooks claude' is byte-identical to the fixture (d58ba14, plus #38's re-capture)"

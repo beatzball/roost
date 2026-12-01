@@ -17,11 +17,12 @@
 # With `error` instead of `done` it reads nothing and clears that reply: the
 # codex adapter uses it for a turn that ended with no reply (#39).
 #
-# The other three flags each say "stdin is THAT event's payload", and each is a
+# The other four flags each say "stdin is THAT event's payload", and each is a
 # flag rather than an always-on read for the same reason --stop-hook is one: a
 # human typing `roost state blocked` at a terminal must never wait on a stdin
-# nobody closes. --notification-hook and --permission-request-hook go with
-# `blocked` and record the dialog (#38, #91); --stop-failure-hook goes with
+# nobody closes. --notification-hook, --permission-request-hook and
+# --elicitation-hook go with `blocked` and record the dialog (#38, #91, #106;
+# the last one is an MCP server's form); --stop-failure-hook goes with
 # `error` and records which kind of API error ended the turn (#55).
 #
 # The second form is not a state at all. --subagent-hook goes with Claude's
@@ -101,6 +102,32 @@ stop_failure_hook=0
 # below cost the human nothing.
 permission_request_hook=0
 [ "${2:-}" = "--permission-request-hook" ] && permission_request_hook=1
+# Claude Code's Elicitation hook, with `blocked` (#106): an MCP server asked
+# the human to fill in a form. It means "stdin is that hook's payload", and it
+# is a flag for the reason every dialog flag above is one.
+#
+# WHY A THIRD DIALOG HOOK. Measured on Claude Code 2.1.333 with a fake
+# Messages API, a throwaway tmux server and a local MCP server whose tool calls
+# `elicitation/create` (#106, 2 of 2 runs): the form opens about 34 ms after
+# PreToolUse, and Elicitation fires then. No PermissionRequest fires for a
+# form, and the `elicitation_dialog` Notification comes about 6.4 s later. In
+# that window the pane read `working`, and `roost send` typed its text (the
+# form ignores it) and pressed Enter -- which submits the selected button,
+# Accept. So this flag badges the pane at once.
+#
+# It is a PermissionRequest in everything but its payload, and it is set as
+# one: the report walk, the dialog record, the description and the event log
+# all key on $permission_request_hook, and a form needs every one of them. The
+# payload reader below is the only place that looks at $elicitation_hook,
+# because a form names an MCP server and a message, not a tool and its input.
+# ElicitationResult, which fires when the form closes by any button or by
+# Escape, is wired to `working --elicitation-result-hook` (below, and
+# scripts/lib/roost-hooks.sh says why).
+elicitation_hook=0
+if [ "${2:-}" = "--elicitation-hook" ]; then
+  elicitation_hook=1
+  permission_request_hook=1
+fi
 # Claude's Stop, and only Claude's: this call may have to be held back because
 # a dialog is open on the pane (#91). Whether it IS held back is decided by
 # tmux at the write, at the bottom of this file, never from a value read
@@ -119,6 +146,15 @@ stop_while_blocked=0
 # the pane already reads 🛑. See the agent_id check below.
 tool_hook=0
 [ "${2:-}" = "--tool-hook" ] && tool_hook=1
+# Claude Code's ElicitationResult, with `working`, and only it (#106): an MCP
+# server's form closed, by a button or by Escape, and the tool that asked goes
+# on. It is the same turn, so a hold goes with the stamp, exactly as for the
+# tool hook above -- see the hold_carry call at the transition out of blocked.
+# It reads NO stdin: nothing in the payload changes what it writes, and a
+# subagent check like --tool-hook's would keep the badge of a subagent's form
+# after the form is gone (scripts/lib/roost-hooks.sh says why).
+elicitation_result_hook=0
+[ "${2:-}" = "--elicitation-result-hook" ] && [ "$state" = "working" ] && elicitation_result_hook=1
 # Claude Code's UserPromptSubmit, with `working`, and only it (#95). It means
 # "stdin is that event's payload": the transcript path is taken from it so an
 # Esc later in the turn can be read from Claude's transcript. A flag, for the
@@ -1283,7 +1319,9 @@ fi
 #            command approval on codex (M3). Everything else is `other`,
 #            and `roost answer` sends nothing to an `other`: a multi-select,
 #            two questions, a tool not yet measured, a SUBAGENT's dialog (it
-#            names an agent_id; not measured), a payload no reader could parse
+#            names an agent_id; not measured), a payload no reader could parse.
+#            `elicitation` is an MCP form (#106), set by the Elicitation hook
+#            whatever its payload held, and `roost answer` refuses it by name
 #   options  how many options the MODEL gave, for a question; 0 otherwise.
 #            Claude adds "Type something." and "Chat about this" by itself, and
 #            those rows are not the model's, so they are not counted
@@ -1322,6 +1360,7 @@ import sys, json, os, zlib
 # the short forms accept characters this must not.
 NAME = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 harness = sys.argv[1] if len(sys.argv) > 1 else ""
+form = len(sys.argv) > 2 and sys.argv[2] == "1"
 try:
     d = json.load(sys.stdin)
 except Exception:
@@ -1334,7 +1373,20 @@ out = ""
 name = d.get("tool_name")
 inp = d.get("tool_input")
 name_ok = isinstance(name, str) and 0 < len(name) <= 64 and all(c in NAME for c in name)
-if name_ok:
+# An MCP form (#106, the Elicitation hook) names no tool. It names the server
+# that asked and the message it showed, so those stand in for the tool name and
+# its input: the server is checked as a tool name is, and the message is the
+# detail. The pair is what (name, inp) means below, digest included.
+if form:
+    name = d.get("mcp_server_name")
+    inp = {k: d.get(k) for k in ("message", "mode", "url") if isinstance(d.get(k), str)}
+    name_ok = isinstance(name, str) and 0 < len(name) <= 64 and all(c in NAME for c in name)
+if form and name_ok:
+    # "<server> form: <message>", cut at 110 rather than 120 so the longest
+    # one still fits the 190 the shell allows below.
+    detail = "".join(c for c in inp.get("message", "") if 31 < ord(c) != 127)[:110]
+    out = name + " form" + (": " + detail if detail else "")
+elif name_ok:
     out = name
     detail = ""
     if isinstance(inp, dict):
@@ -1357,7 +1409,12 @@ sys.stdout.write(out + "\n")
 # The dialog line, for `roost answer`. See the comment above this reader.
 kind, opts = "other", 0
 sub = d.get("agent_id")
-if name_ok and isinstance(inp, dict) and not (isinstance(sub, str) and sub):
+if form:
+    # Kind `elicitation` whoever opened it, a subagent included, and whatever
+    # the payload held: the hook that fired IS the fact. `roost answer` has no
+    # measured keys for a form and refuses it by this kind.
+    kind = "elicitation" if harness == "claude" else "other"
+elif name_ok and isinstance(inp, dict) and not (isinstance(sub, str) and sub):
     if harness == "claude" and name == "AskUserQuestion":
         qs = inp.get("questions")
         if isinstance(qs, list) and len(qs) == 1 and isinstance(qs[0], dict):
@@ -1374,7 +1431,7 @@ if name_ok and isinstance(inp, dict) and not (isinstance(sub, str) and sub):
         kind = "permission"
 canon = json.dumps([name, inp], sort_keys=True, separators=(",", ":"))
 digest = "%08x" % (zlib.crc32(canon.encode("utf-8", "replace")) & 0xffffffff)
-sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "$dialog_harness" 2>/dev/null || true)"
+sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "$dialog_harness" "$elicitation_hook" 2>/dev/null || true)"
   elif command -v jq >/dev/null 2>&1; then
     # \A and \z, not ^ and $: in jq's regex engine $ also matches before a
     # trailing newline, the same trap the StopFailure reader above documents.
@@ -1383,6 +1440,23 @@ sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "
     # line as "<kind> <options>" and then a FOURTH line, the canonical
     # (tool name, tool input) the shell digests below with cksum. `falsy` is
     # python's truthiness, so the two readers refuse the same previews.
+    # An MCP form (#106) gets its own program: the same four lines, built from
+    # the server name and the message as the python reader builds them.
+    if [ "$elicitation_hook" = 1 ]; then
+    fields="$(printf '%s' "$payload" | jq -r --arg h "$dialog_harness" '
+      if type == "object" then
+        (if (.transcript_path | type) == "string" and ((.transcript_path | test("\n")) | not)
+         then .transcript_path else "" end),
+        (if (.mcp_server_name | type) == "string" and (.mcp_server_name | test("\\A[a-zA-Z0-9_.-]{1,64}\\z"))
+         then (.mcp_server_name) as $n
+              | (if (.message | type) == "string" then .message else "" end)
+              | gsub("[[:cntrl:]]"; "") | .[0:110]
+              | if . == "" then $n + " form" else $n + " form: " + . end
+         else "" end),
+        (if $h == "claude" then "elicitation 0" else "other 0" end),
+        ([.mcp_server_name, ({message, mode, url} | with_entries(select(.value | type == "string")))] | tojson)
+      else "", "", (if $h == "claude" then "elicitation 0" else "other 0" end), "null" end' 2>/dev/null || true)"
+    else
     fields="$(printf '%s' "$payload" | jq -r --arg h "$dialog_harness" '
       def falsy: . == null or . == false or . == "" or . == 0 or . == [] or . == {};
       if type == "object" then
@@ -1415,6 +1489,7 @@ sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "
          else "other 0" end),
         ([.tool_name, .tool_input] | tojson)
       else "", "", "other 0", "null" end' 2>/dev/null || true)"
+    fi
   fi
   transcript="${fields%%$'\n'*}"
   rest=""
@@ -1464,7 +1539,14 @@ EOF
       d_digest="$(printf '%08x' "$d_digest" 2>/dev/null || true)"
       d_token="$(printf '%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM" 2>/dev/null || true)"
     fi
-    case "$d_kind" in permission|question|other) ;; *) d_kind=other ;; esac
+    case "$d_kind" in permission|question|other|elicitation) ;; *) d_kind=other ;; esac
+    # A form is kind `elicitation` because THIS hook fired, whatever its
+    # payload held -- a payload no reader could parse included, which leaves
+    # the line above at `other`. The python reader already says so; this is
+    # what makes the jq reader, or none, agree with it.
+    if [ "$elicitation_hook" = 1 ]; then
+      [ "$dialog_harness" = claude ] && d_kind=elicitation || d_kind=other
+    fi
     case "$d_opts" in [0123456789]) ;; *) d_opts=0 ;; esac
     [ "$d_kind" = question ] || d_opts=0
     case "$d_digest" in ''|*[!0123456789abcdef]*) d_digest=00000000 ;; esac
@@ -2532,14 +2614,21 @@ else
     # path.
     stamp_wr=()
     # Back to working from a dialog is the same turn: a hold goes with it
-    # (hold_carry). The ONLY same-turn way back is the approved tool's
-    # PostToolUse / PostToolUseFailure, and both pass --tool-hook; anything
-    # else stamping working on a blocked pane is a NEW prompt -- an older
-    # wiring's UserPromptSubmit has no --prompt-hook, and `roost state
-    # working` has neither -- and must not inherit the previous turn's hold
-    # (flock round 2, reproduced: the old main reply read as this turn's, and
-    # a no-reply Stop filed it as this turn's file).
-    if [ "$state" = "working" ] && [ "$prev" = "blocked" ] && [ "$tool_hook" = 1 ]; then
+    # (hold_carry). The same-turn ways back are the approved tool's
+    # PostToolUse / PostToolUseFailure, which pass --tool-hook, and an MCP
+    # server's form closing, ElicitationResult, which passes
+    # --elicitation-result-hook (#106). Without that second one a form inside
+    # a held turn moved @agent_since and left the hold on the old stamp: `read
+    # --json` called the main reply stale, an empty release Stop lost it and
+    # its turn file, and a SessionEnd left the pane working (flock round 1 on
+    # #106, reproduced). Anything else stamping working on a blocked pane is a
+    # NEW prompt -- an older wiring's UserPromptSubmit has no --prompt-hook,
+    # and `roost state working` has neither -- and must not inherit the
+    # previous turn's hold (flock round 2 on #95/#97, reproduced: the old main
+    # reply read as this turn's, and a no-reply Stop filed it as this turn's
+    # file).
+    if [ "$state" = "working" ] && [ "$prev" = "blocked" ] \
+       && { [ "$tool_hook" = 1 ] || [ "$elicitation_result_hook" = 1 ]; }; then
       hold_carry "$now"
       stamp_wr+=("${HOLD_WR[@]}")
     fi

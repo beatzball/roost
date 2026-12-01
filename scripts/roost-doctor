@@ -207,6 +207,14 @@ case "$(_settings_state "$settings")" in
       # Matched on the flag, as the checks above are.
       grep -q -- --session-end-hook "$settings" 2>/dev/null \
         || warn "$settings has no SessionEnd hook — a Claude that exits while its background work runs leaves its pane ⏳ working until the pane closes; re-run: roost hooks, or run: roost install"
+      # And the Elicitation entry (#106). A config wired before it never
+      # badges an MCP server's form at all when the tool was already allowed:
+      # no PermissionRequest fires for a form, and the old matcher took no form
+      # Notification either. The pane reads ⏳ working with the form open, and
+      # `roost send` types into it and presses Enter, which submits Accept.
+      # Matched on the flag, as the checks above are.
+      grep -q -- --elicitation-hook "$settings" 2>/dev/null \
+        || warn "$settings has no Elicitation hook — when an MCP server asks you to fill in a form, the pane stays ⏳ working and \`roost send\` would submit the form; re-run: roost hooks, or run: roost install"
       grep -q PostToolUseFailure "$settings" 2>/dev/null \
         || warn "$settings has no PostToolUseFailure hook — a Claude tool that FAILS after you approved it leaves the pane 🛑 blocked for the rest of the turn, because PostToolUse fires only on success; re-run: roost hooks, or run: roost install"
     fi
@@ -299,6 +307,12 @@ else
     # that exits while background work holds its pane leaves it ⏳ -- while
     # the user's own settings.json check above is green.
     warn "$w_dir/claude/settings.json was generated before the SessionEnd hook existed — this roost server has been running since then, so a Claude that exits while its background work runs leaves its pane ⏳ working until the pane closes; run: roost wiring on"
+  elif ! grep -q -- --elicitation-hook "$w_dir/claude/settings.json" 2>/dev/null; then
+    # The same file, one change later again (#106): a server started before
+    # the Elicitation entry hands its claudes no Elicitation hook, so an MCP
+    # server's form leaves the pane ⏳ working and `roost send` submits it --
+    # while the user's own settings.json check above is green.
+    warn "$w_dir/claude/settings.json was generated before the Elicitation hook existed — this roost server has been running since then, so an MCP server's form in it stays ⏳ working and \`roost send\` would submit it; run: roost wiring on"
   fi
   w_claude="$(command -v claude 2>/dev/null || true)"
   if [ -n "$w_claude" ]; then
