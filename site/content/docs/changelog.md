@@ -16,6 +16,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.3]
+
+roost no longer accepts an MCP server's form for you. When a tool asks
+you to confirm something, such as "Permanently delete …?", the pane now
+reads 🛑 blocked, and `roost send` refuses it instead of pressing Enter
+on Accept. Run `roost upgrade` to get the new hooks.
+
 ### Fixed
 
 - A Claude pane with an MCP server's form open now reads 🛑 blocked, and
