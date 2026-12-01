@@ -42,7 +42,8 @@ roost_answer_hex() {
 #
 #   fingerprint  12 lowercase hex, new for each dialog (§4.1)
 #   harness      claude | codex
-#   kind         permission | question | other
+#   kind         permission | question | other | elicitation
+#                (elicitation is an MCP server's form, #106; Claude only)
 #   options      one digit; 0 for anything but a question
 #   digest       8 lowercase hex
 roost_answer_dialog_parse() {
@@ -55,7 +56,7 @@ EOF
   [ -z "${extra:-}" ] || return 1
   roost_answer_hex "${fp:-}" 12 || return 1
   case "${h:-}" in claude|codex) ;; *) return 1 ;; esac
-  case "${k:-}" in permission|question|other) ;; *) return 1 ;; esac
+  case "${k:-}" in permission|question|other|elicitation) ;; *) return 1 ;; esac
   case "${o:-}" in [0123456789]) ;; *) return 1 ;; esac
   [ "$k" = question ] || [ "$o" = 0 ] || return 1
   roost_answer_hex "${dg:-}" 8 || return 1
@@ -193,6 +194,15 @@ roost_answer_keys() {
       ROOST_ANSWER_KEY=Escape ;;
     claude/question/approve)
       ROOST_ANSWER_REFUSAL="this is a question with $opts options. Use --option N, or --deny"
+      return 1 ;;
+    # An MCP server's form (#106), refused by name for every action. Measured
+    # on 2.1.333 for a form with no fields: two unnumbered buttons, Accept
+    # selected; digits, y, n and Tab do nothing; Enter submits whichever button
+    # is selected; Escape cancels. So no digit approves it, and a form WITH
+    # fields was not measured at all. Escape is the measured cancel if a
+    # --deny is ever wanted; until then a person answers it at the pane.
+    claude/elicitation/*)
+      ROOST_ANSWER_REFUSAL="this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane. Nothing was sent"
       return 1 ;;
     *)
       ROOST_ANSWER_REFUSAL="no measured keys for this $h dialog. Answer at the pane"

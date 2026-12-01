@@ -597,7 +597,9 @@ It sends one key, measured for that dialog, and never retries:
 | Claude Code | permission prompt for `Bash`, `Write` or `Edit` | `1` | refused | Escape |
 | Claude Code | one question, one choice, two to four options | refused | the digit `N` | Escape |
 
-Everything else is refused, and nothing is sent: any other Claude dialog (a `WebFetch`, an MCP tool, a plan, a multi-select, two questions, a subagent's dialog), every codex, opencode, copilot and pi dialog, and `--text`. `--option N` takes only the options the agent gave. Claude's own "Type something." and "Chat about this" rows are refused.
+Everything else is refused, and nothing is sent: any other Claude dialog (a `WebFetch`, an MCP tool, a plan, a multi-select, two questions, a subagent's dialog), an MCP form, every codex, opencode, copilot and pi dialog, and `--text`.
+
+**An MCP form is refused by name.** When an MCP server asks you to fill in a form or confirm something, `dialog.kind` is `elicitation`, and `roost answer` exits `8` with *this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane*. A form's buttons have no numbers, and Enter submits whichever one is selected, which is **Accept** when the form opens. So answer it at the pane. `--option N` takes only the options the agent gave. Claude's own "Type something." and "Chat about this" rows are refused.
 
 Before it sends, it checks that the pane reads blocked, that the dialog is the one you named and not already answered, that the dialog is on the pane's screen, and that the pane is not in copy mode. Then it checks all of that again, inside the same tmux command that sends the key. Afterwards it waits up to 3 seconds to see the answer land: the agent goes back to work, a new dialog opens, Claude's transcript records the decline, or the dialog leaves the screen. `@roost-answer-timeout` changes the wait (1 to 30 seconds).
 
@@ -702,7 +704,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 | `panes[].dialog` | object or `null` | the dialog a 🛑 blocked pane is showing, for [`roost answer`](#answer-a-dialog-from-anywhere-roost-answer). `null` unless `state` is `blocked` and the agent's hook described the dialog (Claude Code, and codex) |
 | `panes[].dialog.fingerprint` | string | twelve hex characters, new for each dialog: what `roost answer --expect` takes |
 | `panes[].dialog.harness` | string | `claude` or `codex` |
-| `panes[].dialog.kind` | string | `permission`, `question`, or `other` for a dialog roost has no measured keys for |
+| `panes[].dialog.kind` | string | `permission`, `question`, `elicitation` for an MCP server's form (Claude Code), or `other` for a dialog roost has no measured keys for |
 | `panes[].dialog.options` | integer | for a question, how many options the agent gave; `0` otherwise |
 | `panes[].dialog.answered` | object or `null` | `null` until `roost answer` answers this dialog, then `{"at":1790748772,"action":"approve","option":null,"by":"terminal"}`: epoch seconds, `approve`, `deny` or `option` (with the number in `option`), and where it was typed — `pane:%N`, `terminal` or `program`. A pane reads blocked for as long as an approved tool runs, so this is how you tell "needs you" from "already answered" |
 

@@ -8,11 +8,19 @@
 # was never painted and `roost send` typed into it. The hook prints nothing and
 # decides nothing: an `allow` or a `deny` on this event would answer the dialog
 # on your behalf, and roost never does that.
-# "matcher": "permission_prompt" matters on the Notification entry — an
-# unmatched Notification hook also fires for idle_prompt/auth_success, which
-# would paint a finished agent red. That entry stays as the fallback for a
-# Claude too old for PermissionRequest; on a current one it only moves the
-# stamp for a dialog that is still open.
+# Elicitation paints the red for a FORM: an MCP server asking you to fill
+# something in. No PermissionRequest fires for one, and its own Notification
+# comes about 6.4 s after it opens (measured on 2.1.333), so without this
+# entry `roost send` typed into the form and its Enter submitted Accept.
+# ElicitationResult fires when the form closes, by a button or by Esc, and
+# puts the pane back to working while the tool goes on.
+# The matcher on the Notification entry matters — an unmatched Notification
+# hook also fires for idle_prompt/auth_success, which would paint a finished
+# agent red, and for agent_needs_input, which is about ANOTHER session. It
+# takes permission_prompt and the two form types, elicitation_dialog and
+# elicitation_url_dialog. That entry stays as the fallback for a Claude too
+# old for PermissionRequest or Elicitation; on a current one it only moves
+# the stamp for a dialog that is still open.
 # PostToolUse and PostToolUseFailure are what clear the red: no hook fires when
 # you answer a permission dialog, so without them the window stays blocked
 # until the whole turn ends. BOTH are needed — PostToolUse fires only when the
@@ -50,7 +58,7 @@
 # `/clear` or `/resume`, which leave Claude at its prompt, as interrupted,
 # exit 5. For any pane that is not held it changes nothing.
 #
-# SessionStart is the odd one out: the other ten report OUTWARD, and it
+# SessionStart is the odd one out: the other twelve report OUTWARD, and it
 # is the only one that feeds context IN. It tells the agent it is inside roost
 # and gives it its own pane id, so it reaches for `roost split` rather than a
 # bare `tmux split-window` that would target the user's ordinary tmux server.
@@ -76,8 +84,14 @@
     "PermissionRequest": [
       { "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state blocked --permission-request-hook" } ] }
     ],
+    "Elicitation": [
+      { "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state blocked --elicitation-hook" } ] }
+    ],
+    "ElicitationResult": [
+      { "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state working" } ] }
+    ],
     "Notification": [
-      { "matcher": "permission_prompt",
+      { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
         "hooks": [ { "type": "command", "command": "@@ROOST_HOME@@/scripts/roost-agent-state blocked --notification-hook" } ] }
     ],
     "PostToolUse": [

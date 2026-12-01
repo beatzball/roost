@@ -999,6 +999,45 @@ badge is the kind that makes `send` and `wait-done` act on the wrong pane. It
 is also why `roost answer` has no codex keys yet: every codex dialog is
 refused with exit 8 until #145 is understood.
 
+### An MCP server's form (#106): what the badge rests on
+
+**A live risk, narrow.** A Claude pane with an MCP elicitation form open reads
+🛑 blocked from the `Elicitation` hook, and goes back to ⏳ working on
+`ElicitationResult`. The timeline these rest on was measured on Claude Code
+2.1.333 for one form with no fields, `mode: "form"`, from a tool that was
+already allowed (issue #106, 2 of 2 runs). What was not measured:
+
+- **A form with fields, and a URL-mode form.** Both fire the same two hooks
+  by Claude's own hook schema, and the `Notification` matcher takes
+  `elicitation_url_dialog`; neither was driven. `roost answer` refuses every
+  form by kind, so nothing is sent to one whatever its shape.
+- **Ctrl-C does not close a form, and that is measured.** On 2.1.333 (the
+  live check for #106: a real Claude, a stand-in Messages API, a local MCP
+  server that elicits, roost's own hooks), one Ctrl-C and then a second one
+  left the form on screen, fired no hook, and the pane read 🛑 the whole
+  time, which is right: the form was still open. Escape fired
+  `ElicitationResult` `cancel` and the pane read ⏳ working 0.14 s later;
+  Enter fired `accept` and it read ⏳ working 0.08 s later. What could still
+  strand a 🛑 is a form that closes with NO `ElicitationResult` and no tool
+  result after it (the MCP server crashing, say), which was not driven. #38's
+  transcript check does not clear that: it matches a declined permission
+  dialog's three records. `roost send` refuses the pane with exit 3 meanwhile,
+  which is the safe side.
+- **A late `elicitation_dialog` Notification.** It arrives about 6.4 s after
+  the form opens. A form closed just before that could, in principle, still
+  have its Notification fire and badge a working pane 🛑 with no form open.
+  For a permission dialog, one answered within the six seconds fires no
+  Notification at all; that was measured, and the same is assumed for a form.
+- **Two dialogs at once.** `ElicitationResult` badges a plain `working`, with
+  no subagent check, so a subagent's form closing while the main agent has a
+  DIFFERENT dialog open would clear that dialog's badge. The other choice
+  (`--tool-hook`) would keep a subagent's form's badge after the form is gone.
+  Neither case was measured.
+- **`agent_needs_input` is not wired.** Claude 2.1.333 sends it when ANOTHER
+  session in its agent list starts waiting (read from the shipped code, not
+  driven). The pane whose hook runs has no dialog on it, so badging it would
+  refuse every `send` to a free prompt.
+
 ### `roost answer` (#142): what it refuses, and what it cannot prove
 
 **A live risk, by design narrow.** `roost answer` sends one key into the

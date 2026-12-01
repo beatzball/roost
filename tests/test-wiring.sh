@@ -189,14 +189,16 @@ assert_eq "$keys" "hooks" "the generated file has exactly one top-level key, hoo
 # six to seven with #91's PermissionRequest entry, to eight with the
 # PostToolUseFailure entry that round 1 of #91's flock review added beside
 # PostToolUse, to ten with the SubagentStart and SubagentStop pair
-# (Phase 0 lane D: a subagent count on the pane), and to eleven with the
-# SessionEnd entry (#188: a held pane released when Claude exits).
+# (Phase 0 lane D: a subagent count on the pane), to eleven with the
+# SessionEnd entry (#188: a held pane released when Claude exits), and to
+# thirteen with the Elicitation and ElicitationResult pair (#106: an MCP
+# server's form badges blocked, and back to working when it closes).
 install_claude
 want="$(triples "$B/home/.claude/settings.json")"
 got="$(triples "$gen")"
 [ -n "$want" ]; assert_true $? "roost install wrote claude hooks into the sandbox (the comparison below is not two empty strings)"
 assert_eq "$got" "$want" "upgrade: every generated hook command is identical to the one roost install wrote, so each runs once"
-assert_eq "$(printf '%s\n' "$got" | grep -c .)" "11" "the generated file carries all eleven roost hook entries"
+assert_eq "$(printf '%s\n' "$got" | grep -c .)" "13" "the generated file carries all thirteen roost hook entries"
 # The pair by name, not only by count: `roost install` and this generated file
 # both come from roost_hooks_claude by construction, and this is the line that
 # says the construction still includes them. A tab-separated triple, as
@@ -207,6 +209,12 @@ assert_contains "$got" "SubagentStop"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-
   "the generated settings carry the SubagentStop entry"
 assert_contains "$got" "SessionEnd"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state --session-end-hook" \
   "the generated settings carry the SessionEnd entry"
+assert_contains "$got" "Elicitation"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state blocked --elicitation-hook" \
+  "the generated settings carry the Elicitation entry"
+assert_contains "$got" "ElicitationResult"$'\t'"None"$'\t'"$HERE/scripts/roost-agent-state working" \
+  "the generated settings carry the ElicitationResult entry"
+assert_contains "$got" "Notification"$'\t'"permission_prompt|elicitation_dialog|elicitation_url_dialog"$'\t'"$HERE/scripts/roost-agent-state blocked --notification-hook" \
+  "the generated settings carry the widened Notification matcher"
 
 oc="$(wdir_of "$B/xdg")/opencode/plugin/roost.js"
 [ -L "$oc" ] && [ "$oc" -ef "$HERE/adapters/opencode/roost.js" ]

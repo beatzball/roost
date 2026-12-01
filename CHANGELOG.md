@@ -7,6 +7,37 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A Claude pane with an MCP server's form open now reads 🛑 blocked, and
+  `roost send` refuses it with exit `3`. An MCP server can ask you to fill
+  in a form or confirm something (MCP calls this *elicitation*), for
+  example "Permanently delete …?". When the tool was already allowed, no
+  permission dialog opened, so the pane read ⏳ working. `roost send`
+  typed its text, which the form ignored, and its Enter submitted the
+  selected button, **Accept**. `send` exited `0` and the text was lost
+  (#106). roost now wires Claude's `Elicitation` hook, which fires as the
+  form opens, and `ElicitationResult`, which puts the pane back to ⏳
+  working when the form closes by a button or by Esc. The `Notification`
+  matcher also takes `elicitation_dialog` and `elicitation_url_dialog`,
+  so an older Claude without these hooks still badges, about six seconds
+  late. `wait-done` waits on a form as it waits on a permission dialog,
+  and the event log records it with the form's message as the reason.
+- `roost status --json` names the form: `dialog.kind` is `elicitation`.
+  `roost answer` still sends nothing to a form and exits `8`, and now says
+  why: *this is an MCP form (an MCP server asked for input). roost has no
+  keys for it; answer it at the pane*.
+- **To get the fix on a machine that is already set up**, run
+  `roost upgrade`. Measured on a temporary home with a roost server
+  running: it rewrites both Claude settings files that roost writes. Those
+  are your `~/.claude/settings.json` and the file a running roost server
+  gives its panes. After `git pull` and `roost install`, only
+  `~/.claude/settings.json` is new. Then run `roost wiring on`, or restart
+  the roost server, to update the server's file. `roost doctor` names
+  each file that still lacks the `Elicitation` hook. Your own hooks in
+  `settings.json` are kept. A Claude that was already running can keep
+  its old hooks until it restarts (not measured here).
+
 ## [0.14.2]
 
 A target that matches nothing is now refused. Before, a typo in a
