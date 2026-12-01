@@ -241,8 +241,14 @@ jobs:
         run: |
           live=""
           if [ -n "$PROD_BASE_URL" ]; then
-            live=$(curl -fsS --max-time 20 "$PROD_BASE_URL/version.json" 2>/dev/null |
-              sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p') || live=""
+            # Only a whole, fresh answer counts: a curl that failed (a
+            # timeout after part of the body) or a cached copy must not
+            # name a commit, or the gate could skip a needed deploy.
+            if body=$(curl -fsS --max-time 20 -H 'Cache-Control: no-cache' \
+                "${PROD_BASE_URL%/}/version.json" 2>/dev/null); then
+              live=$(printf '%s\n' "$body" |
+                sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
+            fi
           fi
           if [ -n "$live" ] && git cat-file -e "$live^{commit}" 2>/dev/null &&
              git diff --quiet "$live" HEAD -- site/; then
