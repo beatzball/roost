@@ -40,7 +40,10 @@
 # #56 uses). Three of them are
 # written now, and not from this file: `session_id`, `cwd` and `harness`, by
 # scripts/lib/roost-identity.sh (#141), which creates the directory the way
-# roost_record_append does. Nothing here writes them. A reader here counts a turn only when its name is
+# roost_record_append does. Nothing here writes them. Three more, `worktree`,
+# `branch` and `base`, are written by `roost spawn --worktree` (#40,
+# scripts/lib/roost-worktree.sh, roost_wt_record) the same way, so the
+# worktree a pane was made in outlives the pane. A reader here counts a turn only when its name is
 # digits alone, which is what keeps those sidecars — and `.tmp.*` files —
 # invisible to it.
 #

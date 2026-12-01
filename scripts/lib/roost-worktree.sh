@@ -321,6 +321,27 @@ $list
 EOF
 }
 
+# roost_wt_copied_json -> ROOST_WT_COPIED_JSON, ROOST_WT_COPIED as a JSON
+# list of strings, each through roost_jsonout_encode. Built BEFORE
+# roost_jsonout_emit runs, because the encoder's output array is shared.
+roost_wt_copied_json() {
+  local -a items
+  local v k=0 sep="" doc="["
+  items=()
+  while IFS= read -r v; do
+    [ -n "$v" ] && items+=("$v")
+  done <<EOF
+$ROOST_WT_COPIED
+EOF
+  if [ "${#items[@]}" -gt 0 ]; then
+    roost_jsonout_encode "${items[@]}" || return 1
+    while [ "$k" -lt "${#items[@]}" ]; do
+      doc="$doc$sep${ROOST_JSONOUT_STR[k]}"; sep=","; k=$((k + 1))
+    done
+  fi
+  ROOST_WT_COPIED_JSON="$doc]"
+}
+
 # roost_wt_create VERB DIR NAME EXACT BASE BASE_GIVEN — everything `spawn
 # --worktree` does before the pane: the checks of §4.5 in their order, then
 # the base, the folder, the exclude line, `git worktree add`, the copies and

@@ -271,6 +271,54 @@ assert_eq "$fails" 0 "five parallel spawns all exit 0 and all start at the fetch
 assert_eq "$(printf '%s' "$paths" | sort -u | grep -c .)" 5 "five distinct worktrees"
 assert_eq "$(g "$R" for-each-ref --format='%(refname)' refs/roost/)" "" "no private ref is left behind"
 
+echo "=== spawn --json, the pane options, the kept record, status --json (§4.6, §4.7)"
+export ROOST_RECORD_DIR="$work/rec"
+# jget JSON EXPR — one value of a JSON document, printed the way python3's
+# json module prints it: a string bare, null as None, a list as a list.
+jget() { python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(eval(sys.argv[2], {"d": d}))' "$1" "$2" 2>&1; }
+mkremote fresh
+printf '.env\n' >> "$work/fresh/.git/info/exclude"; echo K=v > "$work/fresh/.env"
+g "$work/fresh" config roost.worktreeCopy .env
+rr "$work/fresh" spawn --worktree --json js
+assert_eq "$rc" 0 "spawn --worktree --json exits 0"
+doc="$out"
+assert_eq "$(printf '%s' "$doc" | grep -c .)" 1 "one document, one line"
+assert_eq "$(jget "$doc" 'd["schema"], d["command"]')" "(1, 'spawn')" "schema 1, command spawn"
+jpane="$(jget "$doc" 'd["pane"]')"; jpath="$(jget "$doc" 'd["worktree"]')"
+case "$jpane" in %[0-9]*) ok=0 ;; *) ok=1 ;; esac
+assert_true "$ok" "pane is a %N [$jpane]"
+assert_eq "$(jget "$doc" 'd["roost_id"]')" "$(T show-options -pqv -t "$jpane" @roost-id)" "roost_id is the pane's stable ID"
+assert_eq "$(jget "$doc" 'd["name"]')" "${jpath##*/}" "name is the settled name"
+assert_eq "$(jget "$doc" 'd["branch"]')" "roost/${jpath##*/}" "branch"
+assert_eq "$(jget "$doc" 'd["base"]')" "origin/main" "base says what it was asked as"
+assert_eq "$(jget "$doc" 'd["base_commit"]')" "$(g "$work/fresh.git" rev-parse main)" "base_commit is the full fetched commit"
+assert_eq "$(jget "$doc" 'd["excluded"]')" "True" "excluded is true on the spawn that added the line"
+assert_eq "$(jget "$doc" 'd["copied"]')" "['.env']" "copied lists what was copied"
+assert_eq "$(T show-options -pqv -t "$jpane" @roost-worktree)" "$jpath" "@roost-worktree on the pane"
+assert_eq "$(T show-options -pqv -t "$jpane" @roost-worktree-branch)" "roost/${jpath##*/}" "@roost-worktree-branch on the pane"
+assert_eq "$(T show-options -pqv -t "$jpane" @roost-worktree-base)" "$(jget "$doc" 'd["base_commit"]')" "@roost-worktree-base on the pane"
+rdir="$work/rec/$(T display-message -p -t "$jpane" '#{start_time}-#{pid}')/${jpane#%}"
+assert_eq "$(cat "$rdir/worktree" 2>/dev/null)" "$jpath" "the kept record has worktree"
+assert_eq "$(cat "$rdir/branch" 2>/dev/null)" "roost/${jpath##*/}" "the kept record has branch"
+assert_eq "$(cat "$rdir/base" 2>/dev/null)" "$(jget "$doc" 'd["base_commit"]')" "the kept record has base"
+rr "$work/fresh" spawn --worktree --json js2
+assert_eq "$(jget "$out" 'd["excluded"]')" "False" "excluded is false once the line is there"
+g "$work/fresh" config --unset roost.worktreeCopy
+rr "$work/fresh" spawn --worktree --json js3
+assert_eq "$(jget "$out" 'd["copied"]')" "[]" "copied is an empty list when nothing is configured"
+rr "$work/plain" spawn --json plainjs sleep 600
+assert_eq "$rc" 0 "spawn --json without --worktree exits 0"
+assert_eq "$(jget "$out" '[d[k] for k in ("worktree","branch","base","base_commit","excluded","copied")]')" \
+  "[None, None, None, None, None, None]" "without --worktree the six worktree keys are null"
+assert_eq "$(jget "$out" 'd["name"]')" "plainjs" "and name is NAME, no suffix"
+plainjs="$(jget "$out" 'd["pane"]')"
+st="$("$ROOST" status --json)"
+assert_eq "$(jget "$st" '[(p["worktree"], p["branch"]) for p in d["panes"] if p["id"] == "'"$jpane"'"][0]')" \
+  "('$jpath', 'roost/${jpath##*/}')" "status --json has worktree and branch for a worktree pane"
+assert_eq "$(jget "$st" '[(p["worktree"], p["branch"]) for p in d["panes"] if p["id"] == "'"$plainjs"'"][0]')" \
+  "(None, None)" "and null for a plain pane"
+export ROOST_RECORD_DIR=""
+
 echo "=== without a roost flag, spawn is unchanged: stdout, stderr, exit, and tmux's argument list"
 # A tmux on PATH in front of the real one logs every argument list it is
 # handed. The expected values below are what main's bin/roost prints for the
