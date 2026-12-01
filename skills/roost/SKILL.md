@@ -75,6 +75,12 @@ a shell command, a log tail, or a pager is not an agent and never shows a state.
 ```sh
 me="$(roost whoami)"
 helper="$(roost spawn claude)"        # a co-agent in its own window → its %N
+# A fresh pane has no badge until its first prompt, so wait for the harness's
+# input prompt on its screen before the first send (Claude: "for shortcuts").
+# A trust dialog never shows it; the send below then refuses with exit 3.
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+  roost screen "$helper" 10 | grep -q 'for shortcuts' && break; sleep 1
+done
 out="$(roost send --from "$me" "$helper" "[from $me] review the diff and reply with issues")"; rc=$?
 read -r pane turn <<<"$out"           # "%N TURN", or empty — see below
 if [ -n "$turn" ]; then
@@ -110,10 +116,12 @@ folder: tell the human, who answers it in the pane. Never `send --force` into
 it — Enter there exits Claude, or trusts the whole repository for codex.
 
 **Do not `send` the first prompt in the moment right after `spawn`.** roost
-refuses a send into a trust dialog only once the dialog is on screen; a send
-before the harness has drawn it can still land in it (#311). Give the first
-prompt on the command line (`roost spawn NAME claude "PROMPT"`), or wait until
-`roost status` shows the pane with a badge before the first `send`.
+refuses a send into a trust dialog only when the badge, or the screen it reads
+just before the first key, shows the dialog; a send before the harness has
+drawn it can still land in it (#311). Give the first prompt on the command
+line (`roost spawn NAME claude "PROMPT"`), or wait until `roost screen TARGET`
+shows the harness's input prompt, as the example above does. Do not wait for a
+badge: a fresh pane gets none until its first prompt.
 
 For an opencode helper, run plain `opencode`, never `opencode mini`. Mini does
 not report to roost: its pane shows no badge, and `roost wait-done` and

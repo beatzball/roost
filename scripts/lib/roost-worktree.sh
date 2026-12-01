@@ -591,8 +591,11 @@ EOF
 #     without a word. That was an agent's own nested worktree, and another
 #     repository's checkout with its untracked work. Round 1 looked for
 #     nested worktrees in git's listing; round 2 refuses on the folder
-#     itself, which covers both and needs no parsing (a worktree whose name
-#     held `|` split the listing's rows). An EMPTY folder is not in the way.
+#     itself, which also covers another repository's checkout there. An
+#     EMPTY folder is not in the way.
+#   another worktree of this repository anywhere inside PATH (round 1,
+#     dropped in round 2, back in round 3): a nested worktree in any ignored
+#     folder is invisible to status the same way.
 #   a detached HEAD that no branch, tag or remote-tracking ref holds: the
 #     removal left the commit reachable from nothing. The hash and the
 #     `git branch` line that keeps it are printed.
@@ -613,7 +616,7 @@ EOF
 # capitals too, so every tracked file (`H`) was taken for a flagged one --
 # the round-2 P0. One `ls-files` call, and no git call per file.
 roost_wt_remove_guard() {
-  local path="$1" main="$2" branch="$3" head kept e tag f what au="" sw="" nau=0 nsw=0
+  local path="$1" main="$2" branch="$3" head kept e tag f what au="" sw="" nau=0 nsw=0 roost_wt_nested
   if [ -d "$path/.claude/worktrees" ]; then
     # Full paths, at most three, so the line names exactly what would go.
     what="$(ls -A "$path/.claude/worktrees" 2>/dev/null | head -n 3 | while IFS= read -r e; do printf "'%s/.claude/worktrees/%s' " "$path" "$e"; done | sed 's/ *$//')"
@@ -621,6 +624,28 @@ roost_wt_remove_guard() {
       roost_wt_say worktree "'$path/.claude/worktrees' holds $what; git ignores that folder there (roost's exclude line), so removing '$path' would delete it unseen. Move or remove what is there first. Nothing was removed"
       return 27
     fi
+  fi
+  # Any worktree of this repository inside PATH, wherever it sits: a nested
+  # worktree in ANY folder git ignores (.worktrees/, scratch/, tmp/) is as
+  # invisible to status as one in .claude/worktrees, and was deleted with
+  # the outer one (fix round 3; the .claude/worktrees rule above alone did not
+  # cover it, and round 2 had dropped this check on the wrong brief). Read
+  # with -z (git 2.36 or later), so a path holding `|`, a space or a newline is
+  # one record and is compared whole. A git without -z gets whole `worktree `
+  # lines instead, which only a path with a newline in it can defeat.
+  roost_wt_nested=""
+  if git -C "$main" worktree list --porcelain -z >/dev/null 2>&1; then
+    while IFS= read -r -d '' e; do
+      case "$e" in "worktree $path"/*) [ -e "${e#worktree }" ] && { roost_wt_nested="${e#worktree }"; break; } ;; esac
+    done < <(git -C "$main" worktree list --porcelain -z 2>/dev/null)
+  else
+    while IFS= read -r e; do
+      case "$e" in "worktree $path"/*) [ -e "${e#worktree }" ] && { roost_wt_nested="${e#worktree }"; break; } ;; esac
+    done < <(git -C "$main" worktree list --porcelain 2>/dev/null)
+  fi
+  if [ -n "$roost_wt_nested" ]; then
+    roost_wt_say worktree "'$path' holds another worktree, '$roost_wt_nested'; remove that one first (git -C '$main' worktree remove '$roost_wt_nested'). Nothing was removed"
+    return 27
   fi
   if [ -z "$branch" ]; then
     head="$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null || true)"

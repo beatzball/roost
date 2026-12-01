@@ -869,7 +869,7 @@ roost_died_pane() {
 # `roost spawn` starts one bounded watcher per pane with a command, and the
 # watcher badges the pane `blocked` while the dialog is on screen. `send` then
 # refuses it, and `status`, `wait-done` and the event log show it. A person
-# answers it in the pane. roost never presses a key in it.
+# answers it in the pane. The watcher never presses a key in it.
 #
 # FROM OUTSIDE THE PANE. The watcher is a process `spawn` starts, not one in
 # the pane's tree, so it cannot report through scripts/roost-agent-state,

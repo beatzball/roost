@@ -33,18 +33,22 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - `roost worktree list` and `roost worktree remove`. `remove` takes a
   path or the pane the worktree was made for. It never uses `--force`,
   refuses a worktree a live pane is in, and keeps the branch. It also
-  refuses work git's own check misses: an untracked file under
-  `status.showUntrackedFiles=no`, an edited `--assume-unchanged` or
-  `--skip-worktree` file, a worktree inside it, and a detached commit
-  that no branch or tag holds.
+  refuses what git's own check misses: an untracked file under
+  `status.showUntrackedFiles=no`, any `--assume-unchanged` file, a
+  `--skip-worktree` file that is on disk, anything in the worktree's own
+  `.claude/worktrees`, another worktree anywhere inside it, and a
+  detached commit that no branch or tag holds. With
+  `core.ignoreStat=true` git marks files assume-unchanged itself, so
+  removal then always refuses.
 - A harness that stops on its folder-trust dialog is now badged 🛑
   `blocked`, with `blocked_on` `trust dialog: <folder>`. Before, its
   pane had no badge, and `roost send` pressed Enter into the dialog.
   This holds for every `roost spawn` with a command, and `roost send`
   also reads an unbadged pane's screen once before its first key. That
   stops a dialog already on screen, not one the harness has not drawn
-  yet: a `send` right after `spawn` can still reach it (#311). Answer
-  the dialog in the pane; roost never does.
+  yet: a `send` right after `spawn` can still reach it (#311). roost
+  refuses a send only when the badge, or the screen at that check, shows
+  the dialog; answer the dialog in the pane.
 - `roost status --json` gains `worktree` and `branch` for each pane.
 
 ## [0.14.2]

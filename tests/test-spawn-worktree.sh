@@ -531,6 +531,28 @@ assert_eq "$rc" 27 "a same-repository worktree whose name holds '|' refuses"
 rr "$work" worktree remove "$L/.claude/worktrees/host"
 assert_eq "$rc" 0 "an EMPTY .claude/worktrees folder does not block"
 
+echo "=== roost worktree remove: a nested worktree in any ignored folder is not deleted (fix round 3)"
+# The .claude/worktrees rule alone did not cover these: a worktree an agent
+# made in another ignored folder was deleted with the outer one, rc 0.
+printf '/.worktrees/\nscratch/\n' >> "$L/.git/info/exclude"
+for spot in .worktrees/inner scratch/inner 'scratch/in|ner'; do
+  wtadd nw -b roost/nw --no-track
+  g "$L/.claude/worktrees/nw" worktree add -q --no-track -b "nested-${spot##*/}" "$L/.claude/worktrees/nw/$spot" main
+  echo mine > "$L/.claude/worktrees/nw/$spot/untracked.txt"
+  [ -z "$(g "$L/.claude/worktrees/nw" status --porcelain)" ]
+  assert_true $? "control: git status in the outer worktree does not show $spot"
+  rr "$work" worktree remove "$L/.claude/worktrees/nw"
+  assert_eq "$rc" 27 "a nested worktree at $spot refuses"
+  assert_contains "$err" "nw/$spot" "and names it"
+  [ -f "$L/.claude/worktrees/nw/$spot/untracked.txt" ]; assert_true $? "and its untracked file is kept ($spot)"
+  rm "$L/.claude/worktrees/nw/$spot/untracked.txt"
+  g "$L" worktree remove "$L/.claude/worktrees/nw/$spot"
+  g "$L" branch -qD "nested-${spot##*/}"
+  rr "$work" worktree remove "$L/.claude/worktrees/nw"
+  assert_eq "$rc" 0 "control: once $spot is gone the outer worktree is removed"
+  g "$L" branch -qD roost/nw
+done
+
 echo "=== roost worktree remove TGT: a live pane refuses, a gone pane's record names it"
 export ROOST_RECORD_DIR="$work/rec"
 rr "$L" spawn --worktree --exact bytgt
