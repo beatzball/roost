@@ -31,7 +31,14 @@ export ROOST_EVENTS="$work/events"
 export ROOST_TRUST_LOOK=8 ROOST_TRUST_HOLD=40
 trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
 
-tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 'ENV= exec /bin/sh'
+# The first pane, and this file itself, start in the run's own folder. A
+# `send-keys -t ""` -- a pane id that was never printed -- goes to the active
+# pane, and the first version of this file started that pane wherever the
+# test was run from: one run, before spawn knew --worktree, typed `git add &&
+# git commit` into it and committed into the roost checkout it was run from.
+# require_pane below stops the empty id; this makes the fallback harmless.
+cd "$work"
+tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 -c "$work" 'ENV= exec /bin/sh'
 tmux -S "$s" set-option -g default-shell /bin/sh
 export ROOST_SOCKET="$s"
 unset TMUX TMUX_PANE
@@ -94,6 +101,7 @@ st="$("$ROOST" status --json)"
 assert_contains "$st" "\"id\":\"$p\"" "status --json lists the pane"
 case "$st" in *"\"id\":\"$p\""*"\"state\":\"blocked\""*) ok=0 ;; *) ok=1 ;; esac
 assert_true "$ok" "status --json shows it blocked"
+require_pane "$p" "the claude dialog pane"
 T send-keys -t "$p" "2" Enter       # a person answers, in the pane
 until_opt "$p" @agent_state "" 80
 assert_eq "$(opt "$p" @agent_state)" "" "once the dialog leaves the screen the badge is gone"
@@ -122,6 +130,7 @@ ph="$(cd "$work/plain" && "$ROOST" spawn half "$work/dialog" "$work/half.txt" "$
 sleep 3
 assert_eq "$(opt "$ph" @agent_state)" "" "codex's first line alone is not its dialog"
 pn="$(cd "$work/plain" && "$ROOST" spawn nocmd)"
+require_pane "$pn" "the no-command pane"
 T send-keys -t "$pn" "cat '$HERE/tests/fixtures/trust-claude.txt'" Enter
 sleep 3
 assert_eq "$(opt "$pn" @agent_state)" "" "a spawn with no command starts no watcher"
@@ -138,12 +147,14 @@ assert_eq "$(opt "$pc" @agent_state)" blocked "control: the same screen, inside 
 
 echo "=== a hook that writes first wins: before the dialog, and while it is up"
 pb="$(cd "$work/plain" && "$ROOST" spawn prebadged "$work/dialog" "$HERE/tests/fixtures/trust-claude.txt" "$work/log.p" 2)"
+require_pane "$pb" "the pre-badged pane"
 T set-option -p -t "$pb" @agent_state done
 T set-option -p -t "$pb" @agent_since 1000
 sleep 4
 assert_eq "$(opt "$pb" @agent_state)|$(opt "$pb" @agent_since)|$(opt "$pb" @roost-blocked-on)" "done|1000|" \
   "a pane a hook already badged is left alone"
 pw="$(cd "$work/plain" && "$ROOST" spawn hookwins "$work/dialog" "$HERE/tests/fixtures/trust-claude.txt" "$work/log.w")"
+require_pane "$pw" "the hook-wins pane"
 until_opt "$pw" @agent_state blocked
 T set-option -p -t "$pw" @agent_state working
 T set-option -p -t "$pw" @agent_since 2000
@@ -154,6 +165,7 @@ assert_eq "$(opt "$pw" @agent_state)|$(opt "$pw" @agent_since)" "working|2000" \
 
 echo "=== the hold bound: an unanswered dialog stays blocked"
 pu="$(cd "$work/plain" && ROOST_TRUST_HOLD=2 "$ROOST" spawn unanswered "$work/dialog" "$HERE/tests/fixtures/trust-claude.txt" "$work/log.u")"
+require_pane "$pu" "the unanswered pane"
 until_opt "$pu" @agent_state blocked
 sleep 5
 assert_eq "$(opt "$pu" @agent_state)" blocked "past the hold bound the pane is still blocked, which is still true"
@@ -163,6 +175,7 @@ assert_eq "$(opt "$pu" @agent_state)" blocked "and the watcher has stopped: noth
 
 echo "=== a pane that closes ends the watcher"
 pg="$(cd "$work/plain" && "$ROOST" spawn goes "$work/dialog" "$HERE/tests/fixtures/trust-claude.txt" "$work/log.g")"
+require_pane "$pg" "the closing pane"
 until_opt "$pg" @agent_state blocked
 # watchers PATTERN — how many processes carry PATTERN on their command line.
 # The watcher is a subshell of the `roost spawn` that started it, so it keeps

@@ -28,7 +28,14 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 export ROOST_TRUST_LOOK=0
 trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
 
-tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 'ENV= exec /bin/sh'
+# The first pane, and this file itself, start in the run's own folder. A
+# `send-keys -t ""` -- a pane id that was never printed -- goes to the active
+# pane, and the first version of this file started that pane wherever the
+# test was run from: one run, before spawn knew --worktree, typed `git add &&
+# git commit` into it and committed into the roost checkout it was run from.
+# require_pane below stops the empty id; this makes the fallback harmless.
+cd "$work"
+tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 -c "$work" 'ENV= exec /bin/sh'
 tmux -S "$s" set-option -g default-shell /bin/sh
 export ROOST_SOCKET="$s"
 unset TMUX TMUX_PANE
@@ -245,8 +252,12 @@ rr "$R" spawn --worktree --exact ia
 pa="${out%% *}"; wa="${out#* }"
 rr "$R" spawn --worktree --exact ib
 pb="${out%% *}"; wb="${out#* }"
-T send-keys -t "$pa" "echo a > a.txt && git add a.txt && git commit -qm from-a && echo DONE-A" Enter
-T send-keys -t "$pb" "echo b > b.txt && git add b.txt && git commit -qm from-b && echo DONE-B" Enter
+require_pane "$pa" "worktree pane A"; require_pane "$pb" "worktree pane B"
+[ -d "$wa" ] && [ -d "$wb" ] || { printf '  FAIL: no worktree for pane A or B [%s] [%s]\n' "$wa" "$wb"; exit 1; }
+# Each command names its own worktree, so even a key sent to the wrong pane
+# could only ever commit there.
+T send-keys -t "$pa" "cd '$wa' && echo a > a.txt && git add a.txt && git commit -qm from-a && echo DONE-A" Enter
+T send-keys -t "$pb" "cd '$wb' && echo b > b.txt && git add b.txt && git commit -qm from-b && echo DONE-B" Enter
 n=0; while [ "$n" -lt 100 ]; do
   T capture-pane -p -t "$pa" | grep -q '^DONE-A' && T capture-pane -p -t "$pb" | grep -q '^DONE-B' && break
   sleep 0.1; n=$((n + 1))
@@ -357,6 +368,7 @@ assert_eq "$rc" 26 "a worktree a live pane is in exits 26"
 assert_contains "$err" "$lpane" "and names the pane"
 assert_contains "$err" "roost close" "and says to close it first"
 [ -d "$lpath" ]; assert_true $? "the worktree is still there"
+require_pane "$lpane" "the listed pane"
 T kill-pane -t "$lpane"
 echo new > "$lpath/untracked.txt"
 rr "$work" worktree remove "$lpath"
@@ -388,6 +400,7 @@ rr "$L" spawn --worktree --exact bytgt
 tpane="${out%% *}"; tpath="${out#* }"
 rr "$work" worktree remove "$tpane"
 assert_eq "$rc" 26 "remove of a live pane's own worktree by its target exits 26"
+require_pane "$tpane" "the bytgt pane"
 T kill-pane -t "$tpane"
 rr "$work" worktree remove --json "$tpane"
 assert_eq "$rc" 0 "remove of a GONE pane's worktree, found through its kept record, exits 0"
