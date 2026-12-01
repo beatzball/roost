@@ -590,9 +590,15 @@ tmux -S "$s" set-option -p -t "$pane" @roost-blocked-on "Bash: the first dialog"
 { env PATH="$slow:$PATH" TMUX="$s,0,0" TMUX_PANE="$pane" "$HOOK" blocked --permission-request-hook <<< "$EDIT_PR" ; } &
 repeatpid=$!
 sleep 0.15
-"$ROOST" send "$pane" "" >/dev/null 2>&1
+"$ROOST" send "$pane" "" >/dev/null 2>"$sdir/unblock-mid.err"
 unblocked_mid=$?
 wait "$repeatpid"
+# Exit 0, or exit 3 from send's look right before its Enter (#311): that look
+# runs only once the first check has let the pane through, so it too proves
+# the unblock cleared the pane. Under load the hook's re-stamp can land
+# between the two, and then send refuses the Enter into the second dialog,
+# which is right. A refusal at the FIRST check (no unblock) has another line.
+if [ "$unblocked_mid" = 3 ] && grep -q 'nothing was typed' "$sdir/unblock-mid.err"; then unblocked_mid=0; fi
 assert_eq "$unblocked_mid" "0" "control: the unblock really did clear the pane mid-stamp"
 assert_eq "$(pstate)" "blocked" "a dialog stamped over an unblock that landed mid-stamp still leaves the pane blocked"
 assert_eq "$(pblocked)" "Edit: /tmp/roost-fixture/proj/edit-me.txt" "...describing the dialog that is actually open"
