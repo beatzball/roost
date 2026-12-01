@@ -5875,6 +5875,73 @@ EOF
       *) wd_exit 0 done "" "" ;;
     esac
     ;;
+  worktree)
+    # `roost worktree list|remove` (#40,
+    # docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §4.8).
+    # The work is in scripts/lib/roost-worktree.sh, sourced here and in
+    # `spawn --worktree` only. Exit codes are that file's table: 2 usage or
+    # not a roost worktree, 20 and 21 the repository, 26 a live pane is in
+    # it, 27 git refused.
+    . "$ROOST_HOME/scripts/lib/roost-worktree.sh"
+    wt_usage="usage: roost worktree list [--cwd DIR] [--json] | roost worktree remove [--json] PATH|TGT"
+    wt_verb="${2:-}"
+    case "$wt_verb" in
+      list)
+        shift 2
+        wt_json=0 wt_dir="$PWD"
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --json) wt_json=1 ;;
+            --cwd)
+              [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "roost worktree: --cwd needs a value" >&2; echo "$wt_usage" >&2; exit 2; }
+              wt_dir="$(cd -- "$2" 2>/dev/null && pwd)" || { echo "roost worktree: --cwd '$2' is not a directory" >&2; exit 2; }
+              shift ;;
+            *) echo "roost worktree: unknown word '$1'" >&2; echo "$wt_usage" >&2; exit 2 ;;
+          esac
+          shift
+        done
+        wt_rc=0
+        roost_wt_list "$wt_dir" "$wt_json" || wt_rc=$?
+        exit "$wt_rc"
+        ;;
+      remove)
+        shift 2
+        wt_json=0
+        if [ "${1:-}" = --json ]; then wt_json=1; shift; fi
+        if [ "$#" -ne 1 ] || [ -z "$1" ]; then echo "$wt_usage" >&2; exit 2; fi
+        # A word with a `/` in it is a PATH; any other word is a pane target
+        # (a stable ID, %N, a window name), live or gone. A worktree folder's
+        # own name is also a word without a `/` -- so is a window name -- and
+        # reading it as a target is the one reading that can never remove a
+        # folder nobody named: give `./NAME` for the folder.
+        case "$1" in
+          */*) wt_path="$1" ;;
+          *)
+            wt_raw="$1"
+            resolve_was worktree "$wt_raw" || exit 2
+            roost_target_check worktree "$RW_TARGET" 1 || exit 2
+            wt_path=""
+            wt_info="$(roost_target_tmux display-message -p -t "$RW_TARGET" '#{pane_id}|#{@roost-worktree}' 2>/dev/null || true)"
+            case "$wt_info" in %[0-9]*'|'?*) wt_path="${wt_info#*|}" ;; esac
+            # A pane that is gone: its kept record names the worktree it was
+            # made in (§4.7), for 30 days.
+            if [ -z "$wt_path" ] && record_for "$wt_raw" "$RW_TARGET" && [ "$RF_STATE" = 0 ] && [ -f "$RF_DIR/worktree" ]; then
+              IFS= read -r wt_path < "$RF_DIR/worktree" || true
+            fi
+            if [ -z "$wt_path" ]; then
+              echo "roost worktree: '$wt_raw' names no worktree roost made (no @roost-worktree on the pane, and no kept record of one)" >&2
+              exit 2
+            fi ;;
+        esac
+        wt_rc=0
+        roost_wt_remove "$wt_path" "$wt_json" || wt_rc=$?
+        exit "$wt_rc"
+        ;;
+      *)
+        echo "$wt_usage" >&2
+        exit 2 ;;
+    esac
+    ;;
   forget)
     # Delete kept replies (#42). The pane records live under one directory the
     # user can remove in one command; this is that command, with two narrower

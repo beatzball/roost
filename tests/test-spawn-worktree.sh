@@ -319,6 +319,86 @@ assert_eq "$(jget "$st" '[(p["worktree"], p["branch"]) for p in d["panes"] if p[
   "(None, None)" "and null for a plain pane"
 export ROOST_RECORD_DIR=""
 
+echo "=== roost worktree list (§4.8)"
+mkremote lr
+L="$work/lr"
+rr "$L" spawn --worktree --exact listed
+lpane="${out%% *}"; lpath="${out#* }"
+g "$L" worktree add -q --no-track -b by-hand "$L/.claude/worktrees/byhand" main
+g "$L" worktree add -q --no-track -b beside "$work/beside" main
+rr "$work" worktree list --cwd "$L"
+assert_eq "$rc" 0 "worktree list exits 0"
+assert_contains "$out" "$lpane	roost/listed	$(g "$L" config --get branch.roost/listed.roostBase | cut -c1-12)	$lpath" \
+  "a roost worktree lists its pane, branch, base and path"
+assert_contains "$out" "-	by-hand	-	$L/.claude/worktrees/byhand" "a worktree roost did not make lists with no base and no pane"
+case "$out" in *"$work/beside"*) ok=1 ;; *) ok=0 ;; esac
+assert_true "$ok" "a worktree outside .claude/worktrees is not listed"
+rr "$L" worktree list --json
+assert_eq "$(jget "$out" 'd["command"], d["repository"]')" "('worktree-list', '$L')" "worktree list --json: command and repository"
+assert_eq "$(jget "$out" '[(w["path"], w["branch"], w["pane"]) for w in d["worktrees"]]')" \
+  "[('$L/.claude/worktrees/byhand', 'by-hand', None), ('$lpath', 'roost/listed', '$lpane')]" "and one entry per worktree"
+assert_eq "$(jget "$out" '[w["base"] for w in d["worktrees"]][0]')" "None" "base is null for one roost did not make"
+rr "$work/plain" worktree list
+assert_eq "$rc" 20 "worktree list outside a repository exits 20"
+
+echo "=== roost worktree remove: the refusals (§4.8)"
+rr "$work" worktree remove "$work/beside"
+assert_eq "$rc" 2 "a worktree outside .claude/worktrees exits 2"
+[ -d "$work/beside" ]; assert_true $? "and is not removed"
+rr "$work" worktree remove "$L"
+assert_eq "$rc" 2 "the main checkout itself exits 2"
+rr "$work" worktree remove "$L/.claude/worktrees/nothing-here"
+assert_eq "$rc" 2 "a path that does not exist exits 2"
+mkdir -p "$L/.claude/worktrees/stray"
+rr "$work" worktree remove "$L/.claude/worktrees/stray"
+assert_eq "$rc" 2 "a folder git does not list exits 2"
+rr "$work" worktree remove "$lpath"
+assert_eq "$rc" 26 "a worktree a live pane is in exits 26"
+assert_contains "$err" "$lpane" "and names the pane"
+assert_contains "$err" "roost close" "and says to close it first"
+[ -d "$lpath" ]; assert_true $? "the worktree is still there"
+T kill-pane -t "$lpane"
+echo new > "$lpath/untracked.txt"
+rr "$work" worktree remove "$lpath"
+assert_eq "$rc" 27 "an untracked file exits 27"
+assert_contains "$err" "untracked" "git's own line is passed through"
+[ -f "$lpath/untracked.txt" ]; assert_true $? "nothing was removed"
+rm "$lpath/untracked.txt"; echo changed >> "$lpath/README"
+rr "$work" worktree remove "$lpath"
+assert_eq "$rc" 27 "a modified tracked file exits 27"
+g "$lpath" checkout -q -- README
+
+echo "=== roost worktree remove: success keeps the branch and counts ignored files"
+printf 'out/\n*.log\n' >> "$L/.git/info/exclude"
+mkdir -p "$lpath/out"; echo x > "$lpath/out/a"; echo y > "$lpath/out/b"; echo z > "$lpath/run.log"
+echo work > "$lpath/w.txt"; g "$lpath" add w.txt; g "$lpath" commit -qm unpushed
+tip="$(g "$lpath" rev-parse HEAD)"
+rr "$work" worktree remove "$lpath"
+assert_eq "$rc" 0 "a clean worktree with an unpushed commit is removed"
+assert_eq "$out" "$lpath" "stdout is the path removed"
+[ ! -e "$lpath" ]; assert_true $? "the folder is gone"
+assert_eq "$(g "$L" rev-parse roost/listed)" "$tip" "the branch is kept, with its commit"
+assert_contains "$err" "2 ignored path(s)" "the ignored paths that went with it are counted (out/ is one)"
+assert_contains "$err" "branch -d 'roost/listed'" "the next step for a person is printed"
+assert_eq "$(g "$L" config --get branch.roost/listed.roostBase)" "$(g "$work/lr.git" rev-parse main)" "the base in git config is kept with the branch"
+
+echo "=== roost worktree remove TGT: a live pane refuses, a gone pane's record names it"
+export ROOST_RECORD_DIR="$work/rec"
+rr "$L" spawn --worktree --exact bytgt
+tpane="${out%% *}"; tpath="${out#* }"
+rr "$work" worktree remove "$tpane"
+assert_eq "$rc" 26 "remove of a live pane's own worktree by its target exits 26"
+T kill-pane -t "$tpane"
+rr "$work" worktree remove --json "$tpane"
+assert_eq "$rc" 0 "remove of a GONE pane's worktree, found through its kept record, exits 0"
+assert_eq "$(jget "$out" '(d["command"], d["worktree"], d["branch"], d["ignored_removed"])')" \
+  "('worktree-remove', '$tpath', 'roost/bytgt', 0)" "worktree remove --json: one document"
+[ ! -e "$tpath" ]; assert_true $? "the folder is gone"
+rr "$work" worktree remove "%9999"
+assert_eq "$rc" 2 "a target with no worktree exits 2"
+export ROOST_RECORD_DIR=""
+rr "$work" worktree frobnicate
+assert_eq "$rc" 2 "an unknown worktree verb exits 2"
 echo "=== without a roost flag, spawn is unchanged: stdout, stderr, exit, and tmux's argument list"
 # A tmux on PATH in front of the real one logs every argument list it is
 # handed. The expected values below are what main's bin/roost prints for the
