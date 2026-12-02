@@ -553,11 +553,14 @@ ROWS
 # (the prompt follows the flag NAME). A harness with no row is refused by
 # `fanout add` (exit 8) until its form is measured; `--no-prompt` starts any
 # command as handed. Claude's row is measured (M4: `claude --session-id U
-# --name N 'say ok'` filed the prompt in U's transcript). codex's and
-# opencode's are read from their `--help` (`codex [OPTIONS] [PROMPT]`,
-# opencode's `--prompt string`); the live pass for #288 re-checks codex's.
+# --name N 'say ok'` filed the prompt in U's transcript). codex's is measured
+# too: in the #288 live pass, `codex -c check_for_update_on_startup=false
+# PROMPT` in a trusted folder put PROMPT in its input box and submitted it
+# (`codex [OPTIONS] [PROMPT]` in its `--help`); in an untrusted one the trust
+# dialog came first and the prompt waited behind it. opencode's is read from
+# its `--help` (`--prompt string`) and not yet run.
 ROOST_FIRST_PROMPTS='claude|arg|measured, M4, Claude Code 2.1.333
-codex|arg|codex-cli 0.171.0 --help: codex [OPTIONS] [PROMPT]
+codex|arg|measured, #288 live pass, codex-cli 0.171.0
 opencode|flag --prompt|opencode 2.1.3 --help: --prompt string'
 
 # roost_adapter_first_prompt HARNESS -> 0 and ROOST_FIRST_PROMPT_FORM (`arg`
