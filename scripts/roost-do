@@ -282,7 +282,10 @@ function rewrite(cmd,   i, n, ch, st, out, p, v, unsafe) {
 
 # The entries, after every file is read, as five parallel arrays. A removed
 # entry keeps its slot with an empty kind, so the order of the others holds.
-EK=() EN=() ES=() EI=() EC=()
+# EM is how the entry runs, from the FILE it came from: main (roost's or the
+# user's file: sh -c) or ext (an extension's: its words, no shell). Never
+# decided by the source's name: an extension may be named user or roost.
+EK=() EN=() ES=() EI=() EC=() EM=()
 
 # merge_file FILE SOURCE MODE [EXT CLAIMS] — read FILE and merge its records.
 # A later entry with the same KIND and NAME replaces the earlier one IN ITS
@@ -305,7 +308,7 @@ merge_file() {
           continue
         fi
         if [ -z "$found" ]; then found="${#EK[@]}"; fi
-        EK[found]="$kind" EN[found]="$name" ES[found]="$src" EI[found]="$inputs" EC[found]="$cmd"
+        EK[found]="$kind" EN[found]="$name" ES[found]="$src" EI[found]="$inputs" EC[found]="$cmd" EM[found]="$mode"
         ;;
     esac
   done < <(LC_ALL=C awk -v file="$file" -v mode="$mode" -v ext="$ext" -v claims="$claims" "$ROOST_DO_AWK" "$file")
@@ -721,7 +724,7 @@ run_action() {
     shift
   done
   local -a envs=(ROOST_DO_PANE="$pane" ROOST_DO_FILE="$file" ROOST_DO_CWD="$PWD")
-  if [ "${ES[idx]}" = user ] || [ "${ES[idx]}" = roost ]; then
+  if [ "${EM[idx]}" = main ]; then
     # $ROOST_HOME/bin first, so `roost` in the command is this checkout's, and
     # ROOST_SOCKET (exported above) keeps it on this server.
     if [ -n "$CALLER" ]; then

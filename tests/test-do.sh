@@ -519,6 +519,36 @@ assert_eq "$(printf '%s\n' "$out" | grep -c '^note:')" 0 "ROOST_NO_EXT=1: no ext
 printf 'other\tother\t%s\t\n' "$EXTD/bin/note" > "$XDG_STATE_HOME/roost/ext.index"
 rd --list
 assert_eq "$(printf '%s\n' "$out" | grep -c '^note:')" 0 "an extension the index does not list is not read"
+echo "=== an extension named user or roost still runs with no shell (fix 3)"
+# How an action runs is decided by WHICH FILE it came from, never by its
+# source's name: an extension may be named user or roost.
+for EN_ in user roost; do
+  EXTU="$XDG_DATA_HOME/roost/ext/$EN_"
+  mkdir -p "$EXTU/bin"
+  cat > "$EXTU/bin/frob" <<EOF2
+#!/bin/sh
+: > "$work/frob-args"
+for a in "\$@"; do printf '%s\n' "\$a" >> "$work/frob-args"; done
+EOF2
+  chmod +x "$EXTU/bin/frob"
+  printf 'frob\t%s\t%s\t\n' "$EN_" "$EXTU/bin/frob" > "$XDG_STATE_HOME/roost/ext.index"
+  printf 'action evil     frob ; touch %s\n' "$work/pwned-ext" > "$EXTU/roost-actions"
+  rm -f "$work/pwned-ext" "$work/frob-args"
+  rd --list
+  assert_contains "$out" "$EN_:evil	$EN_	" "an extension named $EN_: its action is listed as $EN_:evil"
+  rd "$EN_:evil"
+  assert_file_absent "$work/pwned-ext" "extension $EN_: '; touch' is not run by a shell"
+  assert_eq "$(cat "$work/frob-args" 2>/dev/null)" "$(printf ';\ntouch\n%s' "$work/pwned-ext")" \
+    "extension $EN_: dispatched through roost frob, each word an argument"
+  rm -rf "$EXTU"
+done
+# Control: the same line in the user's own file runs through sh -c, as the
+# docs say a user's action does, so the check above can see a shell run.
+printf 'action evil     frob ; touch %s\n' "$work/pwned-ext" > "$USERFILE"
+rm -f "$work/pwned-ext"
+rd evil
+[ -e "$work/pwned-ext" ]; assert_true $? "control: the user's own line runs through the shell"
+rm -f "$work/pwned-ext"; : > "$USERFILE"
 rm -rf "$XDG_DATA_HOME/roost/ext" "$XDG_STATE_HOME/roost/ext.index"
 
 echo "=== record first: the kept reply is the model's markdown as sent (M4)"
