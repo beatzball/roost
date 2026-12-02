@@ -683,6 +683,16 @@ mkdir -p "$gc/why"; : > "$gc/why/1-1.1"; : > "$gc/why/1-1.2"; touch -t 202001010
 ROOST_EVENTS="$gc" ROOST_EVENTS_KEEP=4 bash -c '. "$1"; roost_events_write "$2"; roost_events_write "$2"' _ "$LIB" "$(line_n 2)"
 [ ! -e "$gc/why/1-1.1" ]; assert_true $? "a why/ file older than a day is swept at rotation"
 [ -e "$gc/why/1-1.2" ]; assert_true $? "control: a fresh one stays"
+# The sweep takes only roost's own names, directly in why/ (review round 1):
+# a ROOST_EVENTS folder can be one a person already keeps files in.
+mkdir -p "$gc/why/user-notes"
+: > "$gc/why/user-notes/readme.txt"; : > "$gc/why/notes.txt"; : > "$gc/why/1-1.3.seen"; : > "$gc/why/user-notes/1-1.4"
+touch -t 202001010000 "$gc/why/user-notes/readme.txt" "$gc/why/notes.txt" "$gc/why/1-1.3.seen" "$gc/why/user-notes/1-1.4"
+ROOST_EVENTS="$gc" ROOST_EVENTS_KEEP=4 bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" "$(line_n 3)"
+[ -e "$gc/why/user-notes/readme.txt" ]; assert_true $? "an old file in a folder under why/ survives a rotation"
+[ -e "$gc/why/user-notes/1-1.4" ]; assert_true $? "...even one with roost's name shape: the sweep does not go down"
+[ -e "$gc/why/notes.txt" ]; assert_true $? "...and so does an old why/notes.txt, not a name roost writes"
+[ ! -e "$gc/why/1-1.3.seen" ]; assert_true $? "control: an old note of roost's own goes"
 
 # The close check never makes a log. A run still waiting when the log is
 # removed (forget --all) would otherwise bring it back with its own lines.

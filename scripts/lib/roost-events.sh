@@ -196,7 +196,7 @@ roost_events_write() {
 # still read — but a reader already past N does not go back for it.
 # docs/known-gaps.md carries this, with how narrow the window is.
 roost_events__rotate() {
-  local LC_ALL=C dir="$1" n="$2" lines
+  local LC_ALL=C dir="$1" n="$2" lines f b
   roost_events_keep
   lines="$(wc -l < "$3" 2>/dev/null)" || return 0
   lines="${lines//[!0-9]/}"
@@ -208,9 +208,22 @@ roost_events__rotate() {
   # older than a day is for a pane that never got a closed line — a plain
   # shell `roost close` closed, which the log never knew — or from a close
   # that was killed mid-way. Every other file is used up by the line it
-  # explains. -mmin exists in BSD, GNU and busybox find.
-  if [ -d "$dir/why" ]; then
-    find "$dir/why" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null || true
+  # explains. -maxdepth and -mmin exist in BSD, GNU and busybox find.
+  #
+  # Only files DIRECTLY in why/ and with a name roost writes there
+  # (roost_events__why_name) go. A ROOST_EVENTS folder can be one a person
+  # already keeps a why/ of their own in, and the first version of this
+  # removed every old file under it, down every folder (review round 1).
+  if [ -d "$dir/why" ] && [ ! -L "$dir/why" ]; then
+    find "$dir/why" -maxdepth 1 -type f -mmin +1440 2>/dev/null |
+      while IFS= read -r f; do
+        # The path find prints: why/ itself, a slash, then a name with no
+        # slash in it, which is one of roost's own.
+        case "$f" in "$dir/why/"*) ;; *) continue ;; esac
+        b="${f#"$dir/why/"}"
+        case "$b" in */*) continue ;; esac
+        roost_events__why_name "$b" && rm -f "$f"
+      done
   fi
   roost_record_scan "$dir"
   while [ "$ROOST_RECORD_COUNT" -gt "$ROOST_EVENTS_SEGMENTS" ]; do
