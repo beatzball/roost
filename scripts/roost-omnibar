@@ -69,9 +69,12 @@ case "$CALLER" in %[0-9]*) ;; *) CALLER="" ;; esac
 # names and agents' output, so every # is doubled, which tmux reads back as one
 # literal #, and a file named `x#{pane_id}.md` is shown as named. (A #(...)
 # job was measured NOT to run from display-message on tmux 3.6, with -p or
-# with -c; the doubling covers it too on any tmux that would.)
+# with -c; the doubling covers it too on any tmux that would.) It also runs
+# strftime on the text, so every % is doubled too: `(%12)` came out `(12)`
+# and `50%.md` as `50.md` (measured on a client, tmux 3.6, fix 7).
 msg() {
   local text="${1//#/##}"
+  text="${text//%/%%}"
   if [ -n "$CLIENT" ]; then
     tmx display-message -c "$CLIENT" -- "$text" 2>/dev/null || printf '%s\n' "$1"
   else

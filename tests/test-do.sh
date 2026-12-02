@@ -966,4 +966,20 @@ rdp "$RB" --focus "$CL" move join "$PM"
 assert_eq "$rc|$(client_pane)" "0|$RB" "--focus with move: the pane joins, focus does not move"
 T kill-pane -t "$PM"
 
+echo "=== a message to the client arrives as written: % and # (fix 7)"
+# display-message runs strftime on % and expands #{...}: `(%12)` came out
+# `(12)`. The popup's message must reach the client unchanged. What the
+# client shows is read off its real screen: it runs in the outer server's
+# pane. display-time is raised on this throwaway server so the message stays
+# up while it is read.
+MSGT='opened 50%.md in preen (%12) x#{pane_id}'
+printf "action pct      printf '%%s\\\\n' '%s'\n" "$MSGT" > "$USERFILE"
+T set-option -g display-time 10000
+press '^pct'
+shown() { OT capture-pane -p -t outer:0 2>/dev/null | grep -qF -- "$MSGT"; }
+wait_until 10 shown
+assert_true $? "the client was shown [$MSGT] unchanged [$(OT capture-pane -p -t outer:0 2>/dev/null | grep -F 'in preen' | tail -1)]"
+T set-option -gu display-time
+: > "$USERFILE"
+
 roost_test_nested_teardown
