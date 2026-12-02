@@ -337,6 +337,7 @@ roost_ext_core_commands() {
     screen \
     reply \
     worktree \
+    fanout \
     forget \
     events \
     wait-done wait \
