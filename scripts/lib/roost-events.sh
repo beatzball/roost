@@ -603,12 +603,16 @@ roost_events__reconcile() {
   # value read here is one this lib wrote in a plain shape (%N, @N, a state
   # word, an id-shaped session_id), so none holds a quote or a tab.
   #
-  # `fanout-*` lines are skipped: they name a worker's pane, but they are
-  # about the fan-out, not the pane's state, and their window is null. Taken
-  # as the newest line, a fanout-gone written before the close hook ran hid
-  # the pane's state, the shape check below failed, and the pane never got
-  # its closed line; one written after it made a closed pane a candidate on
-  # every later close.
+  # A line whose window is null is skipped. Only a `fanout-*` line can name
+  # a pane with no window (fanout-done or fanout-gone for a worker whose pane
+  # has closed). Taken as the newest line, it could never pass the shape
+  # check below: one written before the close hook ran stopped the pane's
+  # closed line, and one written after it made a closed pane a candidate on
+  # every later close. The test is the literal `"window":null`, not the
+  # event's name: a fanout-add line names a real window, and for a
+  # `--no-prompt` worker that no hook stamps it is the pane's only line, so
+  # it must still count. This skips exactly the lines that cannot pass the
+  # shape check, and nothing else.
   cand="$(LC_ALL=C awk -v boot="$boot" '
     function val(line, key,   i, r) {
       i = index(line, "\"" key "\":")
@@ -619,7 +623,7 @@ roost_events__reconcile() {
       return substr(r, 1, index(r, "\"") - 1)
     }
     index($0, "\"server\":\"" boot "\"") {
-      if (substr(val($0, "event"), 1, 7) == "fanout-") next
+      if (index($0, "\"window\":null")) next
       p = val($0, "pane")
       if (p == "") next
       if (!(p in last)) order[++n] = p

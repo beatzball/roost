@@ -416,6 +416,9 @@ fo_line %902 @902 state null working
 fo_line %902 @902 closed '"working"' ""
 fo_line %902 "" fanout-gone '"unbadged"' gone
 fo_line %903 @903 state null working
+# A --no-prompt worker no hook stamps has only its fanout-add line, which
+# names a real window: that pane still gets its closed line.
+fo_line %904 @904 fanout-add null unbadged
 "$ROOST" events --reconcile "$s" "$boot"
 "$ROOST" events --reconcile "$s" "$boot"
 assert_eq "$("$ROOST" events --pane %901 | fields | grep -c '^closed|')" "1" \
@@ -428,6 +431,10 @@ assert_eq "$("$ROOST" events --pane %902 | fields | grep -c '^closed|')" "1" \
   "closed, then fanout-gone: no second closed line, on two runs"
 assert_eq "$("$ROOST" events --pane %903 | fields | grep -c '^closed|')" "1" \
   "control: a pane with no fan-out line gets its closed line"
+assert_eq "$("$ROOST" events --pane %904 | fields | grep -c '^closed|')" "1" \
+  "a pane whose only line is fanout-add (a real window) gets exactly one closed line"
+assert_eq "$("$ROOST" events --pane %904 | field window | tail -n 1)" "@904" \
+  "...naming that window"
 
 # The close check never makes a log. A run still waiting when the log is
 # removed (forget --all) would otherwise bring it back with its own lines.

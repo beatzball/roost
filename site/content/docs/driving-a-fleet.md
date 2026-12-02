@@ -1246,7 +1246,7 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 - A change of state, from the agent's own hook.
 - A second dialog on a pane that is already `blocked`. Two dialogs in a row are `blocked` → `blocked`, and without that line a reader would keep showing the first.
 - A 🛑 that roost clears itself, after you decline or dismiss a Claude dialog. `send`, `read` and `wait-done` clear it as they find it, and write `blocked` → `null`.
-- A pane closing, when the log has a line for it: its program exited, or it was killed with its pane, window or session. roost's tmux config runs `roost events --reconcile` for each of those, and it writes one `closed` line per pane that is gone. It goes by each pane's newest line that is not a `fanout-*` line, because those are about a fan-out, not about the pane.
+- A pane closing, when the log has a line for it: its program exited, or it was killed with its pane, window or session. roost's tmux config runs `roost events --reconcile` for each of those, and it writes one `closed` line per pane that is gone. It goes by each pane's newest line that names a window. Only a `fanout-done` or `fanout-gone` line for a worker whose pane had closed names none.
 - A step of a fan-out (`roost fanout`), as in this table:
 
 | event | `pane` | `from` | `to` |
