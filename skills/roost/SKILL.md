@@ -153,7 +153,7 @@ roost fanout status --json "$f"
 
 - `add` gives the worker its first prompt on the command line: read the task
   file, then run `roost fanout done --note - ID WORKER` with its report in a
-  quoted heredoc. Only that line makes a worker `done`; a turn that ends
+  quoted heredoc that ends at a line `ROOST_REPORT_END`. Only that line makes a worker `done`; a turn that ends
   without it is `idle`, and `wait` says so once. Read its reply; if the work
   is finished, run the `done` line for it.
 - `read` gives the note at once. A kept reply comes only when the worker's
@@ -486,9 +486,10 @@ Another pane gave you a task, and is waiting on your reply:
   number.** The stderr line that starts `roost send: no turn number:` says
   why. It is not a failed delivery: do not send it again.
 - **A fan-out worker says it is done with one line.** If your first prompt
-  ended with `roost fanout done --note - ID WORKER <<'REPORT'`, run exactly
-  that line when your task is finished, and not before: your report as the
-  heredoc's body, then a line that is exactly `REPORT`. The note is what the
+  ended with `roost fanout done --note - ID WORKER <<'ROOST_REPORT_END'`,
+  run exactly that line when your task is finished, and not before: your
+  report as the heredoc's body, then a line that is exactly
+  `ROOST_REPORT_END`. The note is what the
   coordinator reads. Exit 6 means someone already marked you done or gone:
   stop.
 

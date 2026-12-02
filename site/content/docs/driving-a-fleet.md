@@ -296,8 +296,12 @@ spawn`. It puts the first prompt on the command line, not through `roost
 send`, so the prompt cannot land in a trust dialog:
 
 ```text
-Read <the copy of TASKFILE> and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or $ in it can break the command): roost fanout done --note - <ID> <WORKER> <<'REPORT'
+Read <the copy of TASKFILE> and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or $ in it can break the command), and end the body with a line that is exactly ROOST_REPORT_END: roost fanout done --note - <ID> <WORKER> <<'ROOST_REPORT_END'
 ```
+
+The heredoc ends at the first line that is exactly `ROOST_REPORT_END`, a
+word no report holds by accident. Any other line, `REPORT` included, is part
+of the report.
 
 A worker is **done** only when someone runs that last line. A turn that ends
 without it does not count: the worker shows as `idle`, and `wait` says so

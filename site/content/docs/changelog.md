@@ -24,8 +24,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
   starts one worker with `roost spawn`, and puts its first prompt on
   the command line, so the prompt cannot land in a trust dialog. The
   prompt ends with `roost fanout done --note - ID WORKER`, which keeps
-  the worker's report as its note, and only that line makes a worker
-  done. `fanout wait` seals the fan-out and waits until
+  the worker's report as its note (a quoted heredoc that ends at a line
+  `ROOST_REPORT_END`), and only that line makes a worker done. `fanout wait` seals the fan-out and waits until
   every worker is done or gone: its pane closed, its agent died, or it
   never started, and never earlier than 15 s after it started. The
   fan-out is kept in plain files, so a coordinator that restarts, or

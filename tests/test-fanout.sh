@@ -378,7 +378,7 @@ assert_true "$ok" "roost chose a session id for claude [$sess]"
 # fp TASK ID WORKER -> the first prompt add must give: the report goes in the
 # note, through a quoted heredoc, so `read` has it the moment `wait` ends.
 fp() {
-  printf '%s' "Read $1 and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or \$ in it can break the command): roost fanout done --note - $2 $3 <<'REPORT'"
+  printf '%s' "Read $1 and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or \$ in it can break the command), and end the body with a line that is exactly ROOST_REPORT_END: roost fanout done --note - $2 $3 <<'ROOST_REPORT_END'"
 }
 assert_contains "$av" "--permission-mode
 default
@@ -412,21 +412,29 @@ $(fp "$D9/workers/oc/task.md" "$f9" oc)" \
   "opencode gets --prompt TEXT"
 # F1: run the done line exactly as the prompt gives it, the way an agent's
 # shell tool would, and `read` has the report at once -- no turn has ended.
-dl="$(tail -n 1 "$FAKE_ARGV_DIR/codex")"; dl="${dl#*): }"
-assert_contains "$dl" "roost fanout done --note - $f9 cx <<'REPORT'" "the prompt's done line keeps the report in the note"
+dl="$(tail -n 1 "$FAKE_ARGV_DIR/codex")"; dl="roost fanout done${dl#*: roost fanout done}"
+assert_contains "$dl" "roost fanout done --note - $f9 cx <<'ROOST_REPORT_END'" "the prompt's done line keeps the report in the note"
 # Run it only when it IS the done line (else a prompt's words would run as
 # commands), and never with this test's stdin.
 case "$dl" in
   "roost fanout done "*)
+    # G2: a body line that is exactly REPORT is part of the report; the
+    # line after it must not run as a command.
     (cd "$work" && PATH="$HERE/bin:$PATH" sh -c "$dl
 it's done: \$HOME and \`x\` stay as typed
-REPORT" </dev/null)
+REPORT
+touch '$work/ran-as-shell'
+ROOST_REPORT_END" </dev/null)
     assert_true $? "the prompt's done line runs as given" ;;
   *) assert_true 1 "the prompt's done line runs as given" ;;
 esac
 rr fanout read "$f9" cx
 assert_eq "$rc" 0 "read ID WORKER right after done exits 0"
 assert_contains "$out" 'it'"'"'s done: $HOME and `x` stay as typed' "read gives the report straight away, quotes and \$ intact"
+assert_contains "$out" "stay as typed
+REPORT
+touch '$work/ran-as-shell'" "a line that is exactly REPORT does not end the report: the whole body comes back"
+[ ! -e "$work/ran-as-shell" ]; assert_true $? "and no line of the report ran as a command"
 # The first turn's sent_by, what `send --from` writes (#56).
 pcl="$(cat "$D9/workers/cl/tmux_pane")"; bcl="$(cat "$D9/workers/cl/boot")"
 assert_eq "$(cat "$work/records/$bcl/${pcl#%}/replies/000001.sent_by" 2>/dev/null)" human "turn 1's sent_by is the fan-out's by"

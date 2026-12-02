@@ -29,7 +29,7 @@
 #   roost fanout new [--name LABEL] [--cwd DIR] [--worktree [--base REF]] [--from LABEL] [--json]
 #                            make an empty fan-out -- one coordinator's set of workers, one task each -- and print its ID (f-xxx-xxx). Every worker starts in --cwd DIR (default: here); with --worktree each gets its own worktree, all from one base resolved now
 #   roost fanout add [--json] [--no-prompt] ID WORKER TASKFILE CMD...
-#                            start one worker with `spawn` and print its pane. Its first prompt goes on its command line (claude, codex, opencode): read TASKFILE, then run `roost fanout done --note - ID WORKER` with its report on stdin, so `read` has it the moment `wait` ends. Any other command: --no-prompt. WORKER: only A-Z a-z 0-9 . _ -, not first . or -. Exit 2 a bad WORKER or TASKFILE, 3 no such fan-out, 4 sealed, 5 the name is taken, 8 no known first-prompt form; spawn's 1 and 20-25 pass through
+#                            start one worker with `spawn` and print its pane. Its first prompt goes on its command line (claude, codex, opencode): read TASKFILE, then run `roost fanout done --note - ID WORKER` with its report on stdin (a quoted heredoc that ends at a line ROOST_REPORT_END), so `read` has it the moment `wait` ends. Any other command: --no-prompt. WORKER: only A-Z a-z 0-9 . _ -, not first . or -. Exit 2 a bad WORKER or TASKFILE, 3 no such fan-out, 4 sealed, 5 the name is taken, 8 no known first-prompt form; spawn's 1 and 20-25 pass through
 #   roost fanout done [--note TEXT|-] ID WORKER
 #                            mark a worker done, once; anyone may run it. --note keeps its report. Exit 6 already done or gone
 #   roost fanout wait [--json] ID [T]

@@ -927,13 +927,17 @@ roost_fo_cmd_add() {
     # it as a tool call INSIDE its turn, so `wait` ends at once, before the
     # turn ends and before any reply is kept: without a note, `read` straight
     # after `wait` would find no report at all. The note goes through stdin
-    # in a QUOTED heredoc (`--note -` ... <<'REPORT'), not `--note 'TEXT'`: a
-    # report is free text, and one apostrophe ("it's done") breaks a
-    # single-quoted argument, or a `$` or backtick in a double-quoted one runs
-    # as shell. In a quoted heredoc every character stays as typed, and an
-    # agent only has to end the body with a line that is exactly REPORT. The
-    # line ends the prompt, so it is the last thing the agent reads.
-    prompt="Read $w/task.md and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or \$ in it can break the command): roost fanout done --note - $fid $worker <<'REPORT'"
+    # in a QUOTED heredoc (`--note -` ... <<'ROOST_REPORT_END'), not `--note
+    # 'TEXT'`: a report is free text, and one apostrophe ("it's done") breaks
+    # a single-quoted argument, or a `$` or backtick in a double-quoted one
+    # runs as shell. In a quoted heredoc every character stays as typed, and
+    # an agent only has to end the body with a line that is exactly the
+    # delimiter. The delimiter is ROOST_REPORT_END, a word nobody writes by
+    # accident: with a plain word such as REPORT, a report line that is just
+    # that word ended the heredoc early, and the rest of the report ran as
+    # shell commands. The line ends the prompt, so it is the last thing the
+    # agent reads.
+    prompt="Read $w/task.md and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or \$ in it can break the command), and end the body with a line that is exactly ROOST_REPORT_END: roost fanout done --note - $fid $worker <<'ROOST_REPORT_END'"
     if [ "$harness" = claude ]; then
       # roost chooses the session id, so the manifest knows it before the
       # agent starts (M4), unless CMD chose one; and a name that is unique on
