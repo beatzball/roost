@@ -631,6 +631,30 @@ assert_true "$r" "the two files that do not exist are not listed"
 rd --choices file --pane "$PH"
 assert_eq "$(printf '%s\n' "$out" | cut -f1)" "$want_record" "the hook's record gives the same list"
 
+echo "=== file choices from a long reply: quick, same order (fix 6)"
+# 10000 words, with a file named near the start, one in a backtick span in
+# the middle, and one near the end: the last named comes first.
+mkdir -p "$work/big"
+for f in first.md mid.md last.md; do printf 'x\n' > "$work/big/$f"; done
+awk 'BEGIN {
+  printf "first.md"
+  for (i = 1; i < 5000; i++) printf " word%d", i
+  printf " `mid.md`"
+  for (i = 5000; i < 9998; i++) printf " word%d", i
+  printf " last.md\n"
+}' > "$work/big-reply.md"
+assert_eq "$(wc -w < "$work/big-reply.md" | tr -d ' ')" 10000 "the reply is 10000 words"
+PBG="$(T new-window -d -P -F '#{pane_id}' -t main: -c "$work/big" 'exec sleep 600')"
+require_pane "$PBG" "the long-reply pane"
+in_pane "$PBG" "$ROOST" reply - < "$work/big-reply.md"
+rm -f "$work/big-done" "$work/big-out"
+( "$ROOST" do --choices file --pane "$PBG" > "$work/big-out" 2>/dev/null; echo done > "$work/big-done" ) &
+wait_until 3 file_has "$work/big-done"; assert_true $? "--choices file over a 10000-word reply finishes in under 3 s"
+# Never leave it running: wait for it, bounded, either way.
+wait_until 120 file_has "$work/big-done"
+assert_eq "$(cut -f2 "$work/big-out" | tr '\n' ' ')" "last.md mid.md first.md " "...last named first, the span in its place"
+T kill-pane -t "$PBG"
+
 echo "=== file choices from the screen: four real TUI screens (M3)"
 T new-session -d -s fx -x 200 -y 80 -c "$R3" 'ENV= exec /bin/sh'
 # What a screen alone can give, bottom to top: no link target (the TUI shows

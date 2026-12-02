@@ -565,6 +565,7 @@ END {
     # line sorts after every word on an earlier one.
     np = 0; base = 0
     for (l = 1; l <= NR; l++) { cut(lines[l], base); base += length(lines[l]) + 1 }
+    nw = np
     t = text; off = 0
     while ((i = index(t, "`")) > 0) {
       rest = substr(t, i + 1); j = index(rest, "`")
@@ -573,6 +574,7 @@ END {
       if (span != "" && span !~ /\n/) { pos[++np] = off + i; word[np] = span }
       off += i + j; t = substr(rest, j + 1)
     }
+    ns = np
     t = text; off = 0
     while ((i = index(t, "](")) > 0) {
       rest = substr(t, i + 2); j = index(rest, ")")
@@ -581,14 +583,20 @@ END {
       if (tg != "" && tg !~ /\n/) { pos[++np] = off + i; word[np] = tg }
       off += i + 1; t = rest
     }
-    # Largest position first; a span and the words inside it keep their
-    # order of discovery on a tie (a plain insertion sort, stable).
-    for (a = 2; a <= np; a++) {
-      p = pos[a]; w = word[a]
-      for (b = a - 1; b >= 1 && pos[b] < p; b--) { pos[b + 1] = pos[b]; word[b + 1] = word[b] }
-      pos[b + 1] = p; word[b + 1] = w
+    # Largest position first. The three runs -- words 1..nw, backtick spans
+    # nw+1..ns, link targets ns+1..np -- are each already in rising order, so
+    # they are merged from their ends, one pass. (An insertion sort here was
+    # quadratic on input always in its worst order: 10000 words, minutes.)
+    # On a tie the earlier run goes first, the order they were found in.
+    a1 = nw; a2 = ns; a3 = np
+    while (a1 >= 1 || a2 > nw || a3 > ns) {
+      b = 0
+      if (a1 >= 1) b = a1
+      if (a2 > nw && (b == 0 || pos[a2] > pos[b])) b = a2
+      if (a3 > ns && (b == 0 || pos[a3] > pos[b])) b = a3
+      print word[b]
+      if (b == a1) a1--; else if (b == a2) a2--; else a3--
     }
-    for (a = 1; a <= np; a++) print word[a]
     exit
   }
   for (l = NR; l >= 1; l--) {
