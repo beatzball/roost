@@ -158,7 +158,7 @@ rd --inputs two /x
 assert_eq "$out" "pane" "--inputs two FILE: then pane"
 rd --inputs two /x %0
 assert_eq "$out" "" "--inputs two FILE PANE: nothing, it is complete"
-assert_contains "$err" "actions:4: a placeholder after \$( or \` inside \"...\" cannot be placed" \
+assert_contains "$err" "actions:4: a placeholder after \$(, \${ or \` inside \"...\" cannot be placed" \
   "a placeholder after \$( inside double quotes is refused, not guessed"
 printf 'hello\n' > "$work/plain.md"
 rdp "$P0" two "$work/plain.md" "$P0"
@@ -203,6 +203,43 @@ rd --choices pane --pane "$P0"
 assert_contains "$out" "$PX	" "the hostile-name pane is listed by its %N"
 assert_file_absent "$work/pwned" "no pwned file appeared"
 T kill-pane -t "$PX"
+
+echo "=== the scan: nested quotes are refused; a placeholder before a word character stays itself (fix 2)"
+# Inside "...", after $(, ${ or a backtick, a " is the inner command's, not
+# the end of the span. The scan cannot follow that, so every placeholder
+# after it on the line is refused. A placeholder is always emitted braced,
+# so a letter after it cannot become part of the variable's name.
+cat > "$USERFILE" <<'EOF2'
+action nest1     printf '<%s>\n' "$(basename "{file}")"
+action nest2     printf '<%s>\n' "x $(printf %s "{file}") y"
+action nest3     printf '<%s>\n' "${x:-"{file}"}"
+action nest4     printf '<%s>\n' "`printf %s "{file}"`"
+action later     printf '<%s>\n' "$(printf a)" {file}
+action suffix    printf '<%s>\n' "{file}_backup"
+action suffix2   printf '<%s>\n' {file}_backup
+action whole     printf '<%s>\n' {file}
+action ok-subst  printf '<%s>\n' $(printf x) {file}
+EOF2
+mkdir -p "$work/glob"
+for f in '*' 'a b' 'other'; do printf 'x\n' > "$work/glob/$f"; done
+rd --list
+for n in 1 2 3 4 5; do
+  assert_contains "$err" "actions:$n: a placeholder after \$(, \${ or \` inside \"...\" cannot be placed" \
+    "line $n: a placeholder after a nested quote is refused"
+done
+assert_eq "$(printf '%s\n' "$out" | grep -cE '^(nest[0-9]|later)	')" 0 "...and none of those five is listed"
+for f in '*' 'a b'; do
+  rd suffix "$work/glob/$f"
+  assert_eq "$rc|$out" "0|<$work/glob/${f}_backup>" "\"{file}_backup\" is the path, then _backup [$f]"
+  rd suffix2 "$work/glob/$f"
+  assert_eq "$rc|$out" "0|<$work/glob/${f}_backup>" "{file}_backup unquoted: one word, the path then _backup [$f]"
+  rd whole "$work/glob/$f"
+  assert_eq "$rc|$out" "0|<$work/glob/$f>" "a file named [$f] is one word, not split or globbed"
+  rd ok-subst "$work/glob/$f"
+  assert_eq "$rc|$out" "0|<x>
+<$work/glob/$f>" "\$(...) outside quotes before a placeholder is fine [$f]"
+done
+: > "$USERFILE"
 
 echo "=== the shipped config/actions: the seven presets of §4.4, no warning"
 : > "$USERFILE"
