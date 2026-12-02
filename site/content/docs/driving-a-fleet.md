@@ -896,7 +896,7 @@ An agent that ends its turn on a question to you has not finished the task. It w
 - **`roost events`** writes a `state` line with `to` `asking` and the rule in `reason`. Never the question itself.
 - **`roost status`** prints `[asking]`; `status --json` says `"state":"asking"`.
 
-**When a pane reads asking.** The turn ended with a reply, and one of three things is true:
+**When a pane reads asking.** A pane can enter `asking` for three reasons.
 
 | `reason` | when |
 |---|---|
