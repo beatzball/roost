@@ -131,6 +131,23 @@ long="$(printf 'word %.0s' $(seq 1 40000))"
 t0="$SECONDS"
 assert_eq "$(rule "$long$nl$(printf '(%.0s' $(seq 1 20000))x)")" none "a 200 KB reply with 20000 open brackets is read"
 [ $((SECONDS - t0)) -lt 10 ]; assert_true $? "...in well under ten seconds (one pass, no backtracking)"
+# J4: one line of 1 MiB is read in bounded time, whatever it ends in. BSD
+# awk walks a string for every substr and length, so a loop of one substr
+# per character costs the square of the line's length: 512 KiB of trailing
+# spaces took 9 s. Measured by the clock, in milliseconds.
+ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+mib=1048576
+for tail in ' ' ')' '*'; do
+  big="Which one?$(printf '%*s' "$mib" '' | tr ' ' "$tail")"
+  a="$(ms)"; got="$(rule "$big")"; b="$(ms)"
+  [ $((b - a)) -lt 2000 ]; assert_true $? "a 1 MiB line ending in [$tail] is read in under 2 s (took $((b - a)) ms; rule $got)"
+done
+big="$(printf '%*s' "$mib" '' | tr ' ' x) Which one?"
+assert_eq "$(rule "$big")" question "a 1 MiB line that ends on a question is still a question"
+big="$(printf '%*s' "$mib" '' | tr ' ' x) (a note?)"
+assert_eq "$(rule "$big")" none "control: ...and one that ends on a question in a note is not"
+big="$(printf '%*s' "$mib" '' | tr ' ' x)${nl}Which one?"
+assert_eq "$(rule "$big")" question "a 1 MiB line above a question does not hide it"
 
 echo "=== a turn that ends on a question is asking, with the rule as the reason"
 p1="$(new_pane)"; require_pane "$p1" p1

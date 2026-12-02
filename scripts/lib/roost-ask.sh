@@ -46,22 +46,42 @@
 #                  removed, ends with `?`.
 #
 #             A question that is a list item, or that sits inside the dropped
-#             note, does not count. One pass from the end, no pattern that can
-#             backtrack, so no reply can stall the hook that runs this.
+#             note, does not count.
 #
 # WHERE THE PORT DIFFERS FROM THE BOARD, both decided on purpose:
 #
-#   - The whole kept reply is read. The board reads the last 400 characters
-#     of a reply. The two answers differ only when the lines the test walks
-#     past (a trailing list, a note) are longer than that, and there the
-#     whole reply gives the right answer: a question above a long list is
-#     still the question. A board that reads roost's state takes roost's
-#     answer.
+#   - The whole kept reply is read, but the last line only through its last
+#     4096 bytes (below). The board reads the last 400 characters of a
+#     reply. The two answers differ only when the lines the test walks past
+#     (a trailing list, a note) are longer than that, and there the whole
+#     reply gives the right answer: a question above a long list is still
+#     the question. A board that reads roost's state takes roost's answer.
 #   - Bytes, in the C locale, not characters. Every mark the test looks for
 #     is ASCII, and no byte of a UTF-8 multi-byte character is ASCII, so the
 #     two agree on every reply but one ending in a non-ASCII space (a
 #     no-break space after the `?`, say), which the board counts as a space
 #     and this does not. Such a reply reads `done` here.
+#
+# BOUNDED WORK. The hook waits on this, and an adapter's deadline is 5 s,
+# so no reply may make it slow. BSD awk (macOS) walks the whole string on
+# every substr() and length(), so one substr per character costs the square
+# of the line's length: 512 KiB of trailing spaces once took 9 s. So:
+#
+#   - blank and list-item lines are tested with ONE anchored regex each,
+#     linear in the line, never a loop of substr;
+#   - the last line -- the one that decides -- is cut to its last 4096 bytes
+#     (W) before the two backward scans, the note and the trailing marks,
+#     which are the only loops of substr left. Its question mark is at its
+#     end, and 4096 is ten times the board's 400, so the two still agree
+#     wherever the board can see. A note whose `(` is further back than
+#     that is no note, as it is no note to the board. A line that is only
+#     trailing marks for its last 4096 bytes is not a question;
+#   - the peck match is sub(), gsub() and index() on at most four lines at a
+#     time, all linear.
+#
+# Measured on this Mac's BSD awk: a 1 MiB line ending in spaces, `)` or `*`
+# reads in under half a second (it took 38 to 62 s before); tests/
+# test-asking.sh holds the cases, by the clock.
 #
 # ONE PROCESS. awk, which every machine roost runs on has (BSD awk, mawk,
 # gawk and busybox were all fine with this program: it uses no extension).
@@ -79,20 +99,12 @@ roost_ask_rule() {
   [ -n "${1:-}" ] || return 0
   ROOST_ASK_RULE="$(printf '%s' "$1" | LC_ALL=C awk '
     function sp(c) { return c == " " || c == "\t" || c == "\r" || c == "\f" || c == "\v" }
-    function blank(l,   i) {
-      for (i = 1; i <= length(l); i++) if (!sp(substr(l, i, 1))) return 0
-      return 1
-    }
+    # Whole-line tests are ONE anchored regex each: one attempt, linear in
+    # the line. Never a loop of substr, which BSD awk prices at the line s
+    # length per call.
+    function blank(l) { return l ~ /^[ \t\r\f\v]*$/ }
     # A list item: after any indent, "- ", "* ", or digits then ". ".
-    function listitem(l,   i, j, c) {
-      i = 1
-      while (i <= length(l) && sp(substr(l, i, 1))) i++
-      c = substr(l, i, 2)
-      if (c == "- " || c == "* ") return 1
-      j = i
-      while (j <= length(l) && index("0123456789", substr(l, j, 1)) > 0) j++
-      return j > i && substr(l, j, 2) == ". "
-    }
+    function listitem(l) { return l ~ /^[ \t\r\f\v]*([-*] |[0-9]+\. )/ }
     # The line without a note in round brackets at its end, which may be
     # followed by spaces, * or _. Brackets that do not balance are no note.
     # One backward scan.
@@ -125,6 +137,7 @@ roost_ask_rule() {
       return l
     }
     BEGIN {
+      W = 4096
       peck = "Reply `defaults` to take every recommendation, or answer only the ones you want to change."
     }
     {
@@ -144,7 +157,17 @@ roost_ask_rule() {
         l = line[i]
         if (blank(l)) continue
         if (step == "list") { if (listitem(l)) continue; step = "note" }
-        if (step == "note") { step = "last"; l = dropnote(l); if (blank(l)) continue }
+        # The last line is read through a window of its last W bytes: the
+        # two backward scans below take one substr per character, so they
+        # get a bounded string. The question mark is at the end, and a
+        # board reads only a reply s last 400 characters, so W > 400 keeps
+        # the two agreeing wherever the board can see.
+        n = length(l); head = ""
+        if (n > W) { head = substr(l, 1, n - W); l = substr(l, n - W + 1) }
+        if (step == "note") {
+          step = "last"; d = dropnote(l)
+          if (d != l) { l = d; if (blank(head) && blank(l)) continue }
+        }
         if (endsq(l)) print "question"
         exit
       }
