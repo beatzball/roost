@@ -3431,6 +3431,40 @@ has already produced a real bug here.
 
 ## Small deferred items
 
+- **The ❓ `asking` rules read a reply, not a mind (#345).** A reply whose
+  last line ends in `?` reads `asking` even when it waits on nobody: a
+  rhetorical question, or an offer ("Want me to also add the tests?") that
+  the person may ignore. A question above a closing sentence ("Which port?
+  Tell me and I will go on.") reads `done`. Measured before release on
+  4207 real finished turns: 133 hits for `question` and 17 for `peck`; of 50
+  `question` hits judged by hand, 28 real questions, 21 go-ahead offers
+  (which also wait on the person), 1 false alarm. The agent can
+  correct either one with `roost ask` or `roost ask --clear`.
+  Severity: low. A wrong ❓ costs a look at a pane that is finished; a wrong
+  ✅ is what every pane read before this change.
+
+- **The asking rules differ from a board's on two narrow inputs (#345).**
+  roost reads the whole kept reply; a board reads its last 400 characters.
+  They differ only when a trailing list or note is longer than that, and
+  roost's answer is the right one there. roost reads bytes, so a reply that
+  ends in a non-ASCII space after the `?` (a no-break space) reads `done`
+  here and a question to a board. `scripts/lib/roost-ask.sh` holds both.
+  Severity: cosmetic.
+
+- **One kind of turn end reads only the first 12 KB of its reply (#345).**
+  Every Stop payload and every `roost reply` is read whole. The exception
+  is the Claude Stop that releases a background hold (the 🔄 badge) with no reply of its own: the
+  hook then reads the pane's copy of the main reply, which is cut at 12 KB,
+  keeping the start. A long reply that ends on a question then reads `done`.
+  Severity: low; it needs background work, no reply after it, and a reply
+  over 12 KB.
+
+- **A config saved before the asking badge has no `@roost-glyph-asking`
+  line (#345).** It shows ❓ whatever glyph set was picked, as the
+  background badge did before its backfill. `roost doctor` does not warn
+  about it yet. Re-picking the set in `roost settings` writes the line.
+  Severity: cosmetic.
+
 - **`roost identify` is not in the one-line usage string (#141).** It is in
   `roost help`, but the pinned usage line at the bottom of `bin/roost` (printed
   for an unknown command) was left alone, because every lane that adds a

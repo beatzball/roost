@@ -48,6 +48,31 @@ roost_glyph_background() {
   esac
 }
 
+# roost_glyph_asking NAME -> the glyph set NAME's badge for a pane whose turn
+# ended waiting on the person (#345): its reply ends on a question, or holds a
+# peck's closing line, or the agent ran `roost ask`. Same set names and the
+# same unknown -> emoji fallback as roost_glyphset.
+#
+# Its own function, not a sixth word of roost_glyphset, for the reason
+# roost_glyph_background gives: the five words are positional to every
+# caller that splits them, and a separate accessor leaves each of them as it
+# was. Unlike `background` it IS a state, `asking`, but the accessor is the
+# same shape, so the two later glyphs are read the same way.
+#
+# Each value is 2 cells like the rest of its set, or 1 cell in the 1-cell
+# sets, and distinct from all six of them. ❓ (U+2753) and 🟠 (U+1F7E0) are
+# emoji-presentation and 2 cells everywhere; 🔵 is the orbs set's `done`
+# already, so the orange one. ascii's [?] is the plain question. nerd's is
+# U+F059, Font Awesome's `question-circle`, as \xHH bytes for bash 3.2.
+roost_glyph_asking() {
+  case "$1" in
+    orbs)  printf '%s' "🟠" ;;
+    ascii) printf '%s' "[?]" ;;
+    nerd)  printf '\xef\x81\x99' ;;
+    *)     printf '%s' "❓" ;;
+  esac
+}
+
 # roost_sep NAME -> wedge bytes for "triangle", empty otherwise.
 roost_sep() { case "$1" in triangle) printf '\xee\x82\xb0' ;; *) printf '' ;; esac; }
 
@@ -283,7 +308,7 @@ roost_menu_row() {
 roost_preview_keys() {
   case "$1" in
     theme)     echo "@roost-color-bar-bg @roost-color-bar-fg @roost-color-logo-bg @roost-color-active-bg @roost-color-active-fg @roost-color-idle-fg" ;;
-    glyphs)    echo "@roost-glyph-error @roost-glyph-blocked @roost-glyph-working @roost-glyph-done @roost-glyph-idle @roost-glyph-background" ;;
+    glyphs)    echo "@roost-glyph-error @roost-glyph-blocked @roost-glyph-working @roost-glyph-done @roost-glyph-idle @roost-glyph-background @roost-glyph-asking" ;;
     separator) echo "@roost-sep-left @roost-sep-right" ;;
   esac
 }
@@ -313,6 +338,8 @@ roost_preview_apply() {
       # Not one of the five words (see roost_glyph_background), but part of
       # the set: a preview that left it would show an emoji in an ascii bar.
       roost_cfg_tmux set-option -g @roost-glyph-background "$(roost_glyph_background "$value")" 2>/dev/null || true
+      # The same for the asking badge (#345): see roost_glyph_asking.
+      roost_cfg_tmux set-option -g @roost-glyph-asking "$(roost_glyph_asking "$value")" 2>/dev/null || true
       ;;
     separator)
       s="$(roost_sep "$value")"

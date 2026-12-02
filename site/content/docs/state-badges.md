@@ -79,7 +79,7 @@ Merge it into your `~/.claude/settings.json` (under `"hooks"`). It wires:
 | `Notification` (matcher: `permission_prompt\|elicitation_dialog\|elicitation_url_dialog`) | 🛑 blocked |
 | `PostToolUse` (`--tool-hook`) | ⏳ working |
 | `PostToolUseFailure` (`--tool-hook`) | ⏳ working |
-| `Stop` | ✅ done, or 🔄 background while work the turn started still runs ([below](#the-background-badge)) |
+| `Stop` | ✅ done, ❓ asking when the reply waits on you ([below](#the-asking-badge)), or 🔄 background while work the turn started still runs ([below](#the-background-badge)) |
 | `StopFailure` | 💥 error |
 | `SubagentStart` | — (counts a subagent) |
 | `SubagentStop` | — (counts one down) |
@@ -118,12 +118,31 @@ A Claude Code turn can end while work it started is still running: a `run_in_bac
 
 Only Claude Code reports background work. The other harnesses never show this badge.
 
+### The asking badge
+
+A turn can end on a question to you: "Which port should it listen on?". The agent is not busy, and it is not done with the task: it waits on your answer. roost shows that pane as ❓ `asking`, not ✅ `done`:
+
+```
+❓ p-k7q-2x9-z %12 claude · asking 14:20
+```
+
+- **When.** The reply's last line ends in `?` (the `question` rule, below), the reply holds a peck's closing line, ``Reply `defaults` to take every recommendation, or answer only the ones you want to change.`` (the `peck` rule), or the agent ran `roost ask` in this turn (the `ask` reason). A turn that ends with no reply is ✅ `done`, unless the agent ran `roost ask`.
+- **The question rule.** roost reads the reply from its end. It skips blank lines. It skips a list at the end (lines that start with `- `, `* ` or a number and `. `), so a question that is a list item does not count. It skips one note in round brackets at the end of the last line. Then the last line, with trailing spaces, `*`, `_`, `)` and `` ` `` taken off, must end in `?`. A board that reads replies uses the same steps, so a pane's badge and a board's card agree.
+- **The agent can say so itself.** `roost ask` marks this turn as a question to you; `roost ask --clear` takes the mark off, and turns an ❓ pane back to ✅. Run in the middle of a turn, it changes nothing you see until the turn ends. Run after the turn ended, it changes the badge at once. The mark wins over the two rules either way. Outside roost it does nothing, like `roost state`.
+- **It goes away with the next turn.** Your answer starts a new turn, which reads ⏳ `working` as usual. Closing the pane ends it too.
+- **It is a finished turn to every command.** `roost wait-done` returns at once, with exit `6`, so a script that checks for `0` does not take a question for a result. `roost fanout wait` returns early, with exit `6`, and names the worker. `roost send --when-idle` sends at once. `read` reads the reply as for ✅. See [Driving a Fleet](/docs/driving-a-fleet#a-turn-that-ends-on-a-question-asking).
+- **It shows everywhere the badge does:** the pane border, the window tab (after 🛑, before ⏳), the status-bar counts, the `prefix a` switcher (the *needs you* filter keeps it), `prefix b` (after 💥 and 🛑), and `roost status`, which prints `[asking]`.
+- **No notification.** A 🛑 or 💥 can send you a desktop notification; ❓ does not, as ✅ does not.
+- **The glyph follows your glyph set:** ❓ for emoji, 🟠 for orbs, `[?]` for ascii, and the Nerd Font question-circle icon for nerd. To pick your own, set `@roost-glyph-asking` in `~/.config/roost/roost.conf`. A config saved before this badge existed has no line for it, so it shows ❓ whatever set you picked; re-pick your set in `roost settings` to write the line.
+
+Every harness roost wires shows this badge: Claude Code and codex from their `Stop` hook, and opencode, copilot and pi from the reply they publish. An agent wired by hand shows it from the reply it publishes with `roost reply` before `roost state done` ([Agents with no adapter](/docs/driving-a-fleet#agents-with-no-adapter)).
+
 ## Any other agent
 
 Badges are not Claude-only. Any agent can report its state through one public command:
 
 ```sh
-roost state working    # or: blocked, done, error, idle
+roost state working    # or: blocked, done, error, idle, asking
 ```
 
 It reads `$TMUX_PANE` to find its own pane, and does nothing at all outside a roost session — so it is safe to wire into a global config.

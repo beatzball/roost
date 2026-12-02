@@ -4,7 +4,7 @@
 # Your normal `tmux` is untouched: roost uses a separate socket (-L roost) and its
 # own config (tmux/roost.conf), so it never sees or disturbs your regular
 # sessions. Run your AI coding agents inside it; Claude Code hooks badge each
-# pane by state (💥 error · 🛑 blocked · ⏳ working · ✅ done · 💤 idle).
+# pane by state (💥 error · 🛑 blocked · ❓ asking · ⏳ working · ✅ done · 💤 idle).
 #
 # All roost sessions share one server, so the status counts and `prefix a`
 # switcher roll up across every session.
@@ -33,7 +33,7 @@
 #   roost fanout done [--note TEXT|-] ID WORKER
 #                            mark a worker done, once; anyone may run it. --note keeps its report. Exit 6 already done or gone
 #   roost fanout wait [--json] ID [T]
-#                            the barrier: seal the fan-out (add is refused after), then wait until every worker is done or gone (its pane closed, its agent died, or it never started -- never before 15 s after it started). Any number of waiters, restarts included, get the same answer. Exit 0 all done, 7 all done or gone with one gone, 1 T seconds passed
+#                            the barrier: seal the fan-out (add is refused after), then wait until every worker is done or gone (its pane closed, its agent died, or it never started -- never before 15 s after it started). Any number of waiters, restarts included, get the same answer. It returns early when a worker is ❓ asking (its turn ended on a question), naming each one: answer it with `roost send`, then wait again. Exit 0 all done, 7 all done or gone with one gone, 6 a worker is asking, 1 T seconds passed
 #   roost fanout read [--json] ID [WORKER] | status [--json] ID | list [--by LABEL] [--open] [--json] | forget ID|--done
 #                            each worker's note or newest kept reply; one fan-out's workers and their states; every fan-out on this server (--by LABEL: made by LABEL, --open: not finished); delete fan-outs. They live in ${XDG_STATE_HOME:-~/.local/state}/roost/fanouts (ROOST_FANOUT_DIR overrides; "" turns them off). Exit 2 usage or off, 3 no such fan-out or worker
 #   roost view [-n NAME] CMD...  show CMD to the human: a pane beside you if there is room, a window if not. No focus steal; a second call with the same NAME replaces the first
@@ -45,7 +45,7 @@
 #   roost ssh HOST [ARGS]    run roost on a remote host (agents there, driven here)
 #   roost send [--force | --agent-only TOKEN] [--json] [--when-idle] [--from LABEL] TGT TEXT
 #   roost send --agent-token ID  print a token for the live agent in ID. Pass it to --agent-only with the same ID to guard the paste and submit. Exit 7 means the guard refused before input was delivered, and 8 means delivery may already have started.
-#                            paste TEXT + Enter into an agent, verifying the submit (exit 1 if it never leaves the input line; TGT = stable pane ID, %N pane, @N window, or [SESSION:]WINDOW; after a restore, was:%N is the pane that had id %N before it — a bare %N only addresses the running server, and exits 2 before acting if a different live pane carries @roost-was %N; use a name or session:window.pane to choose). Refuses a 🛑 blocked target unless --force, and a pane still waiting for its agent to be resumed (exit 3). A pane that spawn or split started with a command less than @roost-send-start-timeout (15 s, 0 = off) ago, with no badge, is first waited on until it has drawn: a trust dialog is refused (exit 3); at the bound it is sent to as before, and a command that prints its own line before the harness draws is not waited past. Right before the paste, the Enter and each retry the badge, and an unbadged pane's screen, are read again, and a blocked badge or a trust dialog stops the send with no Enter and no other key (exit 3; the text may still be in the input box under the dialog). On a ✅/💤 agent it then waits, briefly, for a NEW turn to begin and prints "%N TURN" on stdout — the pane it delivered to and the turn that prompt started, ready for `wait-done --turn` and `read --turn` (exit 4 if no turn begins — the text WAS submitted, so do not resend). Both fields or neither: a pane with no badge is not an agent, and with no reply record there are no turn numbers. --from LABEL records who sent the prompt beside that turn (one word, at most 64 bytes, not beginning with a dash; exit 2 if not; a pane address is kept as pane:ID); without it, the sender's stable ID is recorded for a send from this server, else `human`. The pasted text is unchanged. A stable target is checked again before every key action. A lost ID before any input exits 2. After a paste or key action the exit describes the delivery so far. --when-idle holds the send while TGT reads ⏳ working, then sends it as usual (a 🛑 blocked TGT is still refused); the bound is @roost-send-idle-timeout, 300 s by default, at most 3600, and past it nothing is typed and the exit is 6. Before its first key (including bare Enter), readable occupied Claude/codex/pi input holds the send until clear; @roost-send-idle-timeout bounds it too (exit 6, nothing typed). Unknown/unreadable editors or a missing Python 3 reader pass through. --force skips the input check. After the first key delivery is unchanged. --json prints one JSON document instead, for a program
+#                            paste TEXT + Enter into an agent, verifying the submit (exit 1 if it never leaves the input line; TGT = stable pane ID, %N pane, @N window, or [SESSION:]WINDOW; after a restore, was:%N is the pane that had id %N before it — a bare %N only addresses the running server, and exits 2 before acting if a different live pane carries @roost-was %N; use a name or session:window.pane to choose). Refuses a 🛑 blocked target unless --force, and a pane still waiting for its agent to be resumed (exit 3). A pane that spawn or split started with a command less than @roost-send-start-timeout (15 s, 0 = off) ago, with no badge, is first waited on until it has drawn: a trust dialog is refused (exit 3); at the bound it is sent to as before, and a command that prints its own line before the harness draws is not waited past. Right before the paste, the Enter and each retry the badge, and an unbadged pane's screen, are read again, and a blocked badge or a trust dialog stops the send with no Enter and no other key (exit 3; the text may still be in the input box under the dialog). On a ✅/❓/💤 agent it then waits, briefly, for a NEW turn to begin and prints "%N TURN" on stdout — the pane it delivered to and the turn that prompt started, ready for `wait-done --turn` and `read --turn` (exit 4 if no turn begins — the text WAS submitted, so do not resend). Both fields or neither: a pane with no badge is not an agent, and with no reply record there are no turn numbers. --from LABEL records who sent the prompt beside that turn (one word, at most 64 bytes, not beginning with a dash; exit 2 if not; a pane address is kept as pane:ID); without it, the sender's stable ID is recorded for a send from this server, else `human`. The pasted text is unchanged. A stable target is checked again before every key action. A lost ID before any input exits 2. After a paste or key action the exit describes the delivery so far. --when-idle holds the send while TGT reads ⏳ working, then sends it as usual (a 🛑 blocked TGT is still refused); the bound is @roost-send-idle-timeout, 300 s by default, at most 3600, and past it nothing is typed and the exit is 6. Before its first key (including bare Enter), readable occupied Claude/codex/pi input holds the send until clear; @roost-send-idle-timeout bounds it too (exit 6, nothing typed). Unknown/unreadable editors or a missing Python 3 reader pass through. --force skips the input check. After the first key delivery is unchanged. --json prints one JSON document instead, for a program
 #   roost read [--turn N] [-r|--render|--json] TGT [N]
 #                            print an agent's recorded reply; with none, falls back to its screen (last N non-blank lines, default 40) and says so on stderr. --render pipes the REPLY through preen to render its markdown; a screen fallback is never rendered (it is not markdown). --json prints one JSON document instead, for a program. Each turn is also kept whole on disk, so a reply past the 12 KB pane cap reads back in full, and a closed %N pane still reads its last reply. --turn N reads turn N (from 1), or with -N counts back from the newest (-1 is the newest); the newest 100 turns per pane are kept (ROOST_RECORD_KEEP)
 #   roost forget TGT | --gone | --all
@@ -56,13 +56,14 @@
 #   roost reply TEXT... | roost reply -
 #                            record this pane's reply, for another agent's `roost read`. TEXT... is read from the command line; `-` (or `--stdin`, or no argument at all) reads the reply from STDIN instead. Use stdin for a reply of more than a few KB, and for any reply built from a file: Linux refuses a single argument of 131072 bytes or more, so the command-line form loses a long reply outright
 #   roost wait-done [--turn N] TGT [T]
-#                            block until TGT (one pane by ID, or every agent pane in a window) is done/idle. --turn N waits until TGT has recorded turn N — the number `roost send` printed — so the wait cannot be satisfied by the PREVIOUS turn's ✅. Give a stable ID or %N
+#                            block until TGT (one pane by ID, or every agent pane in a window) is done/idle. --turn N waits until TGT has recorded turn N — the number `roost send` printed — so the wait cannot be satisfied by the PREVIOUS turn's ✅. Give a stable ID or %N. Exit 6 when the turn ended ❓ asking — on a question to you; its reply is there to read, and the answer is a `roost send`
 #   roost answer [--json] [--force] [--expect FP] TGT --approve|--deny|--option N
 #                            a PERSON'S verb: answer the dialog TGT is blocked on, with one key, once. FP is the dialog's fingerprint from `status --json`; it is required to approve or pick an option, so the key cannot land on a newer dialog. Refuses a caller in an agent's pane unless --force (a guard against an accident, not a lock); a dialog roost has no measured keys for; a pane that shows no dialog. Exit 0 answered and seen to land, 6 nothing to answer, 7 a different dialog, 8 no measured keys, 9 called from an agent's pane, 10 the key was sent and not seen to land: do NOT answer again. roost never answers on its own
 #   roost close [--force] [--json] TGT [T]
 #                            end ONE agent its harness's own way (/exit, /quit), wait up to T seconds (default 10) for it to leave, then close that pane and no other. Refuses a ⏳ working or 🛑 blocked pane unless --force, which skips the exit command; a window of more than one pane; and a session's last pane. If the harness opens a dialog on the way out, it stops and answers nothing. Kept replies stay, so `roost read %N` still works. Exit 0 closed, 1 refused or timed out, 2 already gone
 #   roost hooks [claude|codex]  print the hook config that powers the badges (default: claude)
-#   roost state STATE [--json]  report this pane's agent state (working|blocked|done|error|idle); --json then says whether it landed
+#   roost state STATE [--json]  report this pane's agent state (working|blocked|done|asking|error|idle); --json then says whether it landed
+#   roost ask [--clear]      say this pane's turn ends on a question for the person, so it reads ❓ asking, not ✅ done, when the turn ends (at once, if it already has). --clear says it does not, and turns an asking pane back to done. A reply that ends with a question, or with a peck's closing line, is asking without it. A no-op outside roost
 #   roost identify --session ID --cwd DIR --harness NAME [--transcript PATH]  record who the agent in this pane is, for `status --json` (an adapter calls it at session start); a no-op outside roost
 #   roost doctor             run preflight checks (tmux version, truecolor, hooks, ...)
 #   roost validate [--quick] run every check a tester would run by hand -- suites, live drives, known bugs -- and write the report itself
@@ -1160,11 +1161,11 @@ case "${1:-up}" in
       if [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] && [ -n "${ROOST_SELF_SOCK:-}" ]; then
         json_pane="$TMUX_PANE"
         # The normalisation roost-agent-state applies ("anything unrecognised
-        # is idle"). A second copy of a five-word list, kept beside the read-back
+        # is idle"). A second copy of a six-word list, kept beside the read-back
         # that needs it; if that script's list ever grows, this must grow too,
         # and tests/test-json-output.sh's `state bogus --json` case goes red.
         case "${2:-idle}" in
-          blocked|working|done|error) json_want="$2" ;;
+          blocked|working|done|error|asking) json_want="$2" ;;
           *) json_want=idle ;;
         esac
         # What the report filter made of this call (#105). The sink above was
@@ -1189,9 +1190,16 @@ case "${1:-up}" in
         esac
         # show-options -p: pane scope only. A format lookup would fall back to
         # a window or global @agent_state and report a badge that is not there.
-        if [ -z "$json_refused" ] \
-           && [ "$(tmux -S "$ROOST_SELF_SOCK" show-options -p -t "$TMUX_PANE" -qv @agent_state 2>/dev/null || true)" = "$json_want" ]; then
-          json_state="$json_want"; json_recorded=1
+        #
+        # A `done` the sink wrote as ❓ `asking` (#345) -- the reply this turn
+        # published ends on a question, or the agent ran `roost ask` -- was
+        # recorded too, as asking: `state` says what was written. Only for a
+        # `done`: no other request becomes asking.
+        if [ -z "$json_refused" ]; then
+          json_got="$(tmux -S "$ROOST_SELF_SOCK" show-options -p -t "$TMUX_PANE" -qv @agent_state 2>/dev/null || true)"
+          if [ "$json_got" = "$json_want" ] || { [ "$json_want" = done ] && [ "$json_got" = asking ]; }; then
+            json_state="$json_got"; json_recorded=1
+          fi
         fi
       fi
       roost_jsonout_emit state requested s "$json_requested" state z "$json_state" \
@@ -3580,7 +3588,8 @@ JSON
     #
     # So done and idle — precisely the two states `wait-done` treats as
     # finished, which is what makes them the two that can hand back a stale
-    # answer. The badge is re-read HERE rather than reused from the snapshot at
+    # answer. And asking (#345), the third finished state: its turn is over,
+    # and the answer a coordinator sends it is the next turn. The badge is re-read HERE rather than reused from the snapshot at
     # the top of this command, because roost_unblock_pane may have UNSET it in
     # between (#38) and the stale copy would still read `blocked`.
     #
@@ -3632,8 +3641,10 @@ JSON
       turn_rest="${turn_rest#* }"
       turn_since="${turn_rest%% *}"
       turn_state="${turn_rest#* }"
+      # An asking pane (#345) is a finished turn too: the answer a coordinator
+      # sends it starts a new one, and that is the turn to number.
       case "$turn_state" in
-        done|idle) turn_watch=1 ;;
+        done|asking|idle) turn_watch=1 ;;
       esac
       # Only read when it will be compared: @roost-reply can be 12 KB, and a pane
       # that is not being watched must pay nothing for a signal nobody looks at.
@@ -4001,7 +4012,7 @@ JSON
         #    arrives — unavoidable without predicting the turn, and exactly what
         #    `wait-done`'s timeout and its own `is in error state` exit are for.
         case "$turn_now" in
-          ''|done|idle) ;;
+          ''|done|asking|idle) ;;
           error) turn_started=1; turn_errored=1; break ;;
           *) turn_started=1
              if [ "$turn_have_base" = 1 ]; then turn_num=$((turn_base + 1)); fi
@@ -4162,8 +4173,8 @@ JSON
       case "$turn_state" in
         '') echo "roost send: no turn number: '$raw' has no badge yet (its first turn has not started)" >&2 ;;
         working) echo "roost send: no turn number: '$raw' is mid-turn; the prompt is queued inside the harness" >&2 ;;
-        blocked) echo "roost send: no turn number: '$raw' is blocked at a dialog (sent with --force); a turn is watched only from done or idle" >&2 ;;
-        done|idle)
+        blocked) echo "roost send: no turn number: '$raw' is blocked at a dialog (sent with --force); a turn is watched only from done, asking or idle" >&2 ;;
+        done|asking|idle)
           if [ "$turn_timeout" = 0 ]; then
             echo "roost send: no turn number: '$raw' was not watched (@roost-send-turn-timeout is 0)" >&2
           elif [ "$turn_errored" = 1 ]; then
@@ -4183,7 +4194,7 @@ JSON
             # names a turn, so none was taken from them.
             echo "roost send: no turn number: '$raw' started a turn, but roost saw only its badge stamp or reply change, and neither names the turn" >&2
           fi ;;
-        *) echo "roost send: no turn number: '$raw' has a badge that is not watched; a turn is watched only from done or idle" >&2 ;;
+        *) echo "roost send: no turn number: '$raw' has a badge that is not watched; a turn is watched only from done, asking or idle" >&2 ;;
       esac
     fi
     exit 0
@@ -4640,7 +4651,7 @@ EOF
       now_state="${crest%%|*}"; cdrec="${crest#*|}"
       if [ "$action" = deny ]; then
         case "$now_state" in
-          working|done) wrong="it went on working: the dialog was approved, not by this call"; break ;;
+          working|done|asking) wrong="it went on working: the dialog was approved, not by this call"; break ;;
         esac
         if [ "$now_state" = blocked ] && roost_unblock_pane "$pane"; then
           confirmed=transcript
@@ -4649,7 +4660,7 @@ EOF
         fi
       else
         case "$now_state" in
-          working|done) confirmed=state; break ;;
+          working|done|asking) confirmed=state; break ;;
           blocked) ;;
           *) wrong="it no longer reads blocked (${now_state:-no badge}): the dialog was declined, not by this call"; break ;;
         esac
@@ -5540,16 +5551,55 @@ EOF
        && roost_record_append "$ROOST_RECORD_PANE_DIR" "${TMUX%%,*}" "$reply_text"; then
       turn="$ROOST_RECORD_TURN"
     fi
+    # Does this reply wait on the person (#345)? An adapter publishes the
+    # turn's reply here and then says `roost state done`, with no payload for
+    # the sink to read, so the rule is read HERE and left on the pane as the
+    # turn's mark, @roost-ask, which that `done` turns into ❓ `asking`
+    # (scripts/roost-agent-state, "THE TURN ENDS ON A QUESTION", says what
+    # each word means). A reply that matches no rule takes a rule's word away,
+    # so the newest reply of the turn decides; `ask` and `clear`, the agent's
+    # own word from `roost ask`, are never touched. tmux tests the mark in the
+    # same command as the write, so nothing can land between the two.
+    . "$ROOST_HOME/scripts/lib/roost-ask.sh"
+    roost_ask_rule "$reply_text"
+    if [ -n "$ROOST_ASK_RULE" ]; then
+      ask_wr="set-option -p -t $TMUX_PANE @roost-ask $ROOST_ASK_RULE"
+    else
+      ask_wr="set-option -pu -t $TMUX_PANE @roost-ask"
+    fi
     # One tmux command for both options and the read-back of what tmux stored,
     # kept as the turn's .pane sidecar — for the reasons given at the Stop hook.
+    # The mark rides in the same command, BEFORE the read-back, whose output
+    # is the only thing captured: if-shell -F prints nothing.
     if [ -n "$turn" ]; then
       stored="$(t set-option -p -t "$TMUX_PANE" @roost-reply "$(roost_reply_encode "$reply_text")" \; \
         set-option -p -t "$TMUX_PANE" @roost-reply-turn "$turn" \; \
+        if-shell -F -t "$TMUX_PANE" "#{m/r:^(ask|clear)$,#{@roost-ask}}" "" "$ask_wr" \; \
         show-options -pqv -t "$TMUX_PANE" @roost-reply 2>/dev/null || true)"
       roost_record_put_pane "$ROOST_RECORD_PANE_DIR" "$turn" "$stored" || true
     else
-      t set-option -p -t "$TMUX_PANE" @roost-reply "$(roost_reply_encode "$reply_text")" 2>/dev/null || true
+      t set-option -p -t "$TMUX_PANE" @roost-reply "$(roost_reply_encode "$reply_text")" \; \
+        if-shell -F -t "$TMUX_PANE" "#{m/r:^(ask|clear)$,#{@roost-ask}}" "" "$ask_wr" 2>/dev/null || true
     fi
+    ;;
+  ask)
+    # `roost ask` (#345): the agent says its turn waits on the person, so the
+    # pane reads ❓ `asking` when the turn ends -- for a question the reply
+    # rules cannot see (one asked in a file, a list of questions). `roost ask
+    # --clear` says the opposite: this turn does not ask, whatever its reply
+    # ends with, and a pane that reads asking goes back to done.
+    #
+    # The caller rules of `roost state`, whose sink this calls: it finds the
+    # pane from $TMUX and $TMUX_PANE, acts only on a roost server, and is a
+    # silent no-op anywhere else. The sink decides what to write from the
+    # pane's state (scripts/roost-agent-state, "THE TURN ENDS ON A
+    # QUESTION"): a busy pane gets a mark for its turn's end, a finished one
+    # its badge now.
+    case "$#:${2:-}" in
+      1:) exec "$ROOST_HOME/scripts/roost-agent-state" asking --ask ;;
+      2:--clear) exec "$ROOST_HOME/scripts/roost-agent-state" asking --clear ;;
+      *) echo "usage: roost ask [--clear]" >&2; exit 2 ;;
+    esac
     ;;
   wait-done|wait)
     # --turn N (#92): wait for the turn `roost send` said this prompt started,
@@ -5569,7 +5619,7 @@ EOF
     #
     # --json (#110) sits in the same slot, once, in either order with --turn.
     # The document is printed by wd_exit below on every OUTCOME -- done,
-    # error, timeout, died, gone, interrupted -- because for this one command
+    # asking, error, timeout, died, gone, interrupted -- because for this one command
     # a non-zero exit is a result, not a failure
     # (docs/airig/specs/2026-09-15-json-output-design.md, "Adding wait-done
     # later"); a usage refusal prints nothing, like every other --json.
@@ -5617,7 +5667,7 @@ EOF
         if [ -n "$pane" ] && roost_target_matches; then
           info="$(t display-message -p -t "$pane" '#{@agent_since}|#{@roost-background}' 2>/dev/null || true)"
           roost_jsonout_background "${info%%|*}" "${info#*|}"; bg="$ROOST_JSONOUT_INT"
-          if [ "$outcome" = done ]; then wd_reply_json "$pane" && reply="$WD_REPLY"; fi
+          if [ "$outcome" = done ] || [ "$outcome" = asking ]; then wd_reply_json "$pane" && reply="$WD_REPLY"; fi
           if ! roost_target_matches; then bg=null reply=null; fi
         fi
         roost_jsonout_encode "${RW_STABLE_INPUT:-$raw}" "$pane" "$state" "$outcome" "$reason" || roost_jsonout_fail wait-done
@@ -6068,6 +6118,20 @@ EOF
       # conditions, in this order, so a pane that is still working is never
       # stat'd for a turn it cannot have finished yet.
       if [ -z "$busy_seen" ] && turn_reached; then break; fi
+      # A pane that reads ❓ asking (#345) ends the wait at once, even while a
+      # sibling in the same window still works: its question needs the person
+      # now, not when the sibling's turn ends (review round 1 on #345). It
+      # leaves the loop the way "nothing is busy" does, so the checks after
+      # the loop still run in their order -- error above, then an
+      # interrupted or died record, then asking -- and keep their precedence.
+      # Not with --turn N, which is a single pane whose own turn decides.
+      if [ "$wt_turn_given" = 0 ]; then
+        _asking=0
+        while read -r _id _dead _pp _job _st; do
+          [ "$_st" = asking ] && { _asking=1; break; }
+        done <<< "$rows"
+        [ "$_asking" = 0 ] || break
+      fi
       first=0
       sleep 0.25; ticks=$((ticks + 1))
       if [ "$timeout" -gt 0 ] && [ "$ticks" -ge $((timeout * 4)) ]; then
@@ -6155,6 +6219,30 @@ EOF
             *) echo "roost: '$raw' died: the agent in pane $_id exited inside its shell before its turn finished" >&2 ;;
           esac
           wd_exit 2 died "$_id" "$_st"
+        fi
+      done <<< "$rows"
+    fi
+    # The turn ended, ON A QUESTION (#345): a pane that reads ❓ asking is not
+    # busy, so the wait is over, but what it left is a question for the person,
+    # not a result. Exit 6, a code wait-done used for nothing before, so a
+    # script that checks for 0 does not take a question for an answer; the
+    # reply is there to read either way, and --json carries it as for done.
+    #
+    # With --turn N, only when turn N is the pane's newest recorded turn: the
+    # badge belongs to the newest turn, and an older turn's answer says nothing
+    # about it. Without --turn, the first asking pane of the target: a window
+    # with one asking pane asks, as a window with one errored pane errs.
+    if [ "$wt_turn_given" = 1 ]; then
+      roost_record_turn_file "$wt_dir" $((wt_turn + 1))
+      if [ ! -f "$ROOST_RECORD_FILE" ] && [ "$(wd_state_of "$tgt")" = asking ]; then
+        echo "roost: turn $wt_turn of '$raw' is asking: it ended on a question to you" >&2
+        wd_exit 6 asking "$tgt" asking
+      fi
+    else
+      while read -r _id _dead _pp _job _st; do
+        if [ "$_st" = asking ]; then
+          echo "roost: '$raw' is asking: pane $_id ended its turn on a question to you" >&2
+          wd_exit 6 asking "$_id" asking
         fi
       done <<< "$rows"
     fi

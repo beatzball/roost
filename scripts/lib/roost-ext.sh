@@ -336,6 +336,7 @@ roost_ext_core_commands() {
     read \
     screen \
     reply \
+    ask \
     worktree \
     fanout \
     do \

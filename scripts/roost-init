@@ -125,6 +125,8 @@ gerr="$1" gb="$2" gw="$3" gd="$4" gi="$5"
 # (see roost_glyph_background in lib/roost-config.sh), so it is asked for by
 # the set's name, and an unknown name falls back to emoji the same way.
 gbg="$(roost_glyph_background "$gset")"
+# The asking badge (#345), asked for by the set's name the same way.
+gask="$(roost_glyph_asking "$gset")"
 
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/roost"
 mkdir -p "$cfg"
@@ -152,6 +154,7 @@ pos="$(roost_cfg_file_tab_position "$target")"
   echo "set -g @roost-glyph-done    \"$gd\""
   echo "set -g @roost-glyph-idle    \"$gi\""
   echo "set -g @roost-glyph-background \"$gbg\""
+  echo "set -g @roost-glyph-asking  \"$gask\""
   [ -z "$pos" ] || echo "set -g status-position \"$pos\""
 } > "$target"
 

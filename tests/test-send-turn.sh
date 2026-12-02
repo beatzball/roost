@@ -754,7 +754,7 @@ T set-option -p -t "$nb" @agent_state blocked
 send_both --force "$nb" "echo forced"
 assert_eq "$both_rc" 0 "blocked --force: still exit 0"
 assert_eq "$both_out" "" "blocked --force: stdout stays empty"
-assert_eq "$both_err" "roost send: no turn number: '$nb' is blocked at a dialog (sent with --force); a turn is watched only from done or idle" \
+assert_eq "$both_err" "roost send: no turn number: '$nb' is blocked at a dialog (sent with --force); a turn is watched only from done, asking or idle" \
   "blocked --force: one stderr line says why"
 T set-option -p -u -t "$nb" @agent_state
 T kill-pane -t "$nb" 2>/dev/null || true

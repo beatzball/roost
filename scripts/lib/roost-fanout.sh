@@ -372,7 +372,8 @@ roost_fo_pending_holds() {
 # roost_fo_look WDIR -> what a worker is now (§5.4), worked out from its
 # folder and its pane, writing nothing:
 #
-#   FO_STATE    done gone unstarted unbadged blocked working idle error, or
+#   FO_STATE    done gone unstarted unbadged blocked working asking idle
+#               error, or
 #               `server down` when the fan-out's server is not running
 #   FO_PANE     the %N its stable ID names now, or ""
 #   FO_BADGE    the pane's @agent_state
@@ -415,6 +416,9 @@ roost_fo_look() {
   case "$FO_BADGE" in
     blocked) FO_STATE=blocked ;;
     working) FO_STATE=working ;;
+    # Its turn ended on a question to the person (#345): not done, and not
+    # idle either, since the worker waits on an answer before it can finish.
+    asking) FO_STATE=asking ;;
     done|idle) FO_STATE=idle ;;
     error) FO_STATE=error ;;
     *) FO_STATE=unbadged ;;
@@ -1117,6 +1121,7 @@ roost_fo_print_status() {
         extra="  $FO_MARK_WHAT"
         if [ -n "$wp" ]; then extra="$extra (pane is back)"; fi ;;
       idle) extra="  its turn ended without \`roost fanout done\`" ;;
+      asking) extra="  its turn ended on a question: answer it with \`roost send ${wp:-PANE}\`" ;;
     esac
     roost_fo_get "$d/workers/$worker/branch" || FO_V=""
     printf '  %-12s %-10s %-6s%s%s\n' "$worker" "$ws" "${wp:--}" "${FO_V:+  $FO_V}" "$extra"
@@ -1153,10 +1158,19 @@ roost_fo_cmd_status() {
 # by a count of turns round the loop.
 #
 # Exits: 0 every worker done; 7 every worker done or gone, at least one gone;
-# 1 the timeout T passed (markers so far are kept); 2 usage or off; 3 no such
-# fan-out. --json prints the status document on 0, 7 and 1.
+# 6 a worker is asking (below); 1 the timeout T passed (markers so far are
+# kept); 2 usage or off; 3 no such fan-out. --json prints the status document
+# on 0, 7, 6 and 1.
+#
+# A WORKER THAT ASKS (#345) ends the wait EARLY. Its turn ended on a question
+# to the person, so it has not run `roost fanout done` and will not until it
+# is answered: waiting on would hang the coordinator in silence until T.
+# So the wait returns 6 the first time it sees one, after one line per
+# asking worker naming it and its pane, and the coordinator answers (`roost
+# send`), or asks its own person, and waits again: the fan-out is sealed, and
+# a second wait reads the same folder. 6 is not a code `wait` used before.
 roost_fo_cmd_wait() {
-  local json=0 fid timeout=0 start now d i worker ws won seen=" " key down_said=0 rc none_said=0
+  local json=0 fid timeout=0 start now d i worker ws won seen=" " key down_said=0 rc none_said=0 asking
   if [ "${1:-}" = --json ]; then json=1; shift; fi
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { roost_fo_usage; return 2; }
   fid="$1"
@@ -1189,11 +1203,17 @@ roost_fo_cmd_wait() {
     # One line the first time a worker needs someone (§5.5), so a coordinator
     # never waits without a word on a worker that is blocked, idle or in
     # error.
-    i=0
+    i=0 asking=""
     while IFS= read -r worker <&3; do
       [ -n "$worker" ] || continue
       i=$((i + 1))
       roost_fo_nth "$FO_L_STATE" "$i"; ws="$FO_NTH"
+      if [ "$ws" = asking ]; then
+        roost_fo_nth "$FO_L_PANE" "$i"
+        roost_fo_say wait "worker '$worker' is asking: its turn ended on a question; answer it with \`roost send ${FO_NTH:-its pane}\`, then wait again"
+        asking="$asking $worker"
+        continue
+      fi
       case "$ws" in blocked|idle|error) ;; *) continue ;; esac
       key="$worker:$ws"
       case "$seen" in *" $key "*) continue ;; esac
@@ -1216,6 +1236,8 @@ WORKERS
     if [ "$FO_FSTATE" = done ]; then
       rc=0
       [ "$FO_N_GONE" = 0 ] || rc=7
+    elif [ -n "$asking" ]; then
+      rc=6
     else
       now="$(date +%s)"
       if [ "$timeout" -gt 0 ] && [ $((now - start)) -ge "$timeout" ]; then

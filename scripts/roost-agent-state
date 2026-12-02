@@ -8,7 +8,8 @@
 # inside a `roost` server pane, so it is safe to wire into your GLOBAL Claude
 # hooks — running `claude` anywhere else does nothing.
 #
-#   usage: roost-agent-state <working|blocked|error|done|idle> [--stop-hook]
+#   usage: roost-agent-state <working|blocked|error|done|asking|idle> [--stop-hook]
+#          roost-agent-state asking --ask|--clear
 #          roost-agent-state --subagent-hook start|stop
 #          roost-agent-state --session-end-hook
 #
@@ -36,6 +37,13 @@
 # held at working by background work (#97) for the session that ended, and
 # then releases it as `died` -- or `interrupted` after `/clear` or `/resume`,
 # which leave the agent at its prompt -- see its block.
+#
+# `asking` (#345) is a finished turn that waits on the person: the turn's
+# reply ends on a question, or holds a peck's closing line, or the agent said
+# so with `roost ask`. A Stop or a plain `done` becomes `asking` here, at the
+# turn's end; see "THE TURN ENDS ON A QUESTION" below. `asking --ask` and
+# `asking --clear` are `roost ask` and `roost ask --clear`: on a busy pane
+# they only mark the turn (@roost-ask), and the turn's end decides.
 set -euo pipefail
 
 # Resolve this script's own directory even when invoked via a symlink — same
@@ -176,6 +184,17 @@ prompt_hook=0
 # interrupt that leaves any other badge is not one roost has measured.
 interrupted_hook=0
 [ "${2:-}" = "--interrupted" ] && [ "$state" = "idle" ] && interrupted_hook=1
+# `roost ask` and `roost ask --clear` (#345), with `asking` and only it: the
+# agent says its turn waits on the person, or that it does not. Neither reads
+# stdin. What each writes depends on the pane's state, read below with the
+# hot path's one read: see "THE TURN ENDS ON A QUESTION".
+ask_flag=""
+if [ "$state" = "asking" ]; then
+  case "${2:-}" in
+    --ask) ask_flag=ask ;;
+    --clear) ask_flag=clear ;;
+  esac
+fi
 
 # Must be inside tmux, in a known pane.
 [ -n "${TMUX:-}" ] || exit 0
@@ -240,7 +259,7 @@ sock="$ROOST_SELF_SOCK"
 #
 # A REFUSAL IS NOT NEUTRAL (§4.3). A pane that reads busy (working, blocked)
 # keeps its badge: a refused `done` must not end a turn, which is the safe
-# direction. A pane that reads done or idle has its badge UNSET by a refused
+# direction. A pane that reads done, asking or idle has its badge UNSET by a refused
 # `working` or `blocked`: an old ✅ must not stand while something claims work
 # is going on, so the badge says "could not tell". tmux makes that test in the
 # same command as the unset, at the instant it writes. An `error` badge is
@@ -263,7 +282,7 @@ report_refuse() {
   case "$1" in
     working|blocked)
       tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
-        "#{||:#{==:#{@agent_state},done},#{==:#{@agent_state},idle}}" \
+        "#{||:#{==:#{@agent_state},done},#{||:#{==:#{@agent_state},idle},#{==:#{@agent_state},asking}}}" \
         "set-option -pu -t $TMUX_PANE @agent_state" \; \
         set-option -p -t "$TMUX_PANE" @roost-refused "$now $1 $PPID" 2>/dev/null || true ;;
     *)
@@ -726,7 +745,7 @@ sys.stdout.write(s + "\n" + r)' 2>/dev/null || true)"
 fi
 
 # Normalise: anything unrecognised is idle.
-case "$state" in blocked|working|done|error) ;; *) state="idle" ;; esac
+case "$state" in blocked|working|done|error|asking) ;; *) state="idle" ;; esac
 
 # The report filter's first call point (#105, top of this file): every flag
 # whose call writes ABOVE the unchanged-state bail -- the reply and the hold
@@ -734,9 +753,11 @@ case "$state" in blocked|working|done|error) ;; *) state="idle" ;; esac
 # and transcript records read below (the dialog hooks, the prompt hook) --
 # walks here, before the first of those writes. Each fires once per turn or
 # per dialog, never per tool call, so the one tmux read of #{pane_pid} is
-# not on the hot path.
+# not on the hot path. `roost ask` (#345) walks here too: on a busy pane it
+# writes its mark and exits before the second call point could walk.
 if [ "$stop_hook" = 1 ] || [ "$stop_failure_hook" = 1 ] || [ "$interrupted_hook" = 1 ] \
-   || [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ] || [ "$prompt_hook" = 1 ]; then
+   || [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ] || [ "$prompt_hook" = 1 ] \
+   || [ -n "$ask_flag" ]; then
   report_admit "$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{pane_pid}' 2>/dev/null || true)" "$state"
 fi
 
@@ -750,6 +771,11 @@ error_reason="${ROOST_ERROR_REASON:-}"
 # payload; read again at the stamp at the bottom, where a held Stop that did
 # not bail writes @roost-background beside the badge.
 held=0 bg_count="" bg_types=""
+
+# Which rule the Stop's own reply matched (#345): `peck`, `question` or "".
+# Set inside the Stop branch below, once the reply is known and the turn is
+# not held; read where the turn's end is decided, after the hot path's read.
+stop_rule=""
 
 # Record the turn's reply, for `roost read`.
 #
@@ -1155,6 +1181,17 @@ EOF
         set-option -pu -t "$TMUX_PANE" @roost-background \; \
         set-option -pu -t "$TMUX_PANE" @roost-background-types \; \
         set-option -pu -t "$TMUX_PANE" @roost-background-session 2>/dev/null || true
+    fi
+    # Does this turn's reply wait on the person (#345)? Only for a turn that
+    # is over: a held Stop's reply is the main answer while work still runs,
+    # and the Stop that releases the hold reads its own. A reply that came
+    # back off the pane (a release with none of its own) is what tmux stored,
+    # cut at 12 KB from the front, so a question past the cut is not seen:
+    # docs/known-gaps.md. One awk, once per turn, never on the hot path.
+    if [ "$held" = 0 ] && [ -n "$reply" ]; then
+      . "$SELF_DIR/lib/roost-ask.sh"
+      roost_ask_rule "$reply"
+      stop_rule="$ROOST_ASK_RULE"
     fi
   fi
 elif [ "$stop_hook" = 1 ] && [ "$state" = "error" ] && [ ! -t 0 ]; then
@@ -1984,8 +2021,8 @@ roost_defer_blocked_ping() {
 # @roost-pane-border already use for this exact check, and deliberately an
 # equality test against "" rather than tmux's `#{?@roost-name,...}`
 # truthiness, which treats a pane literally named "0" as unset. $state is
-# always error/blocked/working/done/idle, never ending in X, so a trailing X
-# can only have come from the marker and is safe to strip.
+# always error/blocked/working/done/asking/idle, never ending in X, so a
+# trailing X can only have come from the marker and is safe to strip.
 #
 # The pane's #{pane_pid} comes first in the same read, for the report filter
 # (#105, top of this file): a transition walks from it with no round trip of
@@ -1998,16 +2035,99 @@ roost_defer_blocked_ping() {
 # letter keeps the fields where they are. It is "PGID:PANE_PID", digits and
 # one colon, never a space. Read here for the stale-job check below, which
 # costs the hot path one builtin and no process.
+#
+# The turn's `roost ask` mark (@roost-ask, #345) rides third, as ONE letter
+# the format engine picks -- a ask, c clear, p peck, q question, - anything
+# else or unset -- so a hand-set value with a space in it cannot shift the
+# fields, and a `done` reads it with no tmux call of its own: the unchanged-
+# state bail stays one call.
 raw="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" \
-  '#{pane_pid} j#{@roost-agent-job} #{@agent_state}#{?#{==:#{@roost-name},},,X}' 2>/dev/null || true)"
+  '#{pane_pid} j#{@roost-agent-job} #{?#{==:#{@roost-ask},ask},a,#{?#{==:#{@roost-ask},clear},c,#{?#{==:#{@roost-ask},peck},p,#{?#{==:#{@roost-ask},question},q,-}}}} #{@agent_state}#{?#{==:#{@roost-name},},,X}' 2>/dev/null || true)"
 raw_pid="${raw%% *}"
 raw="${raw#* }"
 raw_job="${raw%% *}"
 raw="${raw#* }"
+case "${raw%% *}" in
+  a) ask_mark=ask ;; c) ask_mark=clear ;; p) ask_mark=peck ;; q) ask_mark=question ;; *) ask_mark="" ;;
+esac
+case "$raw" in *" "*) raw="${raw#* }" ;; esac
 case "$raw" in
   *X) prev="${raw%X}"; has_name=1 ;;
   *)  prev="$raw";      has_name=0 ;;
 esac
+
+# THE TURN ENDS ON A QUESTION (#345). A turn that is over and waits on the
+# person reads ❓ `asking` instead of ✅ `done`, so a pane that asked in plain
+# text at the end of its turn does not look finished. Decided HERE, after the
+# hot path's read and before anything compares $state with $prev, because it
+# changes $state: the bail, the report filter, the event line and the stamp
+# below all see `asking` as the state this call reports.
+#
+# THE MARK. @roost-ask holds what is known about the CURRENT turn before it
+# ends, one word:
+#
+#   ask       the agent ran `roost ask` in this turn
+#   clear     the agent ran `roost ask --clear` in this turn: it does not ask,
+#             whatever its reply says
+#   peck, question
+#             `roost reply` (bin/roost) published a reply that matched that
+#             rule -- the opencode, copilot and pi adapters publish the turn's
+#             reply that way just before `roost state done`, with no payload
+#             for this script to read
+#
+# `ask` and `clear` are the agent's own word and outrank a rule: `roost
+# reply` writes a rule's word only over no mark or another rule's. Every
+# stamp that ends a turn (done, asking, error, idle) consumes the mark, and so
+# does the stamp that starts one (working from anything but blocked, which is
+# the same turn resuming after a dialog): so a mark never outlives its turn.
+#
+# A `done` here becomes `asking` when, in this order:
+#   1. the mark is `ask`                                        reason `ask`
+#   2. the mark is `clear`                                      stays done
+#   3. a Stop (--stop-hook): its own reply's rule (stop_rule)   that rule
+#      -- a published-reply mark is ignored on a Stop, whose payload IS the
+#      reply
+#   4. a plain `done`: a `peck` or `question` mark               that rule
+# The mark is read with one tmux call, only for `done`: once per turn end,
+# never on the PostToolUse hot path, which reports `working`.
+#
+# `roost ask` itself (asking --ask): on a BUSY pane (working, blocked) the
+# turn is not over -- the agent runs it from inside its turn, and the next
+# tool call would stamp working over an `asking` written now -- so it writes
+# the mark and exits, writing no badge and no event line. On a pane whose
+# turn is over (done, idle, error, no badge) it stamps `asking` now, reason
+# `ask`; on one already asking it is the repeat that changes nothing.
+# `roost ask --clear` (asking --clear) marks a busy pane `clear`, turns an
+# asking pane into `done`, and changes nothing anywhere else.
+#
+# A public `roost state asking` with no flag stamps `asking` at once, reason
+# `ask`, as `roost state done` stamps done at once.
+ask_reason=""
+if [ -n "$ask_flag" ]; then
+  case "$prev" in
+    working|blocked)
+      tmux -S "$sock" set-option -p -t "$TMUX_PANE" @roost-ask "$ask_flag" 2>/dev/null || true
+      exit 0 ;;
+  esac
+  if [ "$ask_flag" = clear ]; then
+    [ "$prev" = asking ] || exit 0
+    state=done
+  else
+    ask_reason=ask
+  fi
+elif [ "$state" = done ]; then
+  case "$ask_mark" in
+    ask) ask_reason=ask ;;
+    clear) ;;
+    peck|question) [ "$stop_hook" = 1 ] || ask_reason="$ask_mark" ;;
+  esac
+  if [ -z "$ask_reason" ] && [ "$stop_hook" = 1 ] && [ "$ask_mark" != clear ]; then
+    ask_reason="$stop_rule"
+  fi
+  [ -z "$ask_reason" ] || state=asking
+elif [ "$state" = asking ]; then
+  ask_reason=ask
+fi
 
 # A SUBAGENT's tool result must not clear a dialog it knows nothing about
 # (#91, flock round 2). A background agent finishing a tool call fires
@@ -2241,8 +2361,22 @@ ev_prev="$prev"
 [ "$stale_job" = 0 ] || ev_prev=""
 if [ "$state" != "$prev" ] || [ "$state" = blocked ] || [ "$stale_job" = 1 ]; then . "$SELF_DIR/lib/roost-events.sh" || true; fi
 if [ "$state" != "$prev" ] || [ "$state" = blocked ] || [ "$stale_job" = 1 ]; then roost_events_arm "$sock" "$TMUX_PANE" "$ev_prev" "$state" "$permission_request_hook" "$stop_while_blocked" || true; fi
+# The rule an `asking` line names in `reason` (#345): `peck`, `question` or
+# `ask`, a fixed word, never the question. The EXIT trap the line above armed
+# reads it.
+ROOST_EVENTS__ASK="$ask_reason"
 
 if [ "$state" = "$prev" ] && [ "$stale_job" = 0 ]; then
+  # A PROMPT is a new turn even when the badge does not move (#345, review
+  # round 1). Esc in Claude fires no hook, so a cut-off turn leaves the pane
+  # reading working, and the next prompt's hook lands here as a repeat. A
+  # `roost ask` mark the cut-off turn left would then decide the NEXT turn's
+  # badge. So a real prompt drops it here too. The raw read above already
+  # says whether there is one, so a pane with no mark -- nearly every
+  # prompt -- pays nothing, and the tool hook's hot path is not touched.
+  if [ "$prompt_hook" = 1 ] && [ -n "$ask_mark" ]; then
+    tmux -S "$sock" set-option -pu -t "$TMUX_PANE" @roost-ask 2>/dev/null || true
+  fi
   # The one repeat that is NOT a no-op: a Notification for a NEW dialog on a
   # pane that still reads blocked (flock round 1 on #38, reproduced). The first
   # dialog was declined, so its recorded transcript ends in the decline
@@ -2342,7 +2476,7 @@ fi
 # error arms are three branches only Claude and codex reach, and the opencode,
 # copilot and pi adapters report a failed turn with a plain `error` that this
 # script cannot tell from opencode's mid-turn retry. A new turn is a stamp of
-# working from a FINISHED state — done, idle, error, or no badge yet. From
+# working from a FINISHED state — done, asking, idle, error, or no badge yet. From
 # blocked it is the same turn resuming after a dialog, and the label stays.
 # From working it gets here only through the stale-job check above (#105): a
 # replacement reporting over a dead agent's job, which IS a new turn, but
@@ -2363,7 +2497,7 @@ fi
 # through a retry is dropped — null, which is honest.
 if [ "$state" = "working" ]; then
   case "$prev" in
-    ''|done|idle|error)
+    ''|done|idle|error|asking)
       . "$SELF_DIR/lib/roost-record.sh"
       roost_record_root
       if [ -n "$ROOST_RECORD_ROOT" ]; then
@@ -2443,7 +2577,7 @@ fi
 # change is live everywhere with nothing left to go stale.
 # NEITHER of these needs the trailing-semicolon escape @roost-reply carries.
 # tmux's command parser eats a trailing `;` from any option value, but $state
-# has been normalised to one of five fixed words by the `case` above and
+# has been normalised to one of six fixed words by the `case` above and
 # @agent_since is `date +%s`, so neither can end in one. Said here because the
 # obvious next move on reading roost_reply_escape is to apply it to every
 # option write, and escaping a value that cannot need it only adds a way to be
@@ -2594,12 +2728,14 @@ else
     # @roost-dialog, @roost-answered and @roost-answer-nonce (#142) describe it
     # too, and go with them. So does the report filter's mark (#105): it
     # belongs to the stamp the else branch writes, and the swallowed branch
-    # writes no stamp.
+    # writes no stamp. The turn's `roost ask` mark (#345) is used by the
+    # stamp that ends the turn, so the else branch unsets it and the
+    # swallowed branch, whose turn has not ended, keeps it for the next Stop.
     verified_wr "$now"
     tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
       "#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}" \
       "set-option -p -t $TMUX_PANE @roost-stop-swallowed 1" \
-      "set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce$VER_STR" \
+      "set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
       2>/dev/null || true
   else
     # One command for the badge and the stamp, and with them, on a transition
@@ -2637,6 +2773,16 @@ else
     stamp_wr+=(set-option -p -t "$TMUX_PANE" @agent_state "$state"
               ';' set-option -p -t "$TMUX_PANE" @agent_since "$now"
               "${VER_WR[@]}")
+    # The turn's `roost ask` mark (#345, "THE TURN ENDS ON A QUESTION"
+    # above) goes with every stamp but working from blocked, which is the
+    # same turn going on after a dialog: a stamp that ends a turn has used it,
+    # and one that starts a turn must not inherit it. In the stamp's own
+    # command, so it costs no tmux call.
+    # A PROMPT from blocked is not that resume: the dialog was dismissed
+    # and a new prompt typed, a new turn, so it drops the mark too.
+    if ! { [ "$state" = working ] && [ "$prev" = blocked ] && [ "$prompt_hook" = 0 ]; }; then
+      stamp_wr+=(';' set-option -pu -t "$TMUX_PANE" @roost-ask)
+    fi
     # The interrupted outcome (#95) beside the idle it leaves, with the stamp's
     # own second, and the empty turn file BEFORE the stamp, for the reply's
     # reason: `wait-done --turn N` returns the instant the badge moves and

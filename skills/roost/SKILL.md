@@ -146,7 +146,7 @@ so if you restart you can wait on it again.
 f=$(roost fanout new --from "$(roost whoami)")   # add --worktree if they will commit
 roost fanout add "$f" api api-task.md claude     # TASKFILE: one file per task
 roost fanout add "$f" web web-task.md codex
-roost fanout wait "$f" 3600   # 0 all done, 7 some gone, 1 timed out
+roost fanout wait "$f" 3600   # 0 all done, 7 some gone, 6 one asks, 1 timed out
 roost fanout read "$f"        # each worker's note, else its last kept reply
 roost fanout status --json "$f"
 ```
@@ -173,6 +173,9 @@ roost fanout status --json "$f"
   (best-of-N). roost never picks a winner and never deletes a branch.
 - A blocked worker (`blocked_on` "trust dialog: …") needs a person: tell the
   human. Never `send --force` into it.
+- Exit 6: a worker is ❓ `asking`. Its turn ended on a question, and stderr
+  names it and its pane. `roost read` the pane. Answer with `roost send` if
+  you can; ask your own human if you cannot. Then `wait` again.
 
 ## Message an agent
 
@@ -313,6 +316,10 @@ Without it, you are asking two questions that the PREVIOUS turn can answer:
 roost wait-done "$helper" 120     # block until $helper is done/idle (120s timeout)
 roost read "$helper"              # print the reply it just gave
 ```
+
+**Exit 6 from `wait-done` means the turn ended ❓ `asking`:** on a question to
+you, not on a result. `roost read` it, then answer with `roost send` (or take
+the question to your human). Never treat exit 6 as done.
 
 `wait-done` counts only `working` and `blocked` as busy, so an agent that has
 not yet stamped itself busy still reads `done` from its last turn and this
@@ -492,6 +499,15 @@ Another pane gave you a task, and is waiting on your reply:
   `ROOST_REPORT_END`. The note is what the
   coordinator reads. Exit 6 means someone already marked you done or gone:
   stop.
+- **If you need an answer before you can go on, end your turn with the
+  question.** Make it your reply's last line, ending in `?`, not inside a
+  list. Your pane then reads ❓ `asking`, and the coordinator's `wait-done`
+  and `fanout wait` return at once with exit 6, so it knows you wait on it.
+  Do **not** run the fan-out `done` line: you are not done.
+- **You may run `roost ask`** when your turn ends on a question the reply
+  does not show as one: a question in a list, or one followed by notes. Run
+  `roost ask --clear` when your reply ends in `?` but you wait on nobody (a
+  question you answer yourself). Either one acts only on your own pane.
 
 ## Reporting your own state
 
@@ -499,11 +515,13 @@ If you are an agent running in a roost pane and your harness has no adapter,
 you can badge yourself:
 
 ```sh
-roost state working    # or: blocked, done, error, idle
+roost state working    # or: blocked, done, error, idle, asking
 ```
 
 Report `working` when you start a task, `blocked` when you need the human,
-`error` if you cannot continue, and `done` when you finish. Outside a roost
+`error` if you cannot continue, and `done` when you finish. Report `asking`
+when your turn ends on a question you wait on (or run `roost ask`: see "If
+you are the worker"). Outside a roost
 pane the command does nothing, so it is always safe to call.
 
 ## Posting your own reply
@@ -534,6 +552,8 @@ reply comes back in full from `roost read`.
 Record the reply **before** you report `done`. `roost wait-done` returns the
 instant your badge stops being `working`, so a coordinator can read you in the
 gap between the two commands and get a screen scrape instead of your answer.
+In that order, a reply that ends on a question also turns your `done` into
+❓ `asking`.
 
 Like `roost state`, this does nothing outside a roost pane, so it is always safe
 to call. Agents running under Claude Code, opencode or GitHub Copilot CLI with

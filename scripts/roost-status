@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # roost-status — one-line summary of agent states for the roost status bar.
 # Rolls every agent pane across the roost server up to badged counts:
-#   💥1 error  🛑3 blocked  ⏳1 working  🔄2 background  ✅4 done  💤2 idle
+#   💥1 error  🛑3 blocked  ❓1 asking  ⏳1 working  🔄2 background  ✅4 done  💤2 idle
 # Panes never stamped by a hook (plain shells, log tails) are skipped, not
-# counted as idle. Invoked from status-right on the normal status tick; seven
-# tmux calls (six glyph reads + one pane list) — see the separator note below
+# counted as idle. Invoked from status-right on the normal status tick; eight
+# tmux calls (seven glyph reads + one pane list) — see the separator note below
 # for why the glyph reads cannot be collapsed into one across tmux versions.
 #
 # The glyphs are read back off global config rather than hardcoded here, so
@@ -25,13 +25,13 @@ roost_status_tmux() {
   else tmux -L roost "$@"; fi
 }
 
-e=0 b=0 w=0 g=0 d=0 i=0
+e=0 b=0 a=0 w=0 g=0 d=0 i=0
 # Glyphs come from config so the rollup, the tab badge, and the switcher all
 # derive from one source. Hardcoded values are last-resort fallbacks only.
 # One call, not five: this runs on the 2s status tick, so each extra tmux
 # invocation is a fork+roundtrip every 2 seconds on a live bar.
 #
-# One value per call, deliberately. Reading all six in a single
+# One value per call, deliberately. Reading all seven in a single
 # display-message and splitting on an in-band separator does NOT survive the
 # supported tmux range: glyphs are USER-CONFIGURABLE so no printable separator
 # is safe, and a control byte is version-dependent — `#{a:N}` for N<32 is
@@ -41,17 +41,19 @@ e=0 b=0 w=0 g=0 d=0 i=0
 # the floor). `show-options -gqv` prints one raw value with no quoting and no
 # escaping on every version, which is the only thing that holds.
 #
-# This costs six forks per status tick instead of one. That is the price of
+# This costs seven forks per status tick instead of one. That is the price of
 # working on tmux 3.4; see @roost-tab-badge in tmux/roost.conf for the same read
 # done in-process by the format engine, where it is free.
 ge="$(roost_status_tmux show-options -gqv @roost-glyph-error   2>/dev/null)"
 gb="$(roost_status_tmux show-options -gqv @roost-glyph-blocked 2>/dev/null)"
+ga="$(roost_status_tmux show-options -gqv @roost-glyph-asking  2>/dev/null)"
 gw="$(roost_status_tmux show-options -gqv @roost-glyph-working 2>/dev/null)"
 gg="$(roost_status_tmux show-options -gqv @roost-glyph-background 2>/dev/null)"
 gd="$(roost_status_tmux show-options -gqv @roost-glyph-done    2>/dev/null)"
 gi="$(roost_status_tmux show-options -gqv @roost-glyph-idle    2>/dev/null)"
 [ -n "$ge" ] || ge="💥"
 [ -n "$gb" ] || gb="🛑"
+[ -n "$ga" ] || ga="❓"
 [ -n "$gw" ] || gw="⏳"
 [ -n "$gg" ] || gg="🔄"
 [ -n "$gd" ] || gd="✅"
@@ -71,6 +73,7 @@ while IFS= read -r st; do
   case "$st" in
     error)   e=$((e+1)) ;;
     blocked) b=$((b+1)) ;;
+    asking)  a=$((a+1)) ;;
     working) w=$((w+1)) ;;
     background) g=$((g+1)) ;;
     done)    d=$((d+1)) ;;
@@ -89,6 +92,7 @@ done < <(roost_status_tmux list-panes -a -F "#{?$held,background,#{@agent_state}
 out=""
 [ "$e" -gt 0 ] && out+="${ge} ${e}  "
 [ "$b" -gt 0 ] && out+="${gb} ${b}  "
+[ "$a" -gt 0 ] && out+="${ga} ${a}  "
 [ "$w" -gt 0 ] && out+="${gw} ${w}  "
 [ "$g" -gt 0 ] && out+="${gg} ${g}  "
 [ "$d" -gt 0 ] && out+="${gd} ${d}  "

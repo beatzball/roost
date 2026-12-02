@@ -13,7 +13,7 @@ roost exposes tmux's scripting as small agent-shaped commands, so you (or a scri
 roost send api "run the tests"   # paste a prompt + Enter into the "api" agent
 roost read api                   # print the reply that agent just gave
 roost screen api 20              # print what is ON its screen: last 20 non-blank lines
-roost wait-done api              # block until "api" is done/idle
+roost wait-done api              # block until "api" is done/idle (exit 6: it asks you something)
 roost wait-done api 300          # ...with a 5-minute timeout
 ```
 
@@ -42,6 +42,7 @@ An agent (or you) can coordinate the fleet from inside roost.
 - `roost wait-done TARGET` / `roost read TARGET` — wait for it to finish, then read the reply
 - `roost screen TARGET` — what is on that pane's screen, chrome and all
 - `roost reply "…"` — record what *you* just said, so another agent's `read` gets it
+- `roost ask` — say *your* turn ends on a question for the person, so your pane reads ❓ `asking`, not ✅ `done` (see below)
 - `roost close TARGET` — end one agent its harness's own way, then close its pane (see below)
 - `roost revive TARGET` — bring one agent's conversation back in its pane, after a crash or an `/exit` (see below)
 
@@ -337,6 +338,7 @@ WORKER`. The harness is the name of `CMD`'s first word, so a wrapper such as
 | `unbadged` | the pane has no badge yet: a harness still starting, or a `--no-prompt` command |
 | `blocked` | 🛑, a dialog or a trust dialog. `status --json` gives `blocked_on` |
 | `working` | ⏳ |
+| `asking` | ❓, its turn ended on a question to the person. `wait` returns early (below) |
 | `idle` | its turn ended, and nobody ran `fanout done` for it |
 | `error` | 💥 |
 | `server down` | the server is not running. A restart is not a death, so roost writes nothing |
@@ -364,11 +366,14 @@ roost fanout list --by "$(roost whoami)" --open
 |---|---|
 | `0` | every worker is done |
 | `7` | every worker is done or gone, and at least one is gone |
+| `6` | a worker is ❓ asking: its turn ended on a question, and it waits on an answer before it can be done. One stderr line names each asking worker and its pane |
 | `1` | the limit `T` passed. What was marked stays marked |
 | `2` | usage, or fan-outs are off |
 | `3` | no such fan-out |
 
-`--json` prints the `status` document on `0`, `7` and `1`.
+`--json` prints the `status` document on `0`, `7`, `6` and `1`.
+
+**A worker that asks ends the wait early.** It has not run `fanout done`, and it will not until somebody answers it, so waiting on would only run out the limit. Answer it (`roost read` its pane, then `roost send` it the answer), or take the question to your own person, then run `wait` again. The fan-out stays sealed, and the new `wait` reads the same files.
 
 ### Every worker in its own worktree: best-of-N
 
@@ -593,7 +598,7 @@ roost reply "the tests pass; two lint warnings in src/api.ts"
 roost state done
 ```
 
-Record the reply **before** reporting `done`. `wait-done` returns the moment the badge stops being `working`, so the other order leaves a gap in which a reader gets a screen scrape instead of the answer.
+Record the reply **before** reporting `done`. `wait-done` returns the moment the badge stops being `working`, so the other order leaves a gap in which a reader gets a screen scrape instead of the answer. The order matters for one more reason: `roost reply` reads the reply for a question, and `roost state done` then shows ❓ `asking` for a reply that ends on one (see below).
 
 A reply longer than 12 KB is stored truncated, keeping the beginning, with a marker line saying how much was dropped.
 
@@ -609,7 +614,7 @@ roost identify --session "$MY_SESSION_ID" --cwd "$PWD" --harness mytool --transc
 
 Delivering the text is not the same as the agent acting on it. Between the Enter and the agent's prompt-submit hook stamping ⏳ `working`, its badge still reads ✅ from the **previous** turn — so `wait-done` returns at once and `read` hands back the previous turn's reply. A well-formed answer to somebody else's question, at exit 0, silently.
 
-So on a target whose badge reads ✅ `done` or 💤 `idle`, `send` waits — briefly, and bounded — for a new turn to begin, and prints one line naming it:
+So on a target whose badge reads ✅ `done`, ❓ `asking` or 💤 `idle`, `send` waits — briefly, and bounded — for a new turn to begin, and prints one line naming it:
 
 ```sh
 out="$(roost send api "run the tests")"; rc=$?
@@ -877,7 +882,33 @@ It needs the `%N` pane, which is why `send` prints one. Turns are numbered per p
 | `1` (`timed out waiting for turn N`) | the turn you named was still not recorded when the timeout ran out | `roost screen` the pane; the agent may never have started it |
 | `2` (`died`) | an agent pane closed, or its process exited, or an agent started from the pane's shell prompt exited, while its badge read `working` or `blocked`; or Claude exited while its background work still held the pane — the message names the pane | re-resolve or respawn; do not wait again |
 | `2` (`is gone`) | the target did not exist when `wait-done` started | re-resolve the target |
+| `6` (`is asking`) | the turn ended ❓ **asking**: on a question to you, a peck, or `roost ask`. The pane is not busy, and its reply is there to read, but it is a question, not a result. With `--turn N`, only when turn N is still the pane's newest turn. A window target exits `6` as soon as one of its panes is asking, even while another still works, unless one is in error | `roost read` it, then answer with `roost send` |
 | `5` (`was interrupted, not done`) | the turn ended because a human stopped it: Esc in Claude Code mid-answer or mid-tool, or a Claude permission dialog answered No or dismissed (both read from Claude's own transcript), codex's `Interrupt`, copilot's aborted turn, or a Claude `/clear` or `/resume` while its background work still held the pane. The pane is not busy, and nothing it said is this turn's answer | re-prompt, or ask the human; do not read the pane as a result |
+
+### A turn that ends on a question: `asking`
+
+An agent that ends its turn on a question to you has not finished the task. It waits on your answer. roost shows its pane as ❓ `asking`, and every command treats that as a finished turn that needs you, not as a result:
+
+- **`wait-done`** returns at once, with exit `6` and `outcome` `asking`. The reply is in `--json` as it is for `done`. A loop that checks for `0` stops on it instead of reading a question as an answer.
+- **`fanout wait`** returns early, with exit `6`, and names each asking worker; `fanout status` shows `asking` for it.
+- **`send --when-idle`** sends at once: an asking pane is idle. `send` numbers the turn your answer starts, as it does from ✅.
+- **`read`** and **`read --json`** are unchanged: the reply is the question, and `state` says `asking`.
+- **`roost events`** writes a `state` line with `to` `asking` and the rule in `reason`. Never the question itself.
+- **`roost status`** prints `[asking]`; `status --json` says `"state":"asking"`.
+
+**When a pane reads asking.** A pane can enter `asking` for three reasons.
+
+| `reason` | when |
+|---|---|
+| `question` | the reply's last line ends in `?`. A trailing list, a note in round brackets at the end of the last line, blank lines, and trailing `*`, `_`, `)` and `` ` `` are skipped first, so a question in a list item or in a note does not count |
+| `peck` | the reply holds a peck's closing line, ``Reply `defaults` to take every recommendation, or answer only the ones you want to change.`` A peck asks in a numbered list, so the question rule never sees it |
+| `ask` | the agent ran `roost ask` in this turn |
+
+A turn with no reply is asking only when the agent ran `roost ask`: the two rules need a reply to read. A turn that ended in 💥 error, and a turn held by background work, are never asking.
+
+**The agent can say so itself.** `roost ask` is for a question the two rules miss, and `roost ask --clear` for a reply that ends in `?` but does not wait on anyone. Both act on the caller's own pane, with the same rules as `roost state`: only that pane's own agent can run them, and outside roost they do nothing at exit `0`. In the middle of a turn they mark the turn, and the badge changes when it ends. After the turn, they change the badge at once: `ask` turns ✅ to ❓, and `--clear` turns ❓ back to ✅. The mark outranks both rules, and the next turn forgets it. Anything else after `ask` is a usage error, exit `2`.
+
+**Scripts written before this state** see a word they did not know. A script that waits for `done` in `status --json` or `roost events` now also sees `asking` for a turn that ended on a question. Treat it as finished and waiting on a person.
 
 An agent you typed at a shell prompt in the pane is caught too: when its hook marks it busy, roost notes which job holds the pane's terminal, and `wait-done` reports `died` once that job is gone and the shell has the terminal back. `send` and `read` make the same check, and on a dead agent all three clear the stale badge, so the pane stops reading ⏳ or 🛑 for an agent that is gone. `status` only shows what is stored and changes nothing.
 
@@ -1058,7 +1089,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 - **One document, one line**, then a newline. Nothing else goes to stdout.
 - **`"schema": 1`** and **`"command"`** come first in every document. Check `schema` before you read anything else.
 - **Every field is always present.** A value that is unknown or unset is `null`, not a missing key. An empty list is `[]`.
-- **Raw values, not human ones.** Timestamps are epoch seconds. States are names (`working`, `blocked`, `done`, `error`, `idle`), not badges.
+- **Raw values, not human ones.** Timestamps are epoch seconds. States are names (`working`, `blocked`, `done`, `asking`, `error`, `idle`), not badges.
 - **stderr does not change.** Every notice the plain command prints on stderr, it still prints there. Read the document from stdout only.
 - **Strings are valid UTF-8, and `lossy` says when `text` may not be what the agent wrote.** An agent's reply is stored as raw bytes. If those bytes are not valid UTF-8, each broken sequence becomes U+FFFD (`�`) and the document says `"lossy": true`. On **tmux 3.4 and 3.5a** it can also be `true` for another reason; see below.
 - **Failures print nothing on stdout.** A missing target, or `whoami` outside roost, exits with the same status and the same stderr as the plain command, and stdout is empty. Check the exit status first.
@@ -1205,7 +1236,7 @@ For an adapter or a script that badges itself. It sets the state exactly as `roo
 | field | type | meaning |
 |---|---|---|
 | `requested` | string | the state you passed |
-| `state` | string or `null` | the state as recorded (an unknown word is recorded as `idle`); `null` when nothing was recorded |
+| `state` | string or `null` | the state as recorded (an unknown word is recorded as `idle`; a `done` whose turn ends on a question is recorded as `asking`); `null` when nothing was recorded |
 | `pane` | string or `null` | the pane it was set on; `null` outside roost |
 | `recorded` | bool | the pane's state was read back and matches. `false` means the badge did not land — outside roost, or on a server or pane that is not the one you think, or a refused report (below) |
 | `refused` | string or `null` | why the report was not accepted: `"not in this pane's process tree"` when the process that ran `roost state` is not the pane's process or below it. Only the pane's own agent may report its state; a refused `done` leaves a busy badge as it is, and a refused `working` or `blocked` clears a ✅ or 💤 so it cannot stand while something claims work. `null` when the report was accepted |
@@ -1263,14 +1294,14 @@ The document **is** the outcome, so it is printed on every outcome — exit `0`,
 | `target` | string | the target as you typed it |
 | `pane` | string or `null` | the `%N` the outcome is about: the pane you named, or in a window the pane that errored or died; `null` when no single pane is |
 | `state` | string or `null` | that pane's badge when `wait-done` returned |
-| `outcome` | string | `done`, `error`, `timeout`, `died`, `gone` or `interrupted` — the row of the exit table above |
+| `outcome` | string | `done`, `asking`, `error`, `timeout`, `died`, `gone` or `interrupted` — the row of the exit table above |
 | `error_reason` | string or `null` | why the pane is in error, when its adapter recorded a reason |
 | `background` | integer or `null` | how many background tasks were still holding the pane when the wait ended (a `timeout` on a held Claude pane); `null` otherwise |
 | `elapsed` | integer | whole seconds `wait-done` waited |
 | `turn` | integer or `null` | the `--turn N` you asked for; `null` without it |
-| `reply` | object or `null` | on `done` for a `%N` pane with a recorded reply, the same fields `read --json` prints for it (everything but `schema`, `command`, `target` and `pane`); `null` otherwise. `read --turn` the turn number instead when you need the kept file |
+| `reply` | object or `null` | on `done` or `asking` for a `%N` pane with a recorded reply, the same fields `read --json` prints for it (everything but `schema`, `command`, `target` and `pane`); `null` otherwise. `read --turn` the turn number instead when you need the kept file |
 
-`send --json` and `wait-done --json` are newer than the rest; `schema` did not change for them, because adding a command that takes `--json` is not a breaking change (see above). Neither did the `interrupted` outcome, a new value in a field that lists names.
+`send --json` and `wait-done --json` are newer than the rest; `schema` did not change for them, because adding a command that takes `--json` is not a breaking change (see above). Neither did the `interrupted` and `asking` outcomes, new values in a field that lists names.
 
 ### Every state change as it happens: `roost events`
 
@@ -1301,7 +1332,7 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `from` | string or `null` | the state before; `null` for a pane no hook had stamped. For `closed`, the pane's last state. On a `fanout-*` line, the worker's or fan-out's state before (below) |
 | `to` | string or `null` | the state now. `null` when the pane has no state: roost cleared a 🛑 after a declined dialog, or the pane closed. On a `fanout-*` line, a worker's or fan-out's state, which can be a word a pane never has (`adding`, `unbadged`, `gone`) |
 | `turn` | integer or `null` | the turn this belongs to, numbered as `roost send` numbers them; `null` when replies are not recorded, and on `closed` |
-| `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for a 🛑 roost cleared, `the dialog was declined or dismissed`; for `closed`, how the pane closed (the table below); on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
+| `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for `asking`, which rule matched: `question` (the reply ends on a question), `peck` (it holds a peck's closing line) or `ask` (the agent ran `roost ask`); for a 🛑 roost cleared, `the dialog was declined or dismissed`; for `closed`, how the pane closed (the table below); on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
 | `cursor` | string | where this line is in the log. Pass it to `--since` to resume after it |
 
 **What writes a line.**

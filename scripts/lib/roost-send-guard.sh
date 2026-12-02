@@ -64,7 +64,7 @@ roost_send_guard_action() {
   identity="#{&&:#{==:$ROOST_SEND_GUARD_FORMAT,$token},#{==:#{pane_dead},0}}"
   if [ -n "$stable_id" ]; then identity="#{&&:$identity,#{==:#{@roost-id},$stable_id}}"; fi
   format="#{&&:$identity,#{==:#{pane_in_mode}/#{pane_input_off},0/0}}"
-  format="#{&&:$format,#{m/r:^(idle|done|working|error)?$,#{@agent_state}}}"
+  format="#{&&:$format,#{m/r:^(idle|done|asking|working|error)?$,#{@agent_state}}}"
   # Keep the ordinary alias resolver's pane-local check and diagnostic above.
   # This final scan catches a claim added during the process probe. Each
   # visit to the intended pane emits 'a', and each live competing claim emits
