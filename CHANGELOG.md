@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0]
+
+A pane whose turn ends on a question now shows ❓ `asking`, not ✅
+done, so a question in plain text no longer looks finished.
+
 ### Added
 
 - A pane whose turn ends on a question to you now reads ❓ `asking`,
