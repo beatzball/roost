@@ -754,13 +754,34 @@ EOF
 exit_cmd="exec /bin/sh '$work/exit-command'"
 exit_split() { as_pane "$p1" "$ROOST" split /bin/sh "$work/exit-command"; }
 exit_end() { tmux -S "$s" send-keys -t "$1" "$2" Enter; }
+assert_native_exit() {
+  local p="$1" ending="$2" label="$3"
+  require_pane "$p" "$label"
+  exit_ready "$p" || exit 1
+  assert_eq "$(tmux -S "$s" display -p -t "$p" '#{@roost-reap}|#{remain-on-exit}')" '|off' \
+    "$label uses native exit handling without a reap mark"
+  exit_end "$p" "$ending"
+  assert_eq "$(exit_fields "$p")" '"exited"|null|null' "$label reports exited with null exit fields"
+}
 
-if tmux -S "$s" show-option -gwv remain-on-exit-format >/dev/null 2>&1; then
-  # Spawning through roost allocates stable pane IDs in state. Keep those
-  # allocations out of the canary the events tests check below.
-  saved_state="$XDG_STATE_HOME"
-  export XDG_STATE_HOME="$work/exit-state"
-  tmux -S "$s" set-environment -g XDG_STATE_HOME "$XDG_STATE_HOME"
+# Select the cases from the running server's version, independently of the
+# capability option under test. A gate that is always on or always off fails.
+tmux_version="$(tmux -S "$s" display-message -p '#{version}')"
+if [[ ! "${tmux_version#next-}" =~ ^([0-9]+)[.]([0-9]+) ]]; then
+  printf '  FAIL: cannot parse tmux version %s for the exit tests\n' "$tmux_version"
+  exit 1
+fi
+tmux_major=${BASH_REMATCH[1]}
+tmux_minor=${BASH_REMATCH[2]}
+
+# Spawning through roost allocates stable pane IDs in state. Keep those
+# allocations out of the canary the events tests check below.
+saved_state="$XDG_STATE_HOME"
+export XDG_STATE_HOME="$work/exit-state"
+tmux -S "$s" set-environment -g XDG_STATE_HOME "$XDG_STATE_HOME"
+if (( tmux_major > 3 || (tmux_major == 3 && tmux_minor >= 6) )); then
+  assert_eq "$(tmux -S "$s" show-options -gqv @roost-reap-supported)" 1 \
+    "tmux $tmux_version (3.6+): runs the exit-status and reaping cases"
   export ROOST_SHAPE_DIR="$work/exit-shapes"
   tmux -S "$s" set-environment -g ROOST_SHAPE_DIR "$ROOST_SHAPE_DIR"
   xp="$(as_pane "$p1" "$ROOST" spawn exit-zero "$exit_cmd")"; require_pane "$xp" "exit-zero"
@@ -840,14 +861,16 @@ $(exit_fields "$xpc")" '"exited"|0|null
   # and slot after the supported cases so an old server still uses pane-exited.
   tmux -S "$s" set-option -gu @roost-reap-supported
   tmux -S "$s" set-hook -gu 'pane-died[98]'
-  xp="$(exit_split)"; require_pane "$xp" "old-hook split"
-  exit_ready "$xp" || exit 1
-  assert_eq "$(tmux -S "$s" display -p -t "$xp" '#{remain-on-exit}')" off "old hooks leave native exit handling in place"
-  exit_end "$xp" 3
-  assert_eq "$(exit_fields "$xp")" '"exited"|null|null' "an upgraded binary with old hooks reports an exit with unknown status"
+  assert_native_exit "$(exit_split)" 3 "tmux $tmux_version with old hooks"
   tmux -S "$s" source-file "$HERE/tmux/roost.conf"
-  export XDG_STATE_HOME="$saved_state"
+else
+  assert_eq "$(tmux -S "$s" show-options -gqv @roost-reap-supported)" "" \
+    "tmux $tmux_version (before 3.6): runs the native exit cases"
+  assert_native_exit "$(as_pane "$p1" "$ROOST" spawn exit-zero "$exit_cmd")" 0 "tmux $tmux_version spawn exit 0"
+  assert_native_exit "$(exit_split)" 3 "tmux $tmux_version split exit 3"
+  assert_native_exit "$(exit_split)" TERM "tmux $tmux_version split TERM"
 fi
+export XDG_STATE_HOME="$saved_state"
 
 xp="$(tmux -S "$s" split-window -d -t "$p1" -P -F '#{pane_id}' "$exit_cmd")"; require_pane "$xp" "plain split"
 exit_ready "$xp" || exit 1

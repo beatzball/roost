@@ -1359,7 +1359,7 @@ A `closed` line with `reason` `""` was written by an older roost. `roost stop` a
 
 For `exited`, roost can read the exit code or signal for commands started by
 `roost spawn` and `roost split`, including views and fan-out workers. This requires
-tmux 3.3 or later and the current roost config loaded before the pane is opened.
+tmux 3.6 or later and the current roost config loaded before the pane is opened.
 After upgrading, use `prefix r` to reload it. At most one exit field has a value.
 Both are `null` for other close reasons and when exit details are unavailable.
 A pane that already has `remain-on-exit on` or `failed` when its command

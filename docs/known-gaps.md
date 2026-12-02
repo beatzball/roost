@@ -2742,9 +2742,15 @@ places a reader of the log can still be wrong. Severity is stated on each.
   boot, written the next time anything reads or writes the log and finds that
   boot gone (roost_record_liveness already answers the question).
   The #360 reap hook schedules an explicit reconcile after removal. In a
-  last-pane probe tmux 3.4 wrote the exit status. On 3.6 shutdown beat the
-  job. On both versions a reconcile from a preceding kill could see the
-  server go first and report `server-gone` with null exit fields.
+  last-pane probe before the version gate, tmux 3.4 wrote the exit status.
+  On 3.6 shutdown beat the job. On both versions a reconcile from a preceding
+  kill could see the server go first and report `server-gone` with null exit
+  fields.
+- **Exit details require tmux 3.6 or later.** Older versions keep native
+  pane exit handling and report both exit fields as `null`. PTY cleanup in
+  those versions can lose the child notification, leaving a dead pane with
+  `remain-on-exit on` without firing `pane-died`. tmux 3.6 includes the fix.
+  [tmux #4559](https://github.com/tmux/tmux/issues/4559)
 - **A pane whose lines have rotated out gets no `closed` line. Low.** The
   close check takes its candidates from the lines still kept, so an agent
   pane that stays `done` while the rest of the fleet writes more than
