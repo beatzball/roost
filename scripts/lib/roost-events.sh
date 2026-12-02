@@ -21,6 +21,12 @@
 #                     is what lets a cursor from before `forget --all` be told
 #                     apart from one into the new log
 #   events/000001 ... segments, oldest first. Writers append to the newest
+#   events/why/BOOT.N why pane N of BOOT closed, kept until its closed line
+#                     is written (#340): `roost close`'s intent, or the
+#                     evidence of a close check that gave up on its lock. One
+#                     line, a value roost_events__why_ok accepts
+#   events/why/BOOT.N.seen  when a close check first found pane N gone with
+#                     no evidence: epoch seconds, one line
 #
 # A CURSOR is "GEN:SEGMENT:OFFSET" — the byte offset in that segment just past
 # the line it was printed with. `--since` starts reading there. Nothing stored
@@ -190,7 +196,7 @@ roost_events_write() {
 # still read — but a reader already past N does not go back for it.
 # docs/known-gaps.md carries this, with how narrow the window is.
 roost_events__rotate() {
-  local LC_ALL=C dir="$1" n="$2" lines
+  local LC_ALL=C dir="$1" n="$2" lines f b
   roost_events_keep
   lines="$(wc -l < "$3" 2>/dev/null)" || return 0
   lines="${lines//[!0-9]/}"
@@ -198,6 +204,27 @@ roost_events__rotate() {
   [ "$lines" -ge "$ROOST_EVENTS_SEG_LINES" ] || return 0
   roost_events_seg "$dir" $((n + 1))
   roost_events__create "$ROOST_EVENTS_FILE" "" || return 0
+  # why/ (#340) is swept here, the one rare path that already forks: a file
+  # older than a day is for a pane that never got a closed line — a plain
+  # shell `roost close` closed, which the log never knew — or from a close
+  # that was killed mid-way. Every other file is used up by the line it
+  # explains. -maxdepth and -mmin exist in BSD, GNU and busybox find.
+  #
+  # Only files DIRECTLY in why/ and with a name roost writes there
+  # (roost_events__why_name) go. A ROOST_EVENTS folder can be one a person
+  # already keeps a why/ of their own in, and the first version of this
+  # removed every old file under it, down every folder (review round 1).
+  if [ -d "$dir/why" ] && [ ! -L "$dir/why" ]; then
+    find "$dir/why" -maxdepth 1 -type f -mmin +1440 2>/dev/null |
+      while IFS= read -r f; do
+        # The path find prints: why/ itself, a slash, then a name with no
+        # slash in it, which is one of roost's own.
+        case "$f" in "$dir/why/"*) ;; *) continue ;; esac
+        b="${f#"$dir/why/"}"
+        case "$b" in */*) continue ;; esac
+        roost_events__why_name "$b" && rm -f "$f"
+      done
+  fi
   roost_record_scan "$dir"
   while [ "$ROOST_RECORD_COUNT" -gt "$ROOST_EVENTS_SEGMENTS" ]; do
     roost_events_seg "$dir" "$ROOST_RECORD_MIN"
@@ -552,6 +579,51 @@ roost_events_unblocked() {
 # lock cannot both replace it: the second finds the first one's fresh lock.
 # A run that waits five seconds on a lock that is not old gives up quietly.
 # It loses little: the holder lists the server's panes after it took the lock.
+# What it would lose is its EVIDENCE (below), so before it gives up it leaves
+# that in why/, create-only, and the next run reads it.
+#
+# WHY IT CLOSED (#340). The `reason` of a closed line says how the pane went,
+# from a fixed list (roost_events__why_ok, plus server-gone and unknown). The
+# hooks race: every one runs this with `run-shell -b`, and for a program
+# exiting alone in its window, window-unlinked's run took the lock before
+# pane-exited's in 22 of 60 tries on tmux 3.6 and 5 of 60 on 3.4 (alone in its
+# session: 29 of 60 and 8 of 60). So a reason is never "whichever hook ran":
+# it comes from evidence kept before any run starts, first match wins.
+#
+#   roost close            a file in why/ that `roost close` wrote BEFORE it
+#   roost close --force    typed the exit command or killed the pane
+#                          (roost_events_close_intent)
+#   kill-pane              the pane is in the KILL DIFFERENCE of
+#   kill-window            after-kill-pane, window-unlinked or session-closed:
+#   kill-session           @roost-ids before the hook minus the panes after it,
+#                          both expanded in the server when the hook ran
+#                          (KIND, BEFORE, AFTER). The save reads the same two
+#                          lists; persist-4-kill-diff.md measured them on 3.2a
+#                          to 3.8: a kill is in its own difference, a death never
+#   exited                 PANE (pane-exited's own pane), or the pane is in
+#                          EXITED: @roost-exited, which pane-exited's slot sets
+#                          IN THE SERVER, synchronously, so every hook after it
+#                          expands it with the pane in it, whichever run then
+#                          takes the lock first (measured on 3.4 and 3.6)
+#   server-gone            none of the above, and the server is gone
+#   unknown                none of the above, written by a run with no
+#                          evidence of its own: typed by hand, or a hook from
+#                          an older roost.conf. A run from a hook does not
+#                          write a gone pane it has no evidence for: that
+#                          pane's own hook carries it, and its run writes it.
+#                          Unless no such run comes (respawn-window -k fires
+#                          no hook for the panes it takes): then a run writes
+#                          it once it has been seen gone ROOST_EVENTS_GRACE
+#                          seconds (see the loop in roost_events__reconcile)
+#
+# roost never knows an exit status here: with remain-on-exit off (the
+# default) pane-exited's formats name another pane, and #{pane_dead_status}
+# and #{pane_dead_signal} are empty (measured on 3.4 and 3.6). So `exited` is
+# all it says.
+#
+# EXITED is cut at 64 bytes in the server, so its last word may be a cut id
+# (%90 from %905): when the list is that long, the last word is dropped. A
+# dropped exit reads unknown, never another pane's exit.
 roost_events_reconcile() {
   local sock="$1" boot="$2" known="${3:-}" dir lock k=""
   roost_events_dir
@@ -561,6 +633,8 @@ roost_events_reconcile() {
   case "$boot" in [0-9]*-[0-9]*) ;; *) return 0 ;; esac
   case "${boot%%-*}${boot#*-}" in ''|*[!0-9]*) return 0 ;; esac
   case "$known" in %[0-9]*) ;; *) known="" ;; esac
+  case "${known#%}" in *[!0-9]*) known="" ;; esac
+  roost_events__evidence "${4:-}" "${5:-}" "${6:-}" "${7:-}"
   lock="$dir/.reconcile"
   if ! mkdir "$lock" 2>/dev/null; then
     if roost_events__old "$lock" && mkdir "$lock.take" 2>/dev/null; then
@@ -574,7 +648,10 @@ roost_events_reconcile() {
       k=0
       until mkdir "$lock" 2>/dev/null; do
         k=$((k + 1))
-        [ "$k" -lt 50 ] || return 0
+        if [ "$k" -ge 50 ]; then
+          roost_events__leave "$dir" "$boot" "$known"
+          return 0
+        fi
         sleep 0.1 2>/dev/null || sleep 1
       done
     fi
@@ -590,8 +667,147 @@ roost_events__old() {
   [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
 }
 
+# roost_events__ids LIST -> ROOST_EVENTS_IDS, LIST's pane ids as " %1 %4 ", a
+# space at each end; every word that is not %N is dropped. LIST comes from a
+# hook's command line, behind an `x` so an empty list is still one word.
+roost_events__ids() {
+  local LC_ALL=C w out=" " l="${1#x}"
+  # Every byte but `%`, a digit and a space becomes a space BEFORE the list
+  # is split, so no word can glob and no two pieces can join into an id.
+  l="${l//[!%0123456789 ]/ }"
+  for w in $l; do
+    case "$w" in %[0-9]*) ;; *) continue ;; esac
+    case "${w#%}" in *[!0-9]*) continue ;; esac
+    out="$out$w "
+  done
+  ROOST_EVENTS_IDS="$out"
+}
+
+# roost_events__evidence KIND BEFORE AFTER EXITED -> ROOST_EVENTS__KIND (the
+# reason a kill gives: kill-pane, kill-window, kill-session, or ""),
+# ROOST_EVENTS__KILLED (BEFORE minus AFTER, compared as sets: after a join-pane
+# the same ids come back in another order, persist-4-kill-diff.md) and
+# ROOST_EVENTS__EXITED. KIND is the hook's own name, so the command line in
+# tmux/roost.conf reads as what it is.
+roost_events__evidence() {
+  local before after w first list
+  ROOST_EVENTS__KIND="" ROOST_EVENTS__KILLED=" " ROOST_EVENTS__EXITED=" "
+  case "$1" in
+    after-kill-pane) ROOST_EVENTS__KIND=kill-pane ;;
+    window-unlinked) ROOST_EVENTS__KIND=kill-window ;;
+    session-closed) ROOST_EVENTS__KIND=kill-session ;;
+  esac
+  if [ -n "$ROOST_EVENTS__KIND" ]; then
+    roost_events__ids "$2"; before="$ROOST_EVENTS_IDS"
+    roost_events__ids "$3"; after="$ROOST_EVENTS_IDS"
+    for w in $before; do
+      case "$after" in *" $w "*) ;; *) ROOST_EVENTS__KILLED="$ROOST_EVENTS__KILLED$w " ;; esac
+    done
+  fi
+  # The cut: pane-exited's slot sets "#{hook_pane} #{=64:@roost-exited}", so
+  # a list of its newest id, a space and 64 more bytes may end in a cut id.
+  list="${4#x}"
+  first="${list%% *}"
+  if [ -n "$first" ] && [ "${#list}" -ge $(( ${#first} + 1 + 64 )) ]; then
+    list="${list% }"
+    list="${list% *}"
+  fi
+  roost_events__ids "$list"; ROOST_EVENTS__EXITED="$ROOST_EVENTS_IDS"
+}
+
+# roost_events__why_ok VALUE -> 0 when VALUE is a reason a why/ file may hold.
+# A file holding anything else is not believed: a reason is never free text.
+roost_events__why_ok() {
+  case "$1" in
+    'roost close'|'roost close --force'|exited|kill-pane|kill-window|kill-session) return 0 ;;
+  esac
+  return 1
+}
+
+# roost_events__why_name NAME -> 0 when NAME is a file name this lib writes in
+# why/: BOOT.N (an intent or evidence) or BOOT.N.seen (when a run first saw
+# the pane gone), BOOT being DIGITS-DIGITS and N digits. Nothing else in why/
+# is roost's, so nothing else is ever removed from it.
+roost_events__why_name() {
+  local LC_ALL=C n="${1%.seen}" b p
+  b="${n%.*}"; p="${n##*.}"
+  [ "$b" != "$n" ] || return 1
+  case "$b" in [0-9]*-[0-9]*) ;; *) return 1 ;; esac
+  case "${b%%-*}${b#*-}" in ''|*[!0123456789]*) return 1 ;; esac
+  case "$p" in ''|*[!0123456789]*) return 1 ;; esac
+  return 0
+}
+
+# roost_events__why_dir DIR — make DIR/why (0700) when it is not there.
+roost_events__why_dir() {
+  [ -d "$1/why" ] || mkdir -m 700 "$1/why" 2>/dev/null || [ -d "$1/why" ]
+}
+
+# roost_events__why_put DIR BOOT PANE REASON [replace] — write why/BOOT.N,
+# holding REASON. Create-only by default (roost_events__create), so evidence
+# left by a run that gave up never replaces an intent. With `replace`, an
+# intent from `roost close` replaces whatever is there: a file left by a close
+# that was killed mid-way is older news than this one.
+roost_events__why_put() {
+  local d="$1/why" n="${3#%}" tmp
+  roost_events__why_ok "$4" || return 1
+  case "$2" in [0-9]*-[0-9]*) ;; *) return 1 ;; esac
+  case "${2%%-*}${2#*-}" in ''|*[!0-9]*) return 1 ;; esac
+  case "$3" in %[0-9]*) ;; *) return 1 ;; esac
+  case "$n" in *[!0-9]*) return 1 ;; esac
+  roost_events__why_dir "$1" || return 1
+  if [ "${5:-}" = replace ]; then
+    tmp="$(mktemp "$d/.tmp.XXXXXX" 2>/dev/null)" || return 1
+    if ! { printf '%s\n' "$4" > "$tmp"; } 2>/dev/null; then rm -f "$tmp"; return 1; fi
+    mv -f "$tmp" "$d/$2.$n" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    return 0
+  fi
+  roost_events__create "$d/$2.$n" "$4
+"
+}
+
+# roost_events__leave DIR BOOT KNOWN — the evidence of a run that gives up on
+# the lock: its own pane as exited, its kill difference as its kind.
+roost_events__leave() {
+  local p
+  [ -n "$3" ] && roost_events__why_put "$1" "$2" "$3" exited
+  if [ -n "$ROOST_EVENTS__KIND" ]; then
+    for p in $ROOST_EVENTS__KILLED; do
+      roost_events__why_put "$1" "$2" "$p" "$ROOST_EVENTS__KIND"
+    done
+  fi
+  return 0
+}
+
+# roost_events_close_intent BOOT PANE REASON — `roost close` says it is closing
+# PANE, BEFORE it types the exit command or kills the pane, so the closed line
+# the hook's run writes later carries REASON (`roost close` or `roost close
+# --force`). Nothing when the log is off or not there yet: no log, no line to
+# give a reason to. Always 0: close must never fail on its log.
+roost_events_close_intent() {
+  roost_events_dir
+  [ -n "$ROOST_EVENTS_DIR" ] && [ -d "$ROOST_EVENTS_DIR" ] || return 0
+  roost_events_gen "$ROOST_EVENTS_DIR" || return 0
+  roost_events__why_put "$ROOST_EVENTS_DIR" "$1" "$2" "$3" replace || true
+  return 0
+}
+
+# roost_events_close_unintent BOOT PANE — take the intent back: close gave up
+# and the pane is still there, so whatever closes it later says so itself.
+roost_events_close_unintent() {
+  roost_events_dir
+  [ -n "$ROOST_EVENTS_DIR" ] || return 0
+  case "$2" in %[0-9]*) ;; *) return 0 ;; esac
+  rm -f "$ROOST_EVENTS_DIR/why/$1.${2#%}" 2>/dev/null
+  return 0
+}
+
 roost_events__reconcile() {
-  local sock="$1" boot="$2" known="$3" dir="$4" s cand pane window from session rest
+  local sock="$1" boot="$2" known="$3" dir="$4" s cand pane window from session rest why whyf
+  local seen now="" grace
+  grace="${ROOST_EVENTS_GRACE:-10}"
+  case "$grace" in ''|*[!0-9]*) grace=10 ;; esac
+  [ "${#grace}" -le 6 ] || grace=10
   roost_record_scan "$dir"
   [ "$ROOST_RECORD_COUNT" -gt 0 ] || return 0
   set --
@@ -657,9 +873,67 @@ roost_events__reconcile() {
     fi
     roost_events__shape "$boot" "$pane" "$window" || continue
     case "$from" in blocked|working|done|asking|error|idle) ;; *) from="" ;; esac
+    # The reason, first match wins (see WHY IT CLOSED above). The why/ file
+    # is read only for a pane that is gone, and used up once its line is
+    # written: a close still waiting on a live pane keeps its intent.
+    why=""
+    whyf="$dir/why/$boot.${pane#%}"
+    if [ -f "$whyf" ]; then
+      IFS= read -r why < "$whyf" 2>/dev/null || true
+      roost_events__why_ok "$why" || why=""
+    fi
+    if [ -z "$why" ] && [ -n "$ROOST_EVENTS__KIND" ]; then
+      case "$ROOST_EVENTS__KILLED" in *" $pane "*) why="$ROOST_EVENTS__KIND" ;; esac
+    fi
+    if [ -z "$why" ]; then
+      if [ "$pane" = "$known" ]; then
+        why=exited
+      else
+        case "$ROOST_EVENTS__EXITED" in *" $pane "*) why=exited ;; esac
+      fi
+    fi
+    # No evidence for this pane. A run from a hook leaves it: nearly every
+    # way a pane goes runs one hook that carries that pane's own evidence
+    # (pane-exited names it; a kill is in its own hook's difference), and that
+    # run may not have started yet. Twenty programs exiting at once had
+    # eighteen lines written `unknown` by whichever run came first, before
+    # this. A run with no evidence of its own at all (typed by hand, or a hook
+    # from an older roost.conf) writes it, as before; so does any run once the
+    # server is gone, because no hook of that server will run again.
+    #
+    # BUT ONLY FOR A WHILE (review round 1). Some removals run no hook for the
+    # pane at all: `respawn-window -k` on a split window takes the extra panes
+    # and fires nothing for them (tmux 3.6), and a hook's run can be killed.
+    # Skipped for ever, such a pane would never get its line, and a board keeps
+    # its card until it sees one. So the first run that skips it notes the
+    # time in why/BOOT.N.seen (create-only), and a run that finds that note at
+    # least ROOST_EVENTS_GRACE seconds old (10 by default; whole seconds)
+    # writes the pane as `unknown`. A pane's own run comes well inside that.
+    if [ -z "$why" ]; then
+      if [ "$ROOST_EVENTS_SERVER" = gone ]; then
+        why="server-gone"
+      elif [ -z "$known" ] && [ -z "$ROOST_EVENTS__KIND" ]; then
+        why=unknown
+      else
+        seen=""
+        if [ -f "$whyf.seen" ]; then
+          IFS= read -r seen < "$whyf.seen" 2>/dev/null || true
+        fi
+        case "$seen" in ''|*[!0-9]*) seen="" ;; esac
+        [ -n "$now" ] || now="$(date +%s)"
+        if [ -z "$seen" ]; then
+          roost_events__why_dir "$dir" && roost_events__create "$whyf.seen" "$now
+" || true
+          continue
+        fi
+        [ "${#seen}" -le 12 ] && [ $((now - seen)) -ge "$grace" ] || continue
+        why=unknown
+      fi
+    fi
     roost_events_line "$(date +%s)" "$boot" "$pane" "$window" "$session" \
-      closed "$from" "" "" "" || continue
+      closed "$from" "" "" "$why" || continue
     roost_events_write "$ROOST_EVENTS_LINE" nocreate
+    rm -f "$whyf" "$whyf.seen" 2>/dev/null
   done <<EOF
 $cand
 EOF
@@ -925,5 +1199,20 @@ roost_events_clear() {
     rm -f "$f"
     ROOST_EVENTS_CLEARED=1
   done
+  # why/ (#340): only names this lib writes there (roost_events__why_name,
+  # and its own `.tmp.XXXXXX`), for the reason the loop above names only its
+  # own files.
+  if [ -d "$dir/why" ] && [ ! -L "$dir/why" ]; then
+    for f in "$dir"/why/[0-9]*-[0-9]*.[0-9]* "$dir"/why/.tmp.*; do
+      [ -f "$f" ] || continue
+      b="${f##*/}"
+      case "$b" in
+        .tmp.*) ;;
+        *) roost_events__why_name "$b" || continue ;;
+      esac
+      rm -f "$f"
+    done
+    rmdir "$dir/why" 2>/dev/null || true
+  fi
   rmdir "$dir" 2>/dev/null || true
 }

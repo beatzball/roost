@@ -6503,8 +6503,29 @@ EOF
     # and it writes a `closed` line for each pane of BOOT that is gone (see
     # roost_events_reconcile). Silent and exit 0 whatever happens: run-shell
     # would show anything else to whoever is looking at the server.
+    #
+    # The removal hooks add the evidence of WHY a pane closed (#340): `--kill
+    # HOOK --ids-before X --ids-after X --exited X`, each list behind an `x`
+    # (see WHY IT CLOSED in scripts/lib/roost-events.sh). PANE stays where it
+    # was, so a hook from an older roost.conf still works. A flag this roost
+    # does not know is skipped, one word at a time, so a hook from a newer
+    # roost.conf never stops it.
     if [ "${2:-}" = "--reconcile" ]; then
-      roost_events_reconcile "${3:-}" "${4:-}" "${5:-}" >/dev/null 2>&1 || true
+      rc_sock="${3:-}" rc_boot="${4:-}" rc_pane="" rc_kind="" rc_before="" rc_after="" rc_exited=""
+      # events, --reconcile, SOCKET and BOOT; fewer when the call was short.
+      shift $(( $# < 4 ? $# : 4 ))
+      case "${1:-}" in %*) rc_pane="$1"; shift ;; esac
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --kill) rc_kind="${2:-}" ;;
+          --ids-before) rc_before="${2:-}" ;;
+          --ids-after) rc_after="${2:-}" ;;
+          --exited) rc_exited="${2:-}" ;;
+          *) shift; continue ;;
+        esac
+        if [ "$#" -ge 2 ]; then shift 2; else shift; fi
+      done
+      roost_events_reconcile "$rc_sock" "$rc_boot" "$rc_pane" "$rc_kind" "$rc_before" "$rc_after" "$rc_exited" >/dev/null 2>&1 || true
       exit 0
     fi
     ev_usage() { echo "usage: roost events [--since CURSOR] [--follow] [--pane ID]" >&2; exit 1; }
@@ -6872,18 +6893,35 @@ EOF
     # no claim. One file per close, so taking it back edits nothing another
     # writer owns. With saving off there is no shape directory and nothing to
     # write. cl_intent writes once; cl_unintent removes only its own file.
-    cl_closed="" cl_started=0
+    #
+    # The same two places write the EVENT LOG's intent (#340): why/<boot>.<N>
+    # in the events folder, holding `roost close` or `roost close --force`.
+    # The hook's close check runs after the pane has gone, in the background,
+    # and gives the pane's `closed` line that reason. It is written whether or
+    # not saving is on, so it comes before the shape folder is looked for, and
+    # it is taken back the same way: only while the pane is still there.
+    cl_closed="" cl_started=0 cl_why=""
     cl_intent() {
       local d b
       [ -n "$cl_closed" ] && return 0
       cl_closed=-
-      d="$(roost_shape_dir "$_SOCKET_FLAG" "$SOCKET" 2>/dev/null)" || return 0
       b="${RW_STABLE_BOOT:-$(t display-message -p '#{start_time}-#{pid}' 2>/dev/null || true)}"
       [ -n "$b" ] || return 0
+      . "$ROOST_HOME/scripts/lib/roost-events.sh"
+      if [ "$force" -eq 1 ]; then
+        roost_events_close_intent "$b" "$pane" "roost close --force"
+      else
+        roost_events_close_intent "$b" "$pane" "roost close"
+      fi
+      cl_why="$b"
+      d="$(roost_shape_dir "$_SOCKET_FLAG" "$SOCKET" 2>/dev/null)" || return 0
       roost_shape__closed_write "$d" "$b" "close.${pane#%}" "$pane"$'\n'
       cl_closed="$d/closed/$b/close.${pane#%}"
     }
     cl_unintent() {
+      if [ -n "$cl_why" ] && cl_row "$pane" >/dev/null 2>&1; then
+        roost_events_close_unintent "$cl_why" "$pane"
+      fi
       case "$cl_closed" in ''|-) return 0 ;; esac
       cl_row "$pane" >/dev/null 2>&1 && rm -f "$cl_closed"
       return 0
@@ -6898,6 +6936,7 @@ EOF
         exit 1
       fi
       case "$cl_closed" in ''|-) ;; *) rm -f "$cl_closed" ;; esac
+      [ -z "$cl_why" ] || roost_events_close_unintent "$cl_why" "$pane"
       roost_target_lost close
     }
     # cl_done HOW: close the pane, report, exit 0. kill-pane by %N, never a

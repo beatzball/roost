@@ -26,6 +26,22 @@ and this project uses [Semantic Versioning](https://semver.org/).
   or `roost events` now also sees `asking`**, for a turn that ended on
   a question: treat it as finished and waiting on a person.
 
+## [0.18.0]
+
+A `closed` line in `roost events` now says why the pane closed, so a
+board can tell a pane someone closed on purpose from one that died.
+
+### Changed
+
+- A `closed` line from `roost events` now says how the pane closed, in
+  `reason` (#340): `roost close`, `roost close --force`, `exited`,
+  `kill-pane`, `kill-window`, `kill-session`, `server-gone` or
+  `unknown`. Before, it was always `""`, so a board could not tell a
+  pane closed on purpose from a crash. `exited` carries no exit
+  status: tmux does not give one. The schema stays `1`. A server that
+  still runs the old roost config writes `unknown` for most closes
+  until `prefix r` reloads it.
+
 ## [0.17.0]
 
 The omnibar: `prefix o` runs common roost chores from a popup, and
