@@ -386,7 +386,14 @@ w11="$(tmux -S "$s" new-window -d -P -F '#{window_id}' 'ENV= exec /bin/sh')"
 p11="$(tmux -S "$s" display -p -t "$w11" '#{pane_id}')"
 hook "$p11" working
 tmux -S "$s" kill-window -t "$w11"
-sleep 7
+# Wait for the waiting run to give up, by the clock, not a fixed sleep: it
+# tries the lock 50 times with a 0.1 s sleep and two small processes each, so
+# on a slow runner it takes well over 5 s (a fixed `sleep 7` failed twice on
+# macOS CI). The evidence file is what it writes as it gives up. The bound
+# stays under a minute, after which the lock made above would count as old.
+giveup_by=$((SECONDS + 45))
+while [ ! -e "$EVDIR/why/$boot.${p11#%}" ] && [ "$SECONDS" -lt "$giveup_by" ]; do sleep 0.2; done
+sleep 0.5
 [ -d "$lockd" ]; assert_true $? "a lock that is not old is never taken over"
 assert_eq "$("$ROOST" events --pane "$p11" | fields | grep -c '^closed|')" "0" "...and the run that waited on it wrote nothing"
 # ...but it left its evidence behind (#340): its kill difference, as a file in
