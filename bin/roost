@@ -26,6 +26,16 @@
 #   roost worktree list [--cwd DIR] [--json] | roost worktree remove [--json] PATH|TGT
 #                            list the worktrees under .claude/worktrees/ (pane, branch, base, path), or remove one: by path, or by the pane it was made for, live or gone. Never --force, and the branch is kept. Exit 2 not one roost can remove, 26 a live pane is in it (roost close it first), 27 the worktree may hold work (modified or untracked files, any --assume-unchanged file, a --skip-worktree file on disk, anything in its .claude/worktrees, another worktree inside it, or a detached commit no branch or tag holds; with core.ignoreStat=true git can mark files assume-unchanged itself, and removal refuses whenever it has)
 #   roost split [-h|-v] [-t P] [-n NAME] [CMD]  open a helper pane in the current window; prints its %N
+#   roost fanout new [--name LABEL] [--cwd DIR] [--worktree [--base REF]] [--from LABEL] [--json]
+#                            make an empty fan-out -- one coordinator's set of workers, one task each -- and print its ID (f-xxx-xxx). Every worker starts in --cwd DIR (default: here); with --worktree each gets its own worktree, all from one base resolved now
+#   roost fanout add [--json] [--no-prompt] ID WORKER TASKFILE CMD...
+#                            start one worker with `spawn` and print its pane. Its first prompt goes on its command line (claude, codex, opencode): read TASKFILE, then run `roost fanout done ID WORKER`. Any other command: --no-prompt. Exit 3 no such fan-out, 4 sealed, 5 the name is taken, 8 no known first-prompt form; spawn's 1 and 20-25 pass through
+#   roost fanout done [--note TEXT|-] ID WORKER
+#                            mark a worker done, once; anyone may run it. --note keeps its report. Exit 6 already done or gone
+#   roost fanout wait [--json] ID [T]
+#                            the barrier: seal the fan-out (add is refused after), then wait until every worker is done or gone (its pane closed, its agent died, or it never started -- never before 15 s after it started). Any number of waiters, restarts included, get the same answer. Exit 0 all done, 7 all done or gone with one gone, 1 T seconds passed
+#   roost fanout read [--json] ID [WORKER] | status [--json] ID | list [--by LABEL] [--open] [--json] | forget ID|--done
+#                            each worker's note or newest kept reply; one fan-out's workers and their states; every fan-out on this server (--by LABEL: made by LABEL, --open: not finished); delete fan-outs. They live in ${XDG_STATE_HOME:-~/.local/state}/roost/fanouts (ROOST_FANOUT_DIR overrides; "" turns them off). Exit 2 usage or off, 3 no such fan-out or worker
 #   roost view [-n NAME] CMD...  show CMD to the human: a pane beside you if there is room, a window if not. No focus steal; a second call with the same NAME replaces the first
 #   roost whoami [--json]    print this pane's stable roost ID
 #   roost ssh HOST [ARGS]    run roost on a remote host (agents there, driven here)

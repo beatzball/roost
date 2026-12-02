@@ -16,6 +16,26 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `roost fanout` gives several workers one task each, waits until every
+  one has finished, and reads their reports (#288). `fanout new` makes
+  a fan-out and prints its ID. `fanout add ID WORKER TASKFILE CMD`
+  starts one worker with `roost spawn`, and puts its first prompt on
+  the command line, so the prompt cannot land in a trust dialog. The
+  prompt ends with `roost fanout done ID WORKER`, and only that line
+  makes a worker done. `fanout wait` seals the fan-out and waits until
+  every worker is done or gone: its pane closed, its agent died, or it
+  never started, and never earlier than 15 s after it started. The
+  fan-out is kept in plain files, so a coordinator that restarts, or
+  any other waiter, gets the same answer. `read`, `status`, `list` and
+  `forget` complete the set, `roost events` logs each step, and
+  `roost forget --all` clears fan-outs too.
+- `roost fanout new --worktree` resolves the base once, and gives each
+  worker its own worktree from that one commit, for best-of-N: the same
+  task given to several harnesses. roost never picks the winner and
+  never deletes a branch.
+
 ## [0.15.1]
 
 `roost send` no longer types into a harness's trust dialog right

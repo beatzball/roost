@@ -262,6 +262,157 @@ an hour for the answer. If the harness's own hook fires first, the watcher
 does nothing. Both harnesses trust a repository as a whole, so a worktree
 of a repository you have already trusted never stops on this dialog.
 
+## Give N workers one task each: `roost fanout`
+
+A coordinator often splits work across several workers. It gives each worker
+one task, waits until every worker has finished, and then reads each report.
+`roost fanout` does that in four commands, and keeps the fan-out in plain
+files on disk. A coordinator that restarts can wait on the same fan-out again
+and gets the same answer.
+
+```sh
+f=$(roost fanout new)                       # f-k7q-2x9
+roost fanout add "$f" api api-task.md claude
+roost fanout add "$f" web web-task.md codex
+roost fanout wait "$f" 3600                 # until every worker is done or gone
+roost fanout read "$f"                      # each worker's note, or its last reply
+```
+
+| command | what it does |
+|---|---|
+| `roost fanout new [--name LABEL] [--cwd DIR] [--worktree [--base REF]] [--from LABEL] [--json]` | make an empty fan-out and print its ID. The folder every worker starts in is fixed here: `--cwd DIR`, else your current folder |
+| `roost fanout add [--json] [--no-prompt] ID WORKER TASKFILE CMD...` | start one worker in a new window, and print its pane |
+| `roost fanout done [--note TEXT\|-] ID WORKER` | mark a worker done. `--note` keeps its report (`-` reads it from stdin) |
+| `roost fanout wait [--json] ID [T]` | wait until every worker is done or gone. `T` is a limit in seconds |
+| `roost fanout read [--json] ID [WORKER]` | each worker's note, else its newest kept reply |
+| `roost fanout status [--json] ID` | one fan-out, and the state of each worker |
+| `roost fanout list [--by LABEL] [--open] [--json]` | every fan-out on this server. `--open` leaves out the finished ones |
+| `roost fanout forget ID \| --done` | delete one fan-out, or every finished one. Only the record goes: no pane, worktree or branch |
+
+### How a worker starts, and how it says it is done
+
+`add` copies `TASKFILE` into the fan-out, then starts `CMD` with `roost
+spawn`. It puts the first prompt on the command line, not through `roost
+send`, so the prompt cannot land in a trust dialog:
+
+```text
+Read <the copy of TASKFILE> and follow it. When you have finished, run: roost fanout done <ID> <WORKER>
+```
+
+A worker is **done** only when someone runs that last line. A turn that ends
+without it does not count: the worker shows as `idle`, and `wait` says so
+once on stderr. The worker can run the line itself, or the coordinator, a
+person or a board can run it for the worker after reading its report.
+
+roost knows where each harness takes its first prompt:
+
+| harness | first prompt |
+|---|---|
+| `claude` | the last argument. roost also adds `--session-id` (a new UUID) and `--name ID-WORKER`, unless `CMD` has them, so the session id is known before the agent starts |
+| `codex` | the last argument |
+| `opencode` | `--prompt TEXT` |
+
+For any other command, `add` exits `8`. Start it with `--no-prompt`: `CMD`
+then runs as you gave it, and it (or you) must run `roost fanout done ID
+WORKER`. The harness is the name of `CMD`'s first word, so a wrapper such as
+`env X=1 claude` also needs `--no-prompt`.
+
+### Worker states
+
+| state | when |
+|---|---|
+| `done` | someone ran `roost fanout done` for it |
+| `gone` | its pane closed, its agent died, or it never started (see below) |
+| `unstarted` | `add` claimed the name and has not made the pane yet, or died first |
+| `unbadged` | the pane has no badge yet: a harness still starting, or a `--no-prompt` command |
+| `blocked` | 🛑, a dialog or a trust dialog. `status --json` gives `blocked_on` |
+| `working` | ⏳ |
+| `idle` | its turn ended, and nobody ran `fanout done` for it |
+| `error` | 💥 |
+| `server down` | the server is not running. A restart is not a death, so roost writes nothing |
+
+**Gone.** `wait` and `status` mark a worker `gone` when its pane has closed,
+when its agent died inside the pane (the check `wait-done` makes), or when
+`add` claimed it and never started it. Never earlier than **15 seconds**
+after the worker started: a harness that is slow to start is not called gone.
+`done` and `gone` are final, and only the first one counts.
+
+### The barrier: `roost fanout wait`
+
+The first `wait` **seals** the fan-out: after that, `add` is refused with
+exit `4`, so "every worker" means a fixed set. Then it checks each worker
+every second, and ends when every worker is `done` or `gone`. It keeps
+nothing in memory: a second `wait`, from the same coordinator after a
+restart, another agent or a board, reads the same files. A coordinator that
+lost the ID finds it again:
+
+```sh
+roost fanout list --by "$(roost whoami)" --open
+```
+
+| exit | meaning |
+|---|---|
+| `0` | every worker is done |
+| `7` | every worker is done or gone, and at least one is gone |
+| `1` | the limit `T` passed. What was marked stays marked |
+| `2` | usage, or fan-outs are off |
+| `3` | no such fan-out |
+
+`--json` prints the `status` document on `0`, `7` and `1`.
+
+### Every worker in its own worktree: best-of-N
+
+Give the same task to several harnesses, each in its own worktree, and keep
+the best result:
+
+```sh
+f=$(roost fanout new --worktree --name login-fix)
+roost fanout add "$f" claude   brief.md claude
+roost fanout add "$f" codex    brief.md codex -c check_for_update_on_startup=false
+roost fanout add "$f" opencode brief.md opencode
+roost fanout wait "$f" 3600
+roost fanout read "$f"
+roost fanout status --json "$f"        # the worktree and branch of each worker
+```
+
+With `--worktree`, `new` resolves the base **once**, as `roost spawn
+--worktree` does, and every `add` starts its worker from that one commit, in
+a worktree of its own named `WORKER-<suffix>`. roost never picks the winner
+and never deletes a branch: compare the branches, keep one, then `roost
+close` each other worker and `roost worktree remove` its worktree. Without
+`--worktree`, every worker shares one checkout and one git index.
+
+### Exit codes for the other fanout commands
+
+| exit | meaning |
+|---|---|
+| `0` | success |
+| `2` | usage, or fan-outs are off |
+| `3` | no such fan-out, or no such worker in it |
+| `4` | `add`: the fan-out is sealed |
+| `5` | `add`: the fan-out already has a worker with that name |
+| `6` | `done`: the worker is already done or gone. Nothing changed |
+| `8` | `add`: no known first-prompt form for that command, and no `--no-prompt` |
+| `1`, `20`–`25` | `add`: `roost spawn`'s own exit, passed through (see above) |
+
+`read ID WORKER` prints the report alone, and exits `1` when the worker has
+neither a note nor a kept reply.
+
+### Where a fan-out lives
+
+One folder per fan-out, plain files:
+`${XDG_STATE_HOME:-~/.local/state}/roost/fanouts/<server>/<ID>/`. Every file
+is written once, whole, so two writers can never share one and a reader never
+sees half a file. Set `ROOST_FANOUT_DIR` to keep them somewhere else, or to
+`""` to turn fan-outs off. A fan-out is deleted 30 days after it finished
+(`ROOST_RECORD_DAYS`), or 30 days after it was made if it never finished and
+its server is gone. `roost forget --all` deletes every fan-out.
+
+`roost events` logs `fanout-new`, `fanout-add`, `fanout-done`, `fanout-gone`
+and `fanout-finish`, with the fan-out ID and the worker in `reason`. A board
+can follow `roost events --follow` instead of asking `status` again and
+again.
+
 ## Show a human something: `roost view`
 
 `spawn` and `split` open things you will talk to. `view` opens a thing a person will *read* — a diff, a plan, a log tail, a build watcher:

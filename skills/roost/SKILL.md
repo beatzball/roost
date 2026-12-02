@@ -136,6 +136,37 @@ For an opencode helper, run plain `opencode`, never `opencode mini`. Mini does
 not report to roost: its pane shows no badge, and `roost wait-done` and
 `roost read` cannot see its turns. In a roost pane, roost refuses it and says so.
 
+## Fan out: N workers, one task each, wait for all
+
+When you split work across several workers, use `roost fanout` instead of
+spawning, sending and waiting on each one by hand. It keeps the set on disk,
+so if you restart you can wait on it again.
+
+```sh
+f=$(roost fanout new --from "$(roost whoami)")   # add --worktree if they will commit
+roost fanout add "$f" api api-task.md claude     # TASKFILE: one file per task
+roost fanout add "$f" web web-task.md codex
+roost fanout wait "$f" 3600   # 0 all done, 7 some gone, 1 timed out
+roost fanout read "$f"        # each worker's note, else its last reply
+roost fanout status --json "$f"
+```
+
+- `add` gives the worker its first prompt on the command line: read the task
+  file, then run `roost fanout done ID WORKER`. Only that line makes a worker
+  `done`; a turn that ends without it is `idle`, and `wait` says so once.
+  Read its reply; if the work is finished, run the `done` line for it.
+- Commands other than `claude`, `codex` and `opencode` need `--no-prompt`
+  (exit 8 otherwise), and must run the `done` line themselves.
+- `gone` (pane closed, agent died, never started) comes only 15 s after a
+  worker starts. `wait` ends when every worker is `done` or `gone`.
+- The first `wait` seals the fan-out: `add` after it exits 4. Add every
+  worker first.
+- Lost the ID? `roost fanout list --by "$(roost whoami)" --open`.
+- With `new --worktree`, every worker gets its own worktree from one base
+  (best-of-N). roost never picks a winner and never deletes a branch.
+- A blocked worker (`blocked_on` "trust dialog: …") needs a person: tell the
+  human. Never `send --force` into it.
+
 ## Message an agent
 
 `roost send TARGET "text"` pastes the text, submits it, and then waits briefly
@@ -447,6 +478,11 @@ Another pane gave you a task, and is waiting on your reply:
 - **Empty output from `send` with exit 0 means submitted, with no turn
   number.** The stderr line that starts `roost send: no turn number:` says
   why. It is not a failed delivery: do not send it again.
+- **A fan-out worker says it is done with one line.** If your first prompt
+  ended with `run: roost fanout done ID WORKER`, run exactly that line when
+  your task is finished, and not before. `--note "…"` (or `--note -` with
+  the text on stdin) keeps a short report for the coordinator. Exit 6 means
+  someone already marked you done or gone: stop.
 
 ## Reporting your own state
 
