@@ -230,7 +230,15 @@ assert_eq "$out" "spawned $(opt "$ps1" '#{@roost-id}') in window sleeper" "stdou
 assert_eq "$(opt "$ps1" '#{window_name}')" "sleeper" "window: the new window is named after the preset"
 [ "$(opt "$ps1" '#{window_id}')" != "$W0" ]; assert_true $? "window: a new window, not the caller's"
 assert_eq "$(opt "$ps1" '#{@roost-launch}')" "sleep 60" "window: @roost-launch is the preset's command"
-assert_eq "$(opt "$ps1" '#{pane_current_command}')" "sleep" "window: the preset's command runs"
+# The process, not #{pane_current_command}: on Linux `sh -c 'sleep 60'` keeps
+# sh as the pane's foreground process (dash does not exec a lone command), so
+# tmux names it sh there and sleep on macOS (tests/lib.sh says the same).
+runs_sleep60() {
+  local pid; pid="$(opt "$1" '#{pane_pid}')"
+  { ps -o args= -p "$pid"; ps -A -o ppid=,args= | awk -v p="$pid" '$1 == p { $1 = ""; print }'; } 2>/dev/null \
+    | grep -q 'sleep 60$'
+}
+wait_until 10 runs_sleep60 "$ps1"; assert_true $? "window: the preset's command runs"
 rdp "$P0" spawn sleeper window
 ps2="$(pane_named sleeper | grep -vx "$ps1")"
 require_pane "$ps2" "second spawn sleeper"
@@ -684,11 +692,12 @@ assert_contains "$(sed -n 1p "$work/fzf-calls")" "--header roost do: $USERFILE:2
 : > "$USERFILE"
 
 echo "=== the popup: no fzf"
-nofzf=""
-oldifs="$IFS"; IFS=:
-for d in $PATH; do [ -x "$d/fzf" ] || nofzf="$nofzf${nofzf:+:}$d"; done
-IFS="$oldifs"
-out="$(PATH="$nofzf" "$HERE/scripts/roost-omnibar" 2>&1)"; rc=$?
+# PATH is ONLY an empty directory, so no fzf anywhere can answer (on Linux it
+# shares /usr/bin with everything else); bash is named by path, as
+# tests/test-switcher.sh does for the tier probe. The popup needs nothing from
+# PATH to reach this message.
+mkdir -p "$work/empty"
+out="$(PATH="$work/empty" "$BASH" "$HERE/scripts/roost-omnibar" 2>&1)"; rc=$?
 assert_eq "$rc|$out" "0|roost: install fzf for the omnibar; every action is also roost do" \
   "tier none: the message, and exit 0"
 
