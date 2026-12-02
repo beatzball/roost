@@ -47,6 +47,13 @@ preset sleeper  sleep 60
 preset napper   sleep 61
 EOF
 export ROOST_SOCKET="$s"
+# AGENTS.md §2: one section starts a -L NAME server (fix 1's save key). Its
+# socket must land in this run's folder, never the real /tmp/tmux-<uid>/, so
+# TMUX_TMPDIR is exported once, here, and the guard refuses the run if it is
+# not safe. Every other server in this file is -S, which it does not touch.
+export TMUX_TMPDIR="$work/tt"
+mkdir -p "$TMUX_TMPDIR"
+roost_test_tmux_named_guard
 USERFILE="$XDG_CONFIG_HOME/roost/actions"
 trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
 
@@ -889,10 +896,10 @@ echo "=== the popup on a -L server: what it saves is keyed by the NAME (fix 1)"
 # and roost keys its saves by NAME, the key `roost restore` reads. Inside a
 # popup only $TMUX names the server, and it holds the PATH. Here the folder is
 # this run's, so the path and the name differ and nothing touches a real one.
-LT="$work/tt"; mkdir -p "$LT"
+LT="$TMUX_TMPDIR"     # this run's, exported and guarded at the top
 LN=omnif
 LS="$LT/tmux-$(id -u)/$LN"
-LT1() { TMUX_TMPDIR="$LT" tmux -L "$LN" "$@"; }
+LT1() { tmux -L "$LN" "$@"; }
 LT1 -f /dev/null new-session -d -s lf -x 200 -y 50 -c "$work" 'ENV= exec /bin/sh'
 trap 'tmux -S "$LS" kill-server 2>/dev/null; tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
 [ -S "$LS" ]; assert_true $? "the -L server's socket is in this run's tmux-<uid> folder"
