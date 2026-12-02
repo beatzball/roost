@@ -7,6 +7,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A `closed` line from `roost events` now says how the pane closed, in
+  `reason` (#340): `roost close`, `roost close --force`, `exited`,
+  `kill-pane`, `kill-window`, `kill-session`, `server-gone` or
+  `unknown`. Before, it was always `""`, so a board could not tell a
+  pane closed on purpose from a crash. `exited` carries no exit
+  status: tmux does not give one. The schema stays `1`. A server that
+  still runs the old roost config writes `unknown` for most closes
+  until `prefix r` reloads it.
+
 ## [0.16.0]
 
 `roost fanout` hands one task each to several workers, waits until
