@@ -148,6 +148,16 @@ big="$(printf '%*s' "$mib" '' | tr ' ' x) (a note?)"
 assert_eq "$(rule "$big")" none "control: ...and one that ends on a question in a note is not"
 big="$(printf '%*s' "$mib" '' | tr ' ' x)${nl}Which one?"
 assert_eq "$(rule "$big")" question "a 1 MiB line above a question does not hide it"
+# BSD awk also takes quadratic time in the number of gsub matches. Use
+# many separate spaces on one line before either kind of asking reply.
+big="$(python3 -c 'import sys; sys.stdout.write("a " * (1048576 // 2))')"
+for expected in question peck; do
+  ending="Which one?"
+  [ "$expected" = peck ] && ending="$PECK"
+  a="$(ms)"; got="$(rule "$big$nl$ending")"; b="$(ms)"
+  assert_eq "$got" "$expected" "a 1 MiB line of words above a $expected does not hide it"
+  [ $((b - a)) -lt 2000 ]; assert_true $? "a 1 MiB line of words above a $expected is read in under 2 s (took $((b - a)) ms)"
+done
 
 echo "=== a turn that ends on a question is asking, with the rule as the reason"
 p1="$(new_pane)"; require_pane "$p1" p1

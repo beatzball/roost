@@ -26,9 +26,9 @@
 #             quoted lines, as the skill itself wraps it, still matches.
 #             Anywhere in the reply, not only at its end: a peck is the
 #             whole question, and an agent that adds a line under it is
-#             still waiting on the answer. It is looked for in every window
-#             of four lines, which is linear in the reply and covers the
-#             sentence wrapped at any width over 25 columns.
+#             still waiting on the answer. It is looked for in windows of up
+#             to four lines, which covers the sentence wrapped at any width
+#             over 25 columns.
 #
 #   question  a board's question test, the same steps in the same order, so a
 #             pane's badge and a board's card agree on the same reply:
@@ -76,8 +76,9 @@
 #     wherever the board can see. A note whose `(` is further back than
 #     that is no note, as it is no note to the board. A line that is only
 #     trailing marks for its last 4096 bytes is not a question;
-#   - the peck match is sub(), gsub() and index() on at most four lines at a
-#     time, all linear.
+#   - the peck match uses index() to find a possible start, then checks each
+#     line in at most four windows. The regex accepts runs of whitespace
+#     directly, avoiding BSD awk's quadratic gsub() over separate matches.
 #
 # Measured on this Mac's BSD awk: a 1 MiB line ending in spaces, `)` or `*`
 # reads in under half a second (it took 38 to 62 s before); tests/
@@ -129,25 +130,27 @@ roost_ask_rule() {
       }
       return e > 0 && substr(l, e, 1) == "?"
     }
-    # One line as the peck match reads it: no leading spaces or blockquote
-    # marks, and every run of spaces one space.
-    function flat(l) {
+    # The peck match skips leading spaces and blockquote marks on each line.
+    # The regex treats every remaining run of whitespace as one space.
+    function unquote(l) {
       sub(/^[ \t\r\f\v>]*/, "", l)
-      gsub(/[ \t\r\f\v]+/, " ", l)
       return l
     }
     BEGIN {
       W = 4096
-      peck = "Reply `defaults` to take every recommendation, or answer only the ones you want to change."
+      peck = "Reply `defaults` to take every recommendation, or answer only the ones you want to change[.]"
+      gsub(/ /, "[ \t\r\f\v]+", peck)
     }
     {
       line[NR] = $0
-      f[NR] = flat($0)
       if (!found) {
-        w = f[NR]
-        for (k = 1; k <= 3 && NR - k >= 1; k++) w = f[NR - k] " " w
-        gsub(/  +/, " ", w)
-        if (index(w, peck) > 0) found = 1
+        # Reply can be on its own line when the closing sentence wraps.
+        if (index($0, "Reply")) peck_start = NR
+        if (peck_start && NR - peck_start < 4) {
+          w = unquote($0)
+          for (k = 1; k <= 3 && NR - k >= 1; k++) w = unquote(line[NR - k]) " " w
+          if (w ~ peck) found = 1
+        }
       }
     }
     END {
