@@ -1236,7 +1236,7 @@ For an adapter or a script that badges itself. It sets the state exactly as `roo
 | field | type | meaning |
 |---|---|---|
 | `requested` | string | the state you passed |
-| `state` | string or `null` | the state as recorded (an unknown word is recorded as `idle`); `null` when nothing was recorded |
+| `state` | string or `null` | the state as recorded (an unknown word is recorded as `idle`; a `done` whose turn ends on a question is recorded as `asking`); `null` when nothing was recorded |
 | `pane` | string or `null` | the pane it was set on; `null` outside roost |
 | `recorded` | bool | the pane's state was read back and matches. `false` means the badge did not land — outside roost, or on a server or pane that is not the one you think, or a refused report (below) |
 | `refused` | string or `null` | why the report was not accepted: `"not in this pane's process tree"` when the process that ran `roost state` is not the pane's process or below it. Only the pane's own agent may report its state; a refused `done` leaves a busy badge as it is, and a refused `working` or `blocked` clears a ✅ or 💤 so it cannot stand while something claims work. `null` when the report was accepted |

@@ -1190,9 +1190,16 @@ case "${1:-up}" in
         esac
         # show-options -p: pane scope only. A format lookup would fall back to
         # a window or global @agent_state and report a badge that is not there.
-        if [ -z "$json_refused" ] \
-           && [ "$(tmux -S "$ROOST_SELF_SOCK" show-options -p -t "$TMUX_PANE" -qv @agent_state 2>/dev/null || true)" = "$json_want" ]; then
-          json_state="$json_want"; json_recorded=1
+        #
+        # A `done` the sink wrote as ❓ `asking` (#345) -- the reply this turn
+        # published ends on a question, or the agent ran `roost ask` -- was
+        # recorded too, as asking: `state` says what was written. Only for a
+        # `done`: no other request becomes asking.
+        if [ -z "$json_refused" ]; then
+          json_got="$(tmux -S "$ROOST_SELF_SOCK" show-options -p -t "$TMUX_PANE" -qv @agent_state 2>/dev/null || true)"
+          if [ "$json_got" = "$json_want" ] || { [ "$json_want" = done ] && [ "$json_got" = asking ]; }; then
+            json_state="$json_got"; json_recorded=1
+          fi
         fi
       fi
       roost_jsonout_emit state requested s "$json_requested" state z "$json_state" \

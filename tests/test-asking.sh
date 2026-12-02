@@ -319,6 +319,19 @@ assert_eq "$(opt "$p6" @agent_state)" asking "roost ask outranks a published rep
 rr as_pane "$p6" "$ROOST" state asking --json
 assert_contains "$out" '"state":"asking"' "roost state asking --json reads back asking"
 assert_contains "$out" '"recorded":true' "...recorded"
+# J3: `state done --json` that the reply turned into asking reports what
+# was written: asking, recorded.
+as_pane "$p6" "$ROOST" state working
+as_pane "$p6" "$ROOST" reply "Which port?"
+rr as_pane "$p6" "$ROOST" state done --json
+assert_eq "$(printf '%s' "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["requested"], d["state"], d["recorded"], d["refused"])')" \
+  "done asking True None" "state done --json after a question: state asking, recorded"
+assert_eq "$(opt "$p6" @agent_state)" asking "...and the pane reads asking"
+as_pane "$p6" "$ROOST" state working
+as_pane "$p6" "$ROOST" reply "Port 8080 is set."
+rr as_pane "$p6" "$ROOST" state done --json
+assert_eq "$(printf '%s' "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["requested"], d["state"], d["recorded"])')" \
+  "done done True" "control: state done --json after a plain reply: state done, recorded"
 
 echo "=== status, the status bar, the pane list"
 rr "$ROOST" status
