@@ -909,11 +909,12 @@ roost_resume__dup() {
 # new one sits in a dialog. The identity four; @agent_state; the reply, turn,
 # dialog and background options roost-agent-state and roost-unblock.sh write
 # (the set roost_unblock_pane clears when a turn is abandoned); the job the
-# hook recorded. @roost-name is KEPT: it is the person's name for the pane.
+# hook recorded; the turn's `roost ask` mark (#345), which belonged to the old
+# agent's turn. @roost-name is KEPT: it is the person's name for the pane.
 # @agent_since and @roost-turn-reserved are kept too: the badge's stamp, and a
 # turn number already promised to a `send` (roost-record.sh, line "the release
 # writes @roost-turn-reserved"), are not the old process's to take away.
-ROOST_RESUME_CLEAR="@roost-session @roost-cwd @roost-harness @roost-transcript-path @agent_state @roost-reply @roost-reply-turn @roost-transcript @roost-blocked-on @roost-stop-swallowed @roost-dialog @roost-answered @roost-answer-nonce @roost-background @roost-background-types @roost-background-session @roost-agent-job"
+ROOST_RESUME_CLEAR="@roost-session @roost-cwd @roost-harness @roost-transcript-path @agent_state @roost-reply @roost-reply-turn @roost-transcript @roost-blocked-on @roost-stop-swallowed @roost-dialog @roost-answered @roost-answer-nonce @roost-background @roost-background-types @roost-background-session @roost-agent-job @roost-ask"
 
 # roost_resume__record_get FILE -> ROOST_RESUME_V, the first line of one
 # record file, cleaned; empty when it is missing or holds a control byte.

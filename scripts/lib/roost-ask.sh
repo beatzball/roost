@@ -1,0 +1,154 @@
+# roost-ask.sh — does a turn's kept reply wait on the person? (#345)
+#
+# Sourced by scripts/roost-agent-state (the Stop, where a Claude or codex turn
+# ends) and by bin/roost (`roost reply`, which the opencode, copilot and pi
+# adapters call just before `roost state done`). One copy, so the two places a
+# turn can end cannot read the same reply two ways.
+#
+# TWO RULES, tried in this order. The first that matches names the reason the
+# pane reads ❓ `asking`, and that word is the `reason` of its `roost events`
+# line. Nothing else from the reply leaves this file: never the question text.
+#
+#   peck      the reply holds the peck's fixed closing line,
+#
+#               Reply `defaults` to take every recommendation, or answer
+#               only the ones you want to change.
+#
+#             (the airig peck skill's last line). A peck asks its questions
+#             as a numbered list and ends on that sentence, which ends in a
+#             full stop, so the question rule below can never see one: its
+#             questions are list items and its last line is no question.
+#             The match is on the exact sentence, backticks included, after
+#             two things a renderer or a model changes without changing the
+#             words: a leading blockquote mark (`> `, as the skill writes
+#             it) is dropped from each line, and any run of spaces, tabs and
+#             line ends is one space -- so the sentence wrapped over two
+#             quoted lines, as the skill itself wraps it, still matches.
+#             Anywhere in the reply, not only at its end: a peck is the
+#             whole question, and an agent that adds a line under it is
+#             still waiting on the answer. It is looked for in every window
+#             of four lines, which is linear in the reply and covers the
+#             sentence wrapped at any width over 25 columns.
+#
+#   question  a board's question test, the same steps in the same order, so a
+#             pane's badge and a board's card agree on the same reply:
+#
+#               1. drop blank lines at the end;
+#               2. while the last lines are list items (after any indent,
+#                  `- `, `* `, or a number and `. `), drop them, with the
+#                  blank lines between them;
+#               3. if the last line ends in a note in round brackets
+#                  (brackets inside it balance; only spaces, `*` or `_` may
+#                  follow it), drop the note, and the line too when nothing
+#                  but spaces is left;
+#               4. the reply ends on a question when the last line that is
+#                  not blank, with trailing spaces and `*`, `_`, `)` and `` ` ``
+#                  removed, ends with `?`.
+#
+#             A question that is a list item, or that sits inside the dropped
+#             note, does not count. One pass from the end, no pattern that can
+#             backtrack, so no reply can stall the hook that runs this.
+#
+# WHERE THE PORT DIFFERS FROM THE BOARD, both decided on purpose:
+#
+#   - The whole kept reply is read. The board reads the last 400 characters
+#     of a reply. The two answers differ only when the lines the test walks
+#     past (a trailing list, a note) are longer than that, and there the
+#     whole reply gives the right answer: a question above a long list is
+#     still the question. A board that reads roost's state takes roost's
+#     answer.
+#   - Bytes, in the C locale, not characters. Every mark the test looks for
+#     is ASCII, and no byte of a UTF-8 multi-byte character is ASCII, so the
+#     two agree on every reply but one ending in a non-ASCII space (a
+#     no-break space after the `?`, say), which the board counts as a space
+#     and this does not. Such a reply reads `done` here.
+#
+# ONE PROCESS. awk, which every machine roost runs on has (BSD awk, mawk,
+# gawk and busybox were all fine with this program: it uses no extension).
+# Not python3, which is not a runtime dependency (scripts/roost-doctor
+# records that decision), and not bash itself, whose loops over a long line
+# one character at a time are slow on bash 3.2. It runs once per turn end,
+# never on the PostToolUse hot path.
+
+# roost_ask_rule TEXT -> ROOST_ASK_RULE: `peck`, `question` or "". SETS rather
+# than prints, the roost_record_root shape. Always returns 0: a reply that
+# cannot be read is a reply that does not ask, and the hook that calls this
+# must never fail because of it.
+roost_ask_rule() {
+  ROOST_ASK_RULE=""
+  [ -n "${1:-}" ] || return 0
+  ROOST_ASK_RULE="$(printf '%s' "$1" | LC_ALL=C awk '
+    function sp(c) { return c == " " || c == "\t" || c == "\r" || c == "\f" || c == "\v" }
+    function blank(l,   i) {
+      for (i = 1; i <= length(l); i++) if (!sp(substr(l, i, 1))) return 0
+      return 1
+    }
+    # A list item: after any indent, "- ", "* ", or digits then ". ".
+    function listitem(l,   i, j, c) {
+      i = 1
+      while (i <= length(l) && sp(substr(l, i, 1))) i++
+      c = substr(l, i, 2)
+      if (c == "- " || c == "* ") return 1
+      j = i
+      while (j <= length(l) && index("0123456789", substr(l, j, 1)) > 0) j++
+      return j > i && substr(l, j, 2) == ". "
+    }
+    # The line without a note in round brackets at its end, which may be
+    # followed by spaces, * or _. Brackets that do not balance are no note.
+    # One backward scan.
+    function dropnote(l,   e, i, c, d) {
+      e = length(l)
+      while (e > 0 && (sp(substr(l, e, 1)) || substr(l, e, 1) == "*" || substr(l, e, 1) == "_")) e--
+      if (substr(l, e, 1) != ")") return l
+      d = 0
+      for (i = e; i >= 1; i--) {
+        c = substr(l, i, 1)
+        if (c == ")") d++
+        else if (c == "(") { d--; if (d == 0) return substr(l, 1, i - 1) }
+      }
+      return l
+    }
+    function endsq(l,   e, c) {
+      e = length(l)
+      while (e > 0) {
+        c = substr(l, e, 1)
+        if (!(sp(c) || c == "*" || c == "_" || c == ")" || c == "`")) break
+        e--
+      }
+      return e > 0 && substr(l, e, 1) == "?"
+    }
+    # One line as the peck match reads it: no leading spaces or blockquote
+    # marks, and every run of spaces one space.
+    function flat(l) {
+      sub(/^[ \t\r\f\v>]*/, "", l)
+      gsub(/[ \t\r\f\v]+/, " ", l)
+      return l
+    }
+    BEGIN {
+      peck = "Reply `defaults` to take every recommendation, or answer only the ones you want to change."
+    }
+    {
+      line[NR] = $0
+      f[NR] = flat($0)
+      if (!found) {
+        w = f[NR]
+        for (k = 1; k <= 3 && NR - k >= 1; k++) w = f[NR - k] " " w
+        gsub(/  +/, " ", w)
+        if (index(w, peck) > 0) found = 1
+      }
+    }
+    END {
+      if (found) { print "peck"; exit }
+      step = "list"
+      for (i = NR; i >= 1; i--) {
+        l = line[i]
+        if (blank(l)) continue
+        if (step == "list") { if (listitem(l)) continue; step = "note" }
+        if (step == "note") { step = "last"; l = dropnote(l); if (blank(l)) continue }
+        if (endsq(l)) print "question"
+        exit
+      }
+    }' 2>/dev/null)" || ROOST_ASK_RULE=""
+  case "$ROOST_ASK_RULE" in peck|question) ;; *) ROOST_ASK_RULE="" ;; esac
+  return 0
+}

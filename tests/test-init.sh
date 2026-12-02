@@ -21,6 +21,7 @@ assert_contains "$(cat "$conf")" 'set -g @roost-glyph-working "⏳"' "writes wor
 assert_contains "$(cat "$conf")" 'set -g @roost-glyph-done    "✅"' "writes done glyph with the right value"
 assert_contains "$(cat "$conf")" 'set -g @roost-glyph-idle    "💤"' "writes idle glyph with the right value"
 assert_contains "$(cat "$conf")" 'set -g @roost-glyph-background "🔄"' "writes the background glyph (#193) with the right value"
+assert_contains "$(cat "$conf")" 'set -g @roost-glyph-asking  "❓"' "writes the asking glyph (#345) with the right value"
 
 # the wedge must be written as real UTF-8 bytes, not a literal \u escape
 # (bash 3.2 printf has no \u; a regression would silently corrupt the bar).
@@ -43,6 +44,8 @@ case "$(grep '@roost-glyph-blocked' "$conf2")" in
 esac
 # The background glyph (#193) is the nerd set's own, U+F1DA, as bytes.
 assert_contains "$(cat "$conf2")" "$(printf 'set -g @roost-glyph-background "\xef\x87\x9a"')" "the nerd set writes its own background glyph, U+F1DA"
+# The asking glyph (#345) is the nerd set's own too, U+F059, as bytes.
+assert_contains "$(cat "$conf2")" "$(printf 'set -g @roost-glyph-asking  "\xef\x81\x99"')" "the nerd set writes its own asking glyph, U+F059"
 rm -rf "$cfg2"
 
 # idempotent + backup: second run backs up the first

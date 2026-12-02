@@ -75,7 +75,7 @@ state_set() {
 }
 
 rows() {
-  local now ge gb gw gg gd gi raw filter agents color
+  local now ge gb gw gg gd ga gi raw filter agents color
   now="$(date +%s)"
   filter="$(state_get filter)"; [ -n "$filter" ] || filter=all
   agents="$(state_get agents)"; [ -n "$agents" ] || agents=0
@@ -89,6 +89,7 @@ rows() {
   gw="$(tmx show-options -gqv @roost-glyph-working 2>/dev/null)"; [ -n "$gw" ] || gw="⏳"
   gg="$(tmx show-options -gqv @roost-glyph-background 2>/dev/null)"; [ -n "$gg" ] || gg="🔄"
   gd="$(tmx show-options -gqv @roost-glyph-done    2>/dev/null)"; [ -n "$gd" ] || gd="✅"
+  ga="$(tmx show-options -gqv @roost-glyph-asking  2>/dev/null)"; [ -n "$ga" ] || ga="❓"
   gi="$(tmx show-options -gqv @roost-glyph-idle    2>/dev/null)"; [ -n "$gi" ] || gi="💤"
 
   # list-panes -a does NOT return panes in display order (observed %0 %2 %1), so
@@ -131,7 +132,7 @@ rows() {
   # Two passes, because a header depends on what is VISIBLE, not on what
   # exists: under a filter, a window showing one of its three panes is one flat
   # row, and a session showing nothing gets no header at all.
-  printf '%s\n' "$raw" | awk -F'\t' -v now="$now" -v ge="$ge" -v gb="$gb" -v gw="$gw" -v gg="$gg" -v gd="$gd" -v gi="$gi" \
+  printf '%s\n' "$raw" | awk -F'\t' -v now="$now" -v ge="$ge" -v gb="$gb" -v gw="$gw" -v gg="$gg" -v gd="$gd" -v ga="$ga" -v gi="$gi" \
       -v filter="$filter" -v agents="$agents" -v color="$color" '
     function glyph(s) {
       if (s == "error")   return ge
@@ -139,6 +140,7 @@ rows() {
       if (s == "working") return gw
       if (s == "background") return gg
       if (s == "done")    return gd
+      if (s == "asking")  return ga
       return gi
     }
     # The 16 basic colours, not #rrggbb: they follow the terminal theme, and a
@@ -153,13 +155,17 @@ rows() {
       # Cyan: still busy, and not the yellow of an agent mid-turn.
       if (s == "background") return "\033[36m" text "\033[0m"
       if (s == "done")    return "\033[32m" text "\033[0m"
+      # Blue: the turn is over, like done, and it waits on you (#345).
+      if (s == "asking")  return "\033[34m" text "\033[0m"
       return "\033[2m" text "\033[0m"
     }
     function bold(text) { return color ? "\033[1m" text "\033[0m" : text }
     function visible(st) {
       # A pane with no state is a plain shell, not an agent.
       if (agents == "1" && st == "") return 0
-      if (filter == "needs"   && st != "blocked" && st != "error") return 0
+      # "Needs you": a dialog, a failed turn, or a turn that ended on a
+      # question to you (#345).
+      if (filter == "needs"   && st != "blocked" && st != "error" && st != "asking") return 0
       if (filter == "working" && st != "working") return 0
       if (filter == "done"    && st != "done")    return 0
       return 1

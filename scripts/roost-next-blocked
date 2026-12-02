@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# roost-next-blocked — select the first pane that needs you: error, else blocked.
+# roost-next-blocked — select the first pane that needs you: error, else
+# blocked, else asking.
 #
 # Bound to `prefix + b`. State lives on the pane, so jumping to the window is
 # not enough: a window can hold several agents and only one of them is stuck.
@@ -11,12 +12,14 @@ tmx() {
 }
 
 # error takes priority over blocked, matching urgency order everywhere else
-# in the codebase (error blocked working done idle) — both states need you,
-# but an errored agent needs you first.
+# in the codebase (error blocked asking working done idle) — both states need
+# you, but an errored agent needs you first. An asking pane (#345) needs you
+# too, but it is not stuck: its turn ended on a question, so it comes last.
 hit="$(tmx list-panes -a -F '#{@agent_state} #{window_id} #{pane_id}' 2>/dev/null | awk '
   $1 == "error"   && !e { e = $2 OFS $3 }
   $1 == "blocked" && !b { b = $2 OFS $3 }
-  END { if (e) print e; else if (b) print b }
+  $1 == "asking"  && !a { a = $2 OFS $3 }
+  END { if (e) print e; else if (b) print b; else if (a) print a }
 ')"
 [ -n "$hit" ] || exit 0
 

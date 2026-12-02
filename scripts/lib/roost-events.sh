@@ -307,7 +307,7 @@ roost_events_line() {
 # roost_events_arm SOCKET PANE PREV STATE PERMISSION_REQUEST_HOOK STOP_WHILE_BLOCKED [FILED]
 #
 # FILED is the number of a turn this call has ALREADY written, which the line
-# then names (roost_events__turn says why only done and idle can tell that by
+# then names (roost_events__turn says why only done, asking and idle can tell that by
 # themselves). Empty, or not given, for every other caller.
 roost_events_arm() {
   ROOST_EVENTS__SOCK="$1" ROOST_EVENTS__PANE="$2" ROOST_EVENTS__PREV="$3"
@@ -393,9 +393,13 @@ roost_events__fire() {
     case "$to" in
       blocked) reason="$on" ;;
       error) reason="$why" ;;
+      # Which rule made the pane ask (#345): the hook sets the word before it
+      # exits. Only the three fixed words are written, never the question.
+      asking)
+        case "${ROOST_EVENTS__ASK:-}" in peck|question|ask) reason="$ROOST_EVENTS__ASK" ;; esac ;;
     esac
   fi
-  case "$from" in blocked|working|done|error|idle) ;; *) from="" ;; esac
+  case "$from" in blocked|working|done|asking|error|idle) ;; *) from="" ;; esac
 
   roost_events__turn "$boot" "$ROOST_EVENTS__PANE" "$to"
   turn="$ROOST_EVENTS_TURN"
@@ -444,7 +448,7 @@ roost_events__turn() {
     ''|*[!0-9]*) ;;
     *) ROOST_EVENTS_TURN="$ROOST_EVENTS__FILED"; return 0 ;;
   esac
-  if [ "$3" = done ] || [ "$3" = idle ]; then
+  if [ "$3" = done ] || [ "$3" = asking ] || [ "$3" = idle ]; then
     case "${ROOST_RECORD_TURN:-}" in
       ''|*[!0-9]*) ;;
       *) ROOST_EVENTS_TURN="$ROOST_RECORD_TURN"; return 0 ;;
@@ -652,7 +656,7 @@ roost_events__reconcile() {
       case "$ROOST_EVENTS_LIVE" in *" $pane "*) continue ;; esac
     fi
     roost_events__shape "$boot" "$pane" "$window" || continue
-    case "$from" in blocked|working|done|error|idle) ;; *) from="" ;; esac
+    case "$from" in blocked|working|done|asking|error|idle) ;; *) from="" ;; esac
     roost_events_line "$(date +%s)" "$boot" "$pane" "$window" "$session" \
       closed "$from" "" "" "" || continue
     roost_events_write "$ROOST_EVENTS_LINE" nocreate

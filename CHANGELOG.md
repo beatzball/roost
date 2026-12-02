@@ -7,6 +7,25 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A pane whose turn ends on a question to you now reads ❓ `asking`,
+  not ✅ `done` (#345). It does when the reply's last line ends in `?`
+  (a trailing list and a note in brackets are skipped, so a question in
+  a list does not count), when the reply holds a peck's closing line,
+  or when the agent ran the new `roost ask` in that turn; `roost ask
+  --clear` takes the mark off. The badge shows on the pane border, the
+  tab, the status bar, `prefix a` (the "needs you" filter keeps it),
+  `prefix b` and `roost status`, with a glyph in each glyph set
+  (`@roost-glyph-asking`). `wait-done` returns at once with exit 6 and
+  outcome `asking`; `fanout wait` returns early with exit 6 and names
+  each asking worker; `send --when-idle` sends to it at once. `roost
+  events` writes a `state` line with `to: "asking"` and the rule as
+  `reason` (`question`, `peck` or `ask`), never the question. The next
+  turn clears it. **A script that checks for `done` in `status --json`
+  or `roost events` now also sees `asking`**, for a turn that ended on
+  a question: treat it as finished and waiting on a person.
+
 ## [0.16.0]
 
 `roost fanout` hands one task each to several workers, waits until
