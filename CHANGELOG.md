@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `roost events` includes nullable `exit_status` and `exit_signal` fields on
+  `closed` lines (#360). With tmux 3.3 or later and the current roost config
+  loaded, commands started by roost report their exit code or signal name
+  under `reason: "exited"`. The schema stays `1`.
+
 ## [0.19.0]
 
 A pane whose turn ends on a question now shows ❓ `asking`, not ✅

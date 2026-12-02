@@ -27,6 +27,8 @@
 #                     line, a value roost_events__why_ok accepts
 #   events/why/BOOT.N.seen  when a close check first found pane N gone with
 #                     no evidence: epoch seconds, one line
+#   events/why/BOOT.N.exit  status and signal of a pane the reap hook removed
+#                     (#360), kept until its closed line is written
 #
 # A CURSOR is "GEN:SEGMENT:OFFSET" — the byte offset in that segment just past
 # the line it was printed with. `--since` starts reading there. Nothing stored
@@ -249,7 +251,7 @@ roost_events__plain() {
   return 0
 }
 
-# roost_events_line TS SERVER PANE WINDOW SESSION_ID EVENT FROM TO TURN REASON
+# roost_events_line TS SERVER PANE WINDOW SESSION_ID EVENT FROM TO TURN REASON [EXIT]
 #   -> ROOST_EVENTS_LINE, one JSON object with no newline; 1 when it cannot be
 #   built under ROOST_EVENTS_LINE_MAX.
 #
@@ -260,13 +262,31 @@ roost_events__plain() {
 # name, and this is the harness's own session id, read from @roost-session. REASON is cut to 160 bytes, then
 # to 40, then dropped, until the line fits: a line past PIPE_BUF could be torn
 # by a racing writer, and a shorter reason is the cheaper loss.
+# EXIT is the reap hook's xSTATUS:SIGNAL evidence, used only on exited
+# closed lines. Both exit fields default to null on every closed line.
 roost_events_line() {
   local LC_ALL=C ts="$1" server="$2" pane="$3" window="$4" session="$5"
   local event="$6" from="$7" to="$8" turn="$9" reason="${10}"
-  local cut j_from j_to j_session j_reason j_turn j_pane j_window doc
+  local cut j_from j_to j_session j_reason j_turn j_pane j_window doc extra=""
+  local exit_evidence="${11:-}" status=null signal=null raw
   ROOST_EVENTS_LINE=""
   case "$ts" in ''|*[!0-9]*) return 1 ;; esac
   case "$turn" in ''|*[!0-9]*|0*) j_turn=null ;; *) j_turn="$turn" ;; esac
+  if [ "$event" = closed ]; then
+    if [ "$reason" = exited ] && roost_events__exit_ok "$exit_evidence"; then
+      raw="${exit_evidence#*:}"
+      if [ -n "$raw" ]; then
+        case "$raw" in *[!0-9]*) ;; *) raw="$(kill -l "$raw" 2>/dev/null || true)" ;; esac
+        raw="$(printf '%s' "$raw" | tr '[:lower:]' '[:upper:]')"
+        raw="${raw#SIG}"
+        if [[ "$raw" =~ ^[A-Z][A-Z0-9+-]*$ ]]; then signal="\"$raw\""; fi
+      else
+        raw="${exit_evidence%%:*}"
+        status="${raw#x}"; status="${status:-null}"
+      fi
+    fi
+    extra=",\"exit_status\":$status,\"exit_signal\":$signal"
+  fi
   for cut in 160 40 0; do
     reason="${reason:0:$cut}"
     if roost_events__plain "$server$pane$window$session$event$from$to$reason"; then
@@ -276,7 +296,7 @@ roost_events_line() {
       j_reason="\"$reason\""
       j_pane=null; [ -z "$pane" ] || j_pane="\"$pane\""
       j_window=null; [ -z "$window" ] || j_window="\"$window\""
-      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":\"$server\",\"pane\":$j_pane,\"window\":$j_window,\"session_id\":$j_session,\"event\":\"$event\",\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":$j_reason}"
+      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":\"$server\",\"pane\":$j_pane,\"window\":$j_window,\"session_id\":$j_session,\"event\":\"$event\",\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":$j_reason$extra}"
     else
       # Only the reason can need this in practice — every other field is
       # checked to a plain shape before it gets here — but all of them go
@@ -288,7 +308,7 @@ roost_events_line() {
       j_to=null; [ -z "$to" ] || j_to="${ROOST_JSONOUT_STR[6]}"
       j_pane=null; [ -z "$pane" ] || j_pane="${ROOST_JSONOUT_STR[1]}"
       j_window=null; [ -z "$window" ] || j_window="${ROOST_JSONOUT_STR[2]}"
-      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":${ROOST_JSONOUT_STR[0]},\"pane\":$j_pane,\"window\":$j_window,\"session_id\":$j_session,\"event\":${ROOST_JSONOUT_STR[4]},\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":${ROOST_JSONOUT_STR[7]}}"
+      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":${ROOST_JSONOUT_STR[0]},\"pane\":$j_pane,\"window\":$j_window,\"session_id\":$j_session,\"event\":${ROOST_JSONOUT_STR[4]},\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":${ROOST_JSONOUT_STR[7]}$extra}"
     fi
     if [ "${#doc}" -le "$ROOST_EVENTS_LINE_MAX" ]; then
       ROOST_EVENTS_LINE="$doc"
@@ -616,16 +636,17 @@ roost_events_unblocked() {
 #                          it once it has been seen gone ROOST_EVENTS_GRACE
 #                          seconds (see the loop in roost_events__reconcile)
 #
-# roost never knows an exit status here: with remain-on-exit off (the
-# default) pane-exited's formats name another pane, and #{pane_dead_status}
-# and #{pane_dead_signal} are empty (measured on 3.4 and 3.6). So `exited` is
-# all it says.
+# With remain-on-exit off (the default) pane-exited's formats name another
+# pane, and #{pane_dead_status} and #{pane_dead_signal} are empty (measured
+# on 3.4 and 3.6). A roost command pane with the reap hook instead supplies
+# EXIT after the hook has removed it. That evidence wins over the kill
+# difference, but an explicit roost close intent still comes first.
 #
 # EXITED is cut at 64 bytes in the server, so its last word may be a cut id
 # (%90 from %905): when the list is that long, the last word is dropped. A
 # dropped exit reads unknown, never another pane's exit.
 roost_events_reconcile() {
-  local sock="$1" boot="$2" known="${3:-}" dir lock k=""
+  local sock="$1" boot="$2" known="${3:-}" reaped="${8:-}" dir lock k=""
   roost_events_dir
   dir="$ROOST_EVENTS_DIR"
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
@@ -634,6 +655,19 @@ roost_events_reconcile() {
   case "${boot%%-*}${boot#*-}" in ''|*[!0-9]*) return 0 ;; esac
   case "$known" in %[0-9]*) ;; *) known="" ;; esac
   case "${known#%}" in *[!0-9]*) known="" ;; esac
+  # The reap hook has finished the kill before it invokes us. Confirm the
+  # pane is gone before persisting its status, so a live pane can never
+  # carry stale evidence across respawn-pane on this boot. Leave the status
+  # for any other reconcile that takes the lock first or next.
+  if [ -n "$known" ] && roost_events__exit_ok "$reaped"; then
+    roost_events__panes "$sock" "$boot"
+    case "$ROOST_EVENTS_SERVER" in answered|gone) ;; *) return 0 ;; esac
+    case "$ROOST_EVENTS_LIVE" in *" $known "*) return 0 ;; esac
+    roost_events__why_dir "$dir" &&
+      roost_events__create "$dir/why/$boot.${known#%}.exit" "$reaped"$'\n' || true
+  else
+    reaped=""
+  fi
   roost_events__evidence "${4:-}" "${5:-}" "${6:-}" "${7:-}"
   lock="$dir/.reconcile"
   if ! mkdir "$lock" 2>/dev/null; then
@@ -656,7 +690,7 @@ roost_events_reconcile() {
       done
     fi
   fi
-  roost_events__reconcile "$sock" "$boot" "$known" "$dir"
+  roost_events__reconcile "$sock" "$boot" "$known" "$dir" "$reaped"
   rmdir "$lock" 2>/dev/null
   return 0
 }
@@ -724,12 +758,20 @@ roost_events__why_ok() {
   return 1
 }
 
+# roost_events__exit_ok TOKEN -> 0 for the reap hook's xSTATUS:SIGNAL format.
+roost_events__exit_ok() {
+  local LC_ALL=C
+  [[ "$1" =~ ^x(0|[1-9][0-9]{0,2})?:[a-zA-Z0-9+-]{0,24}$ ]]
+}
+
 # roost_events__why_name NAME -> 0 when NAME is a file name this lib writes in
-# why/: BOOT.N (an intent or evidence) or BOOT.N.seen (when a run first saw
-# the pane gone), BOOT being DIGITS-DIGITS and N digits. Nothing else in why/
-# is roost's, so nothing else is ever removed from it.
+# why/: BOOT.N (an intent or evidence), BOOT.N.exit (status), or BOOT.N.seen
+# (when a run first saw the pane gone), BOOT being DIGITS-DIGITS and N
+# digits. Nothing else in why/ is roost's, so nothing else is ever removed
+# from it.
 roost_events__why_name() {
   local LC_ALL=C n="${1%.seen}" b p
+  [ "$n" != "$1" ] || n="${1%.exit}"
   b="${n%.*}"; p="${n##*.}"
   [ "$b" != "$n" ] || return 1
   case "$b" in [0-9]*-[0-9]*) ;; *) return 1 ;; esac
@@ -804,7 +846,7 @@ roost_events_close_unintent() {
 
 roost_events__reconcile() {
   local sock="$1" boot="$2" known="$3" dir="$4" s cand pane window from session rest why whyf
-  local seen now="" grace
+  local seen now="" grace reaped="${5:-}" exit_evidence
   grace="${ROOST_EVENTS_GRACE:-10}"
   case "$grace" in ''|*[!0-9]*) grace=10 ;; esac
   [ "${#grace}" -le 6 ] || grace=10
@@ -882,6 +924,15 @@ roost_events__reconcile() {
       IFS= read -r why < "$whyf" 2>/dev/null || true
       roost_events__why_ok "$why" || why=""
     fi
+    exit_evidence=""
+    if [ -f "$whyf.exit" ]; then
+      IFS= read -r exit_evidence < "$whyf.exit" 2>/dev/null || true
+    elif [ "$pane" = "$known" ]; then
+      exit_evidence="$reaped"
+    fi
+    if roost_events__exit_ok "$exit_evidence"; then
+      case "$why" in 'roost close'|'roost close --force') ;; *) why=exited ;; esac
+    fi
     if [ -z "$why" ] && [ -n "$ROOST_EVENTS__KIND" ]; then
       case "$ROOST_EVENTS__KILLED" in *" $pane "*) why="$ROOST_EVENTS__KIND" ;; esac
     fi
@@ -931,9 +982,9 @@ roost_events__reconcile() {
       fi
     fi
     roost_events_line "$(date +%s)" "$boot" "$pane" "$window" "$session" \
-      closed "$from" "" "" "$why" || continue
+      closed "$from" "" "" "$why" "$exit_evidence" || continue
     roost_events_write "$ROOST_EVENTS_LINE" nocreate
-    rm -f "$whyf" "$whyf.seen" 2>/dev/null
+    rm -f "$whyf" "$whyf.seen" "$whyf.exit" 2>/dev/null
   done <<EOF
 $cand
 EOF

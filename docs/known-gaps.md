@@ -2731,16 +2731,20 @@ The codex entry above is a third case, and there the refusal was built.
 `roost events` is new, so nothing that worked before is at risk. These are the
 places a reader of the log can still be wrong. Severity is stated on each.
 
-- **A server that stops writes no `closed` lines. Low.** `kill-server`, or a
+- **A server stopping can lose `closed` lines. Low.** `kill-server`, or a
   server that dies, runs no tmux hook, so nothing is left to ask which panes
   went. Closing the LAST session is the same case, because the server exits
-  with it: measured with a `run-shell -b` logger on all four close hooks, tmux
-  3.6 ran no hook job at all, whether the session was killed or its only
-  pane's program exited; tmux 3.4 ran `session-closed` for a kill and nothing
-  for an exit. A reader learns it from `--follow` ending, which it does when
-  its server stops. Closing it: a `closed` line for each open pane of the old
+  with it for ordinary exits. With a `run-shell -b` logger on all four close
+  hooks, tmux 3.6 ran no hook job at all, whether the session was killed or
+  its only pane's program exited. tmux 3.4 ran `session-closed` for a kill
+  and nothing for an exit. A reader learns it from `--follow` ending, which
+  it does when its server stops. Closing it: a `closed` line for each open pane of the old
   boot, written the next time anything reads or writes the log and finds that
   boot gone (roost_record_liveness already answers the question).
+  The #360 reap hook schedules an explicit reconcile after removal. In a
+  last-pane probe tmux 3.4 wrote the exit status. On 3.6 shutdown beat the
+  job. On both versions a reconcile from a preceding kill could see the
+  server go first and report `server-gone` with null exit fields.
 - **A pane whose lines have rotated out gets no `closed` line. Low.** The
   close check takes its candidates from the lines still kept, so an agent
   pane that stays `done` while the rest of the fleet writes more than

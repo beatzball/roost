@@ -1509,11 +1509,16 @@ roost_revive() {
     fi
     clear=()
     for o in $ROOST_RESUME_CLEAR; do clear+=(set-option -pu -t "$pane" "$o" ';'); done
+    # A roost command pane may have the reap hook's empty banner. Hand its
+    # remain-on-exit options back to resume, with the normal failed-exit
+    # banner. Leave format overrides on other panes alone.
+    local reap_test='#{==:#{@roost-reap},1}' reap_clear
+    reap_clear="set-option -pqu -t $pane @roost-reap ; set-option -pqu -t $pane remain-on-exit-format"
     # One tmux call for all of them; the list ends in a no-op so the last `;`
     # has a command after it.
     rc=0
     if [ -n "$RW_STABLE_ID" ]; then
-      command="${clear[*]} set-option -p -t $pane remain-on-exit failed ; respawn-pane -k -t $pane $launch"
+      command="${clear[*]} set-option -p -t $pane remain-on-exit failed ; if-shell -F -t $pane '$reap_test' '$reap_clear' ; respawn-pane -k -t $pane $launch"
       if ! roost_target_action "$command" roost_resume__t; then
         if ! roost_target_matches; then
           if [ -n "$ROOST_RESUME_PST" ]; then roost_resume__pend_back ""; fi
@@ -1526,7 +1531,8 @@ roost_revive() {
       roost_resume__t "${clear[@]}" display -p -t "$pane" '' >/dev/null 2>&1 || true
       # Its own call, as restore sets it: a tmux that refuses `failed`
       # refuses only this, and the resume still runs, without the net.
-      roost_resume__t set-option -p -t "$pane" remain-on-exit failed 2>/dev/null || true
+      roost_resume__t set-option -p -t "$pane" remain-on-exit failed \; \
+        if-shell -F -t "$pane" "$reap_test" "$reap_clear" 2>/dev/null || true
       roost_resume__t respawn-pane -k -t "$pane" -c "$dir" "${argv[@]}" 2>/dev/null || rc=1
     fi
     if [ "$rc" != 0 ]; then

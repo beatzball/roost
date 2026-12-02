@@ -1,6 +1,6 @@
 #!/bin/sh
 # roost-pane-shell — start what a roost pane runs, with roost's shim directory
-# first on PATH (#58).
+# first on PATH when wiring is on (#58).
 #
 # Two callers:
 #   - the server's `default-command`, set by `roost wiring apply`. No arguments:
@@ -21,7 +21,40 @@
 # docs/airig/specs/2026-09-15-roost-owned-settings-design.md). The shell's own
 # startup files run AFTER this, and M2 measured where the directory lands once
 # they have: in front of claude's install directory in every shell tried.
-shims=$(CDPATH= cd -P -- "$(dirname -- "$0")/../shims" 2>/dev/null && pwd -P)
+#
+# For an explicit roost command the launcher is the pane's process until
+# exec. Arm the reap hook here (#360), before even a one-shot command can
+# end. Check the live hook capability and the pane's PID together so an old
+# config or a pane that has since been respawned cannot be armed by this call.
+# An effective user setting of on or failed keeps its native handling.
+reap=${ROOST_PANE_REAP:-}
+unset ROOST_PANE_REAP
+shell=${SHELL:-/bin/sh}
+case "$reap" in
+  plain|wired)
+    socket=${TMUX%,*}
+    socket=${socket%,*}
+    pane=${TMUX_PANE#%}
+    case "$pane" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$TMUX_PANE" = "%$pane" ] && [ -n "$socket" ]; then
+          hook_ready='#{&&:#{==:#{@roost-reap-supported},1},#{m:*@roost-reap-evidence*,#{pane-died[98]}}}'
+          pane_ready="#{&&:#{==:#{pane_pid},$$},#{==:#{remain-on-exit},off}}"
+          native_shell=$(tmux -S "$socket" if-shell -F -t "$TMUX_PANE" \
+            "#{&&:$hook_ready,$pane_ready}" \
+            "set-option -p -t %$pane @roost-reap 1 ; set-option -p -t %$pane remain-on-exit-format '' ; set-option -p -t %$pane remain-on-exit on" \
+            \; display-message -p -t "$TMUX_PANE" '#{default-shell}' 2>/dev/null)
+          [ "$reap" = plain ] && [ -n "$native_shell" ] && shell=$native_shell
+        fi
+        ;;
+    esac
+    ;;
+esac
+shims=
+if [ "$reap" != plain ]; then
+  shims=$(CDPATH= cd -P -- "$(dirname -- "$0")/../shims" 2>/dev/null && pwd -P)
+fi
 # Prepended unless it is already FIRST. A pane started by an agent in a wired
 # pane inherits a PATH that already begins with it, and each nesting level
 # used to add another copy. "Already somewhere on PATH" is not enough to skip:
@@ -34,7 +67,6 @@ if [ -n "$shims" ]; then
   export PATH
 fi
 
-shell=${SHELL:-/bin/sh}
 case $# in
   0) exec "$shell" -l ;;
   1) exec "$shell" -c "$1" ;;
