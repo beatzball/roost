@@ -307,7 +307,7 @@ rdp "$P0" open "$work/nope.md"
 assert_eq "$rc" 2 "open of a file that does not exist exits 2"
 
 echo "=== move: join, break, window, session"
-PJ="$(T new-window -d -P -F '#{pane_id}' 'exec sleep 600')"
+PJ="$(T new-window -d -P -F '#{pane_id}' -t main: 'exec sleep 600')"
 require_pane "$PJ" "the pane to move"
 rdp "$P0" move join "$PJ"
 assert_eq "$rc" 0 "move join exits 0"
@@ -322,7 +322,7 @@ rdp "$P0" move break "$PJ"
 assert_eq "$rc" 0 "move break exits 0"
 [ "$(opt "$PJ" '#{window_id}')" != "$W0" ]; assert_true $? "break: the pane left the caller's window"
 assert_eq "$(opt "$PJ" '#{window_panes}')" 1 "break: it is alone in its new window"
-P3="$(T new-window -d -P -F '#{pane_id}' 'exec sleep 600')"
+P3="$(T new-window -d -P -F '#{pane_id}' -t main: 'exec sleep 600')"
 W3="$(opt "$P3" '#{window_id}')"
 rdp "$P0" move window "$PJ" "$W3"
 assert_eq "$rc" 0 "move window exits 0"
@@ -372,7 +372,7 @@ settled() { T capture-pane -p -t "$1" 2>/dev/null | grep -q READY && [ "$(state 
 # agent_win TAG -> %N of a new window whose pane IS the stand-in.
 agent_win() {
   local p
-  p="$(T new-window -d -P -F '#{pane_id}' "exec /bin/sh $work/agent $1")"
+  p="$(T new-window -d -P -F '#{pane_id}' -t main: "exec /bin/sh $work/agent $1")"
   require_pane "$p" "agent $1"
   T set-option -p -t "$p" @roost-harness claude
   wait_until 10 settled "$p" || { printf '  FAIL: stand-in %s never settled\n' "$1"; exit 1; }
@@ -493,14 +493,14 @@ fill reply.md > "$work/reply.md"
 # $TMUX names this server by its pid, as a pane's own $TMUX would.
 SPID="$(T display-message -p '#{pid}')"
 in_pane() { local p="$1"; shift; TMUX="$s,$SPID,0" TMUX_PANE="$p" "$@"; }
-PR="$(T new-window -d -P -F '#{pane_id}' -c "$R3" 'exec sleep 600')"
+PR="$(T new-window -d -P -F '#{pane_id}' -t main: -c "$R3" 'exec sleep 600')"
 require_pane "$PR" "the reply pane"
 in_pane "$PR" "$ROOST" reply - < "$work/reply.md"
 rj="$("$ROOST" read --json "$PR" 2>/dev/null)"
 assert_contains "$rj" '`docs/spec one.md`' "roost reply: read --json keeps the backticks and the space"
 assert_contains "$rj" '[the brief](briefs/brief.md)' "roost reply: read --json keeps the link target"
 # The Stop hook's own path: last_assistant_message, recorded as sent.
-PH="$(T new-window -d -P -F '#{pane_id}' -c "$R3" 'exec sleep 600')"
+PH="$(T new-window -d -P -F '#{pane_id}' -t main: -c "$R3" 'exec sleep 600')"
 require_pane "$PH" "the hook pane"
 python3 -c 'import json,sys; sys.stdout.write(json.dumps({"last_assistant_message": open(sys.argv[1]).read()}))' \
   "$work/reply.md" > "$work/payload"
@@ -579,3 +579,114 @@ assert_eq "$(printf '%s\n' "$out" | grep -c '/.claude/reports/')" 20 "brief: at 
 rd --choices file
 assert_eq "$rc" 2 "--choices file with no pane and no caller exits 2"
 T kill-session -t fx
+
+echo "=== the popup, headless: a fake fzf answers each step"
+REAL_FZF="$(command -v fzf || true)"
+if [ -z "$REAL_FZF" ]; then printf '  FAIL: the popup tests need a real fzf on PATH\n'; exit 1; fi
+mkdir -p "$work/fz"
+# The fake: the tier probes (--filter) go to the real fzf. Each picking step
+# writes its arguments to fzf-calls, takes the next line of the file
+# $ROOST_TEST_FZF_QUERIES as its query, and answers with the real
+# `fzf --filter QUERY` over the same rows and options: the best row, or with
+# --multi every matching row. @esc answers as Esc does; @ctrl-p as that key.
+# With --expect it prints the key line first, as fzf does.
+cat > "$work/fz/fzf" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in --filter|--filter=*) exec "$REAL_FZF" "\$@" ;; esac; done
+printf '%s\n' "\$*" >> "$work/fzf-calls"
+q="\$(head -n 1 "\$ROOST_TEST_FZF_QUERIES")"
+tail -n +2 "\$ROOST_TEST_FZF_QUERIES" > "\$ROOST_TEST_FZF_QUERIES.t"; mv "\$ROOST_TEST_FZF_QUERIES.t" "\$ROOST_TEST_FZF_QUERIES"
+expect=0 multi=0 args=()
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --expect) expect=1; shift 2; continue ;;
+    --multi) multi=1 ;;
+  esac
+  args+=("\$1"); shift
+done
+case "\$q" in
+  @esc) cat >/dev/null; exit 130 ;;
+  @ctrl-p) cat >/dev/null; echo ctrl-p; exit 0 ;;
+esac
+[ "\$expect" = 1 ] && echo
+if [ "\$multi" = 1 ]; then "$REAL_FZF" --filter "\$q" "\${args[@]}"; else "$REAL_FZF" --filter "\$q" "\${args[@]}" | head -n 1; fi
+EOF
+chmod +x "$work/fz/fzf"
+# omni QUERY... — run the popup headless, its caller the active pane of the
+# active session, its answers QUERY... in order. Sets out and rc; the popup
+# prints its message when there is no client.
+omni() {
+  printf '%s\n' "$@" > "$work/queries"
+  : > "$work/fzf-calls"
+  rc=0
+  out="$(ROOST_TEST_FZF_QUERIES="$work/queries" PATH="$work/fz:$work/bin:$PATH" \
+    "$HERE/scripts/roost-omnibar" 2>"$work/err")" || rc=$?
+  err="$(cat "$work/err")"
+}
+T kill-session -t other 2>/dev/null
+T select-window -t "$W0"; T select-pane -t "$P0"
+assert_eq "$(T display-message -p '#{pane_id}')" "$P0" "headless, tmux names P0 as the current pane"
+
+omni '^spawn' '^napper' '^split'
+assert_eq "$rc" 0 "popup: spawn napper split exits 0"
+pn="$(pane_named napper)"
+require_pane "$pn" "the popup's split"
+assert_eq "$(opt "$pn" '#{window_id}')" "$W0" "popup: the split is beside the caller it found"
+assert_eq "$out" "spawned $(label "$pn") beside $(label "$P0")" "popup: it shows roost do's first stdout line"
+assert_contains "$(sed -n 1p "$work/fzf-calls")" "--prompt=roost do > " "step 1 is the action list"
+assert_contains "$(sed -n 3p "$work/fzf-calls")" "--prompt=spawn placement > " "step 2 asks each input in turn"
+T kill-pane -t "$pn"
+
+omni '^spawn' '^napper' ''
+pn="$(pane_named napper)"
+require_pane "$pn" "the popup's default placement"
+[ "$(opt "$pn" '#{window_id}')" != "$W0" ]; assert_true $? "popup: Enter on the placement takes the default, a window"
+T kill-pane -t "$pn"
+
+echo "=== the popup: ctrl-p picks another pane's files, and the preview is passed"
+rm -f "$work/preen-args"
+omni '^open' '@ctrl-p' "$PR" 'plan'
+assert_eq "$rc" 0 "popup: open exits 0"
+wait_until 10 file_has "$work/preen-args"
+assert_eq "$(cat "$work/preen-args" 2>/dev/null)" "$R3/notes/plan.md" "popup: ctrl-p, then that pane's files: preen opens the one picked"
+assert_contains "$(sed -n 2p "$work/fzf-calls")" "--expect ctrl-p" "the file step offers ctrl-p"
+assert_contains "$(sed -n 2p "$work/fzf-calls")" "--preview-file {1}" "the file step previews the file"
+assert_contains "$(sed -n 3p "$work/fzf-calls")" "--preview \"\$OB_SWITCH\" --preview \"\" \"\" {1}" "the pane step previews the pane's screen"
+pv="$(pane_named preen)"; [ -n "$pv" ] && T kill-pane -t "$pv"
+assert_eq "$("$HERE/scripts/roost-omnibar" --preview-file "$work/brief.md")" "do the thing" "--preview-file prints the file's first lines"
+
+echo "=== the popup: Esc at any step runs nothing"
+omni '^send' '@esc'
+assert_eq "$rc|$out" "0|" "Esc at an input: exit 0, nothing shown"
+assert_eq "$(grep -c . "$work/fzf-calls")" 2 "...after the two steps asked, nothing else ran"
+omni '@esc'
+assert_eq "$rc|$out" "0|" "Esc at the action: exit 0, nothing shown"
+
+echo "=== the popup: close-done takes several panes, every row selected at the live tier"
+# The reply and hook panes above are badged done too, and are `sleep`, which no
+# exit command ends: out of this case.
+T kill-pane -t "$PR"; T kill-pane -t "$PH"
+D5="$(agent_win d5)"; D6="$(agent_win d6)"
+omni '^close-done' ''
+assert_eq "$out" "closed 2" "popup: close-done closes every done pane listed"
+assert_contains "$(sed -n 2p "$work/fzf-calls")" "--multi" "the done step is --multi"
+assert_contains "$(sed -n 2p "$work/fzf-calls")" "load:select-all" "at the live tier every row starts selected"
+wait_until 10 gone "$D5"; assert_true $? "the first done pane is closed"
+wait_until 10 gone "$D6"; assert_true $? "the second done pane is closed"
+
+echo "=== the popup: a failure shows the first stderr line; a warning is in the header"
+printf 'action fails    sh -c "echo first-err >&2; echo second-err >&2; exit 3"\nwidget x y\n' > "$USERFILE"
+omni '^fails'
+assert_eq "$out" "first-err" "a non-zero exit shows its first stderr line"
+assert_contains "$(sed -n 1p "$work/fzf-calls")" "--header roost do: $USERFILE:2: unknown kind 'widget'" \
+  "a skipped line's warning is the action list's header"
+: > "$USERFILE"
+
+echo "=== the popup: no fzf"
+nofzf=""
+oldifs="$IFS"; IFS=:
+for d in $PATH; do [ -x "$d/fzf" ] || nofzf="$nofzf${nofzf:+:}$d"; done
+IFS="$oldifs"
+out="$(PATH="$nofzf" "$HERE/scripts/roost-omnibar" 2>&1)"; rc=$?
+assert_eq "$rc|$out" "0|roost: install fzf for the omnibar; every action is also roost do" \
+  "tier none: the message, and exit 0"

@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# roost-omnibar — the omnibar: an fzf popup of roost actions, `prefix o`
+# (#328, docs/airig/specs/2026-12-01-omnibar-design.md §5). Run inside a
+# display-popup, like scripts/roost-switch.
+#
+# Two steps: pick an action, then each input it needs, from lists. The popup
+# is only a picker. Everything an action does is `roost do` (scripts/roost-do),
+# and the line it runs at the end does the same typed in the calling pane:
+#
+#   roost do --list                         step 1's rows
+#   roost do --inputs ACTION PICK...        the next input kind, until none
+#   roost do --choices KIND --pane CALLER   that input's rows
+#   roost do --focus CLIENT ACTION PICK...  the run
+#
+# fzf runs its preview as a separate command, so this script is its own helper
+# for one thing:
+#
+#   roost-omnibar --preview-file PATH   the first lines of PATH
+set -u
+
+case "${BASH_SOURCE[0]}" in
+  */*) OB_HERE="${BASH_SOURCE[0]%/*}" ;;
+  *)   OB_HERE=. ;;
+esac
+OB_HERE="$(cd -P "$OB_HERE" && pwd)"
+ROOST="$OB_HERE/../bin/roost"
+# fzf_has and fzf_tier, shared with the switcher (§5.4).
+. "$OB_HERE/lib/roost-fzf.sh"
+
+# The server, in order: the one this popup runs in ($TMUX: display-popup
+# hands it over, M1), else $ROOST_SOCKET (the headless tests' seam; a person
+# running this by hand), else the shared production server by name. The first
+# comes first on purpose: the popup is a client of exactly one server, and an
+# inherited $ROOST_SOCKET naming another must not steer its focus moves.
+if [ -n "${TMUX:-}" ]; then OB_SOCK="${TMUX%%,*}"
+elif [ -n "${ROOST_SOCKET:-}" ]; then OB_SOCK="$ROOST_SOCKET"
+else OB_SOCK=roost; fi
+case "$OB_SOCK" in */*) OB_FLAG=-S ;; *) OB_FLAG=-L ;; esac
+tmx() { tmux "$OB_FLAG" "$OB_SOCK" "$@"; }
+# Every roost verb below addresses the same server.
+export ROOST_SOCKET="$OB_SOCK"
+
+if [ "${1:-}" = --preview-file ]; then
+  head -n 60 -- "${2:-}" 2>/dev/null
+  exit 0
+fi
+
+# --- step 0: the caller ------------------------------------------------------
+#
+# ONE call, before anything sets TMUX_PANE (§5.2): the pane, the client and the
+# directory of whoever pressed the key. Inside display-popup TMUX_PANE is not
+# set and the working directory is the SESSION's, not the pane's; a #{...} in
+# the popup's command is not expanded, and neither is -e VAR=#{...} (M1). But
+# display-message -p with no -t names the calling pane, and with two clients
+# each popup names its own (M2). Tab-separated: a path may hold spaces.
+OB_INFO="$(tmx display-message -p '#{pane_id}	#{client_name}	#{pane_current_path}' 2>/dev/null || true)"
+CALLER="${OB_INFO%%	*}"
+OB_REST="${OB_INFO#*	}"
+CLIENT="${OB_REST%%	*}"
+OB_DIR="${OB_REST#*	}"
+case "$CALLER" in %[0-9]*) ;; *) CALLER="" ;; esac
+[ -n "$CALLER" ] && export TMUX_PANE="$CALLER"
+[ -n "$OB_DIR" ] && cd -- "$OB_DIR" 2>/dev/null
+
+# msg TEXT — to the person who pressed the key, by client name, whatever
+# TMUX_PANE now says. With no client (a headless run) it is printed instead.
+#
+# display-message expands its text as a FORMAT, and a format can run a shell
+# command: #(...). The text here carries file names and agents' output, so
+# every # is doubled, which tmux reads back as one literal #. A file named
+# `#(touch x).md` is shown, never run.
+msg() {
+  local text="${1//#/##}"
+  if [ -n "$CLIENT" ]; then
+    tmx display-message -c "$CLIENT" -- "$text" 2>/dev/null || printf '%s\n' "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# --- what this fzf can do ------------------------------------------------------
+
+tier="$(fzf_tier)"
+if [ "$tier" = none ]; then
+  msg "roost: install fzf for the omnibar; every action is also roost do"
+  exit 0
+fi
+# The omnibar needs only `basic`. --preview and --multi are asked of fzf itself
+# (fzf_has: --filter exits 2 for an option it does not know); without them,
+# plain lists.
+OB_PREVIEW=0
+if fzf_has --multi --preview x; then OB_PREVIEW=1; fi
+
+OB_TMP="$(mktemp -d "${TMPDIR:-/tmp}/roost-omnibar.XXXXXX")" || exit 0
+trap 'rm -rf "$OB_TMP"' EXIT
+# fzf hands its preview strings to $SHELL -c. This script's path goes in
+# through the environment rather than being pasted into the string, so a
+# checkout under a path with a space or a quote cannot break the quoting, and
+# $SHELL is pinned to sh so a fish or csh login shell does not parse them.
+export OB_SELF="$OB_HERE/roost-omnibar" OB_SWITCH="$OB_HERE/roost-switch"
+# The switcher's preview finds its server by ROOST_SWITCH_SOCK (a path) or
+# $TMUX; hand it this one when it is a path, so a headless run previews the
+# right server too.
+case "$OB_SOCK" in */*) export ROOST_SWITCH_SOCK="$OB_SOCK" ;; esac
+
+# pick PROMPT [FZF-ARGS...] < ROWS -> the chosen rows on stdout. Every row is
+# VALUE<TAB>LABEL; fzf shows the LABEL (§3). Exit non-zero on Esc.
+pick() {
+  local prompt="$1"; shift
+  SHELL=/bin/sh fzf --ansi --delimiter='	' --with-nth=2.. --reverse --no-info \
+    --prompt="$prompt > " "$@"
+}
+
+# --- step 1: the action ----------------------------------------------------------
+
+"$ROOST" do --list 2>"$OB_TMP/warn" > "$OB_TMP/list"
+# Rows: NAME, then the source in dim text, then the inputs (§5.2). NO_COLOR
+# turns the dimming off, as it does in the switcher.
+dim=$'\033[2m' off=$'\033[0m'
+[ -n "${NO_COLOR:-}" ] && dim="" off=""
+awk -F'\t' -v dim="$dim" -v off="$off" '{ printf "%s\t%-22s %s%-8s %s%s\n", $1, $1, dim, $2, $3, off }' \
+  "$OB_TMP/list" > "$OB_TMP/rows"
+# A warning from an actions file (a line skipped) goes in the header, so a
+# person sees why a line of theirs is missing without it flashing past.
+hdr=()
+if [ -s "$OB_TMP/warn" ]; then
+  n="$(grep -c . "$OB_TMP/warn")"
+  first="$(head -n 1 "$OB_TMP/warn")"
+  if [ "$n" -gt 1 ]; then hdr=(--header "$first (and $((n - 1)) more: roost do --list)")
+  else hdr=(--header "$first"); fi
+fi
+sel="$(pick "roost do" ${hdr[@]+"${hdr[@]}"} < "$OB_TMP/rows")" || exit 0
+action="${sel%%	*}"
+[ -n "$action" ] || exit 0
+
+# --- step 2: its inputs -------------------------------------------------------------
+
+# choose KIND [PANE] -> sets PICKED (one value per line). Returns 1 on Esc.
+choose() {
+  local kind="$1" from="${2:-$CALLER}" rows out key
+  local -a args=()
+  case "$kind" in
+    pane|done)
+      if [ "$OB_PREVIEW" = 1 ]; then
+        args+=(--preview '"$OB_SWITCH" --preview "" "" {1}' --preview-window 'right,55%,follow,<60(down,50%,follow)')
+      fi ;;
+    file|brief)
+      if [ "$OB_PREVIEW" = 1 ]; then
+        args+=(--preview '"$OB_SELF" --preview-file {1}' --preview-window 'right,50%,<60(down,50%)')
+      fi ;;
+  esac
+  # close-done's panes (§5.2): several at once, and at the live tier every row
+  # starts selected, so Enter closes them all; at basic none is.
+  if [ "$kind" = done ] && [ "$OB_PREVIEW" = 1 ]; then
+    args+=(--multi)
+    [ "$tier" = live ] && args+=(--bind 'load:select-all')
+  fi
+  # In the file step, ctrl-p picks another pane first and then that pane's
+  # files (#328 decision 4).
+  [ "$kind" = file ] && args+=(--expect ctrl-p --header 'ctrl-p: files of another pane')
+  while :; do
+    rows="$("$ROOST" do --choices "$kind" ${from:+--pane "$from"} 2>/dev/null)"
+    if [ -z "$rows" ]; then
+      msg "roost do $action: nothing to pick for $kind"
+      return 1
+    fi
+    out="$(printf '%s\n' "$rows" | pick "$action $kind" ${args[@]+"${args[@]}"})" || return 1
+    if [ "$kind" = file ]; then
+      key="${out%%$'\n'*}"
+      case "$out" in *$'\n'*) out="${out#*$'\n'}" ;; *) out="" ;; esac
+      if [ "$key" = ctrl-p ]; then
+        choose pane || return 1
+        from="$PICKED"
+        continue
+      fi
+    fi
+    [ -n "$out" ] || return 1
+    PICKED="$(printf '%s\n' "$out" | cut -f1)"
+    return 0
+  done
+}
+
+picks=()
+while :; do
+  kind="$("$ROOST" do --inputs "$action" ${picks[@]+"${picks[@]}"} 2>/dev/null | head -n 1)"
+  [ -n "$kind" ] || break
+  choose "$kind" || exit 0
+  # A --multi input appends each selected row as its own argument (§3).
+  while IFS= read -r v; do [ -n "$v" ] && picks+=("$v"); done <<< "$PICKED"
+done
+
+# --- the run ------------------------------------------------------------------------
+
+focus=()
+[ -n "$CLIENT" ] && focus=(--focus "$CLIENT")
+rc=0
+"$ROOST" do ${focus[@]+"${focus[@]}"} "$action" ${picks[@]+"${picks[@]}"} >"$OB_TMP/out" 2>"$OB_TMP/err" || rc=$?
+if [ "$rc" != 0 ]; then
+  # The first line that is not an actions file's warning: those are printed on
+  # every run (a line of the user's skipped), and they are already in step 1's
+  # header. What the person needs here is why THIS action failed.
+  line="$(grep -v -e ' -- skipped$' "$OB_TMP/err" 2>/dev/null | grep -m1 . || true)"
+  msg "${line:-roost do $action: exit $rc}"
+else
+  line="$(grep -m1 . "$OB_TMP/out" 2>/dev/null || true)"
+  [ -n "$line" ] && msg "$line"
+fi
+exit 0
