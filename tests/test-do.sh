@@ -701,6 +701,44 @@ out="$(PATH="$work/empty" "$BASH" "$HERE/scripts/roost-omnibar" 2>&1)"; rc=$?
 assert_eq "$rc|$out" "0|roost: install fzf for the omnibar; every action is also roost do" \
   "tier none: the message, and exit 0"
 
+echo "=== the popup on a -L server: what it saves is keyed by the NAME (fix 1)"
+# A -L server's socket lives in tmux's own folder, ${TMUX_TMPDIR}/tmux-<uid>/,
+# and roost keys its saves by NAME, the key `roost restore` reads. Inside a
+# popup only $TMUX names the server, and it holds the PATH. Here the folder is
+# this run's, so the path and the name differ and nothing touches a real one.
+LT="$work/tt"; mkdir -p "$LT"
+LN=omnif
+LS="$LT/tmux-$(id -u)/$LN"
+LT1() { TMUX_TMPDIR="$LT" tmux -L "$LN" "$@"; }
+LT1 -f /dev/null new-session -d -s lf -x 200 -y 50 -c "$work" 'ENV= exec /bin/sh'
+trap 'tmux -S "$LS" kill-server 2>/dev/null; tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
+[ -S "$LS" ]; assert_true $? "the -L server's socket is in this run's tmux-<uid> folder"
+LA="$(LT1 display-message -p -t lf: '#{pane_id}')"
+LB="$(LT1 split-window -d -P -F '#{pane_id}' -t "$LA" 'exec sleep 600')"
+LPID="$(LT1 display-message -p '#{pid}')"
+# tests/lib.sh turns saving off (ROOST_SHAPE_DIR=""); these two runs turn it on.
+SH="$work/shapes"
+rm -rf "$SH"
+printf '%s\n' '^move' '^break' "'$LB" > "$work/queries"
+: > "$work/fzf-calls"
+rc=0
+out="$(env -u ROOST_SOCKET ROOST_SHAPE_DIR="$SH" TMUX_TMPDIR="$LT" TMUX="$LS,$LPID,0" \
+  ROOST_TEST_FZF_QUERIES="$work/queries" PATH="$work/fz:$work/bin:$PATH" \
+  "$HERE/scripts/roost-omnibar" 2>"$work/err")" || rc=$?
+assert_eq "$rc" 0 "popup: move break on the -L server exits 0 [$(cat "$work/err")]"
+assert_prefix "$out" "moved " "...and says moved"
+[ "$(LT1 display-message -p -t "$LB" '#{window_index}')" = 1 ]; assert_true $? "...the pane is in its own window"
+wait_until 10 [ -d "$SH/$LN" ]; assert_true $? "the save is keyed by the server's NAME ($LN), the key restore reads"
+assert_eq "$(ls "$SH" 2>/dev/null | grep -c '^path-')" 0 "...and not by its socket path (path-*)"
+# Control: the same move named by PATH, as the popup used to export it, is
+# keyed path-*: the check above can tell the two apart.
+rm -rf "$SH"
+LC="$(LT1 split-window -d -P -F '#{pane_id}' -t "$LA" 'exec sleep 600')"
+env ROOST_SHAPE_DIR="$SH" TMUX_TMPDIR="$LT" ROOST_SOCKET="$LS" TMUX_PANE="$LA" "$ROOST" do move break "$LC" >/dev/null 2>&1
+wait_until 10 sh -c 'ls "$1" 2>/dev/null | grep -q "^path-"' _ "$SH"; assert_true $? "control: named by its path, the save is keyed path-*"
+tmux -S "$LS" kill-server 2>/dev/null
+trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
+
 echo "=== the nested client: a real popup on a real client (M1)"
 T new-session -d -s rig -x 160 -y 46 -c "$work" 'ENV= exec /bin/sh'
 RA="$(T display-message -p -t rig: '#{pane_id}')"

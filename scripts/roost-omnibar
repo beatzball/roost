@@ -37,8 +37,7 @@ elif [ -n "${ROOST_SOCKET:-}" ]; then OB_SOCK="$ROOST_SOCKET"
 else OB_SOCK=roost; fi
 case "$OB_SOCK" in */*) OB_FLAG=-S ;; *) OB_FLAG=-L ;; esac
 tmx() { tmux "$OB_FLAG" "$OB_SOCK" "$@"; }
-# Every roost verb below addresses the same server.
-export ROOST_SOCKET="$OB_SOCK"
+# ROOST_SOCKET for the roost verbs is set below, after the fzf check.
 
 if [ "${1:-}" = --preview-file ]; then
   head -n 60 -- "${2:-}" 2>/dev/null
@@ -87,6 +86,21 @@ if [ "$tier" = none ]; then
   msg "roost: install fzf for the omnibar; every action is also roost do"
   exit 0
 fi
+# Every roost verb from here on addresses the same server, named the way bin/roost
+# names it: $TMUX holds a PATH, and a socket in tmux's own folder for this
+# user is the `-L NAME` server. roost keys saved state by that NAME (the key
+# `roost restore` reads); exported as the path, every save an action makes on
+# the real `-L roost` server would land under path-<cksum>, where no restore
+# looks. roost_pending__server is the one rule (`save --auto --socket` and
+# identify use it too). tmx keeps the path: tmux needs no name. After the fzf
+# check, because the library needs dirname and id from PATH.
+case "$OB_SOCK" in
+  */*) . "$OB_HERE/lib/roost-pending.sh"
+       roost_pending__server "$OB_SOCK"
+       export ROOST_SOCKET="$ROOST_PENDING_SOCK" ;;
+  *)   export ROOST_SOCKET="$OB_SOCK" ;;
+esac
+
 # The omnibar needs only `basic`. --preview and --multi are asked of fzf itself
 # (fzf_has: --filter exits 2 for an option it does not know); without them,
 # plain lists.
