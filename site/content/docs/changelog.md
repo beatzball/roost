@@ -35,6 +35,33 @@ and this project uses [Semantic Versioning](https://semver.org/).
   or `roost events` now also sees `asking`**, for a turn that ended on
   a question: treat it as finished and waiting on a person.
 
+## [0.17.0]
+
+The omnibar: `prefix o` runs common roost chores from a popup, and
+`roost do` runs the same actions from a shell, a script or an agent.
+
+### Added
+
+- The omnibar: `prefix o` opens an fzf popup of roost actions in two
+  steps, an action and then each thing it needs (#328). Start a preset
+  agent in a window, a split or a worktree, and land on it; open a file
+  an agent just named in preen, found in its last reply and on its
+  screen, even where the screen broke the path across two lines; move a
+  pane (join here, break out, into a window or a session); send a brief
+  to an agent; close the panes that are done. It replaces tmux's own
+  `prefix o` (next pane).
+- `roost do`: every omnibar action as a plain command, for a person, a
+  script or an agent (`roost do spawn opus-builder`, `roost do close-done
+  --all`), plus `--list`, `--inputs` and `--choices` for a program.
+  Focus never moves from the command line.
+- An actions file, `~/.config/roost/actions`: your own presets and
+  actions, with `{pane}`, `{file}` and `{cwd}` filled in and never pasted
+  into shell text. roost ships seven presets in `config/actions`; a line
+  of yours with the same name replaces one, and `preset NAME -` removes
+  it.
+- Extensions can add actions with a `roost-actions` file, listed as
+  `EXT:NAME` and run through the extension's own command.
+
 ## [0.16.0]
 
 `roost fanout` hands one task each to several workers, waits until

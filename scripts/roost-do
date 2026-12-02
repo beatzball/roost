@@ -1,0 +1,1074 @@
+#!/usr/bin/env bash
+# roost-do — `roost do`: the actions behind the omnibar (`prefix o`), each one
+# also a plain command a person, a script or an agent can run (#328,
+# docs/airig/specs/2026-12-01-omnibar-design.md §3, §4).
+#
+#   roost do                              list the actions (same as --list)
+#   roost do --list [--json]              NAME, SOURCE (roost|user|EXT), INPUTS
+#   roost do --inputs ACTION [PICK...]    the NEXT input kind ACTION needs after
+#                                         PICK...; nothing when complete
+#   roost do --choices KIND [--pane TGT]  the candidates for one input, best
+#                                         first, one VALUE<TAB>LABEL per line
+#   roost do [--focus CLIENT] ACTION [INPUT...]   run it
+#
+# bin/roost's `do` arm execs this with ROOST_SOCKET set to the server it
+# resolved, the way `view` hands its children the socket, so every roost verb
+# this calls addresses that same server and none falls through to `-L roost`.
+#
+# The popup (scripts/roost-omnibar) is only glue over the three listing forms;
+# everything an action does happens here, and the same line typed in a pane
+# does the same thing.
+set -u
+
+# Where this checkout is, from this file's own path, NOT an inherited
+# $ROOST_HOME: bin/roost exports ROOST_HOME into every pane of the session it
+# starts, so a roost-do run from another checkout's pane would otherwise load
+# that checkout's libraries (scripts/lib/roost-json.sh's header says why at
+# length). Parameter expansion first, `cd -P` once, for an absolute path.
+case "${BASH_SOURCE[0]}" in
+  */*) ROOST_DO_HERE="${BASH_SOURCE[0]%/*}" ;;
+  *)   ROOST_DO_HERE=. ;;
+esac
+ROOST_HOME="$(cd -P "$ROOST_DO_HERE/.." && pwd)"
+ROOST="$ROOST_HOME/bin/roost"
+. "$ROOST_HOME/scripts/lib/roost-ext.sh"
+# roost_close_bare_shell: is a pane at a bare shell prompt (send, fix G1).
+. "$ROOST_HOME/scripts/lib/roost-close.sh"
+
+# The server. bin/roost always hands ROOST_SOCKET; the default is only for a
+# person who runs this file by hand. A path is -S, a name -L: the rule
+# bin/roost uses for _SOCKET_FLAG.
+SOCKET="${ROOST_SOCKET:-roost}"
+case "$SOCKET" in */*) SFLAG=-S ;; *) SFLAG=-L ;; esac
+export ROOST_SOCKET="$SOCKET"
+t() { tmux "$SFLAG" "$SOCKET" "$@"; }
+
+# The five built-ins, in the order they are listed. A line in any actions file
+# that takes one of these names is skipped (§4.1).
+BUILTINS="spawn open move send close-done"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: roost do                              list the actions
+       roost do --list [--json]
+       roost do --inputs ACTION [PICK...]
+       roost do --choices KIND [--pane TGT]
+       roost do [--focus CLIENT] ACTION [INPUT...]
+EOF
+}
+
+warn() { printf 'roost do: %s\n' "$*" >&2; }
+
+# --- the caller -------------------------------------------------------------
+
+# find_caller -> CALLER: the %N this action runs "from", or empty.
+#
+# $TMUX_PANE, the rule `roost split` and `roost view` keep. The popup sets it
+# to the pane it found (scripts/roost-omnibar; M1: display-popup does not).
+#
+# $TMUX_PANE alone is not proof. The user's ordinary tmux sets it too, and a
+# %N from THAT server is a valid id for a stranger's pane over here (the
+# comment in `roost view` says the same). So the pane must answer on this
+# server, and when $TMUX names a server, it must be this one.
+find_caller() {
+  CALLER=""
+  local p="${TMUX_PANE:-}" got sp
+  [ -n "$p" ] || return 0
+  if [ -n "${TMUX:-}" ]; then
+    sp="$(t display-message -p '#{socket_path}' 2>/dev/null || true)"
+    [ "${TMUX%%,*}" = "$sp" ] || return 0
+  fi
+  # tmux 3.6 answers display-message for a gone pane with exit 0 and an
+  # EMPTY #{pane_id} (record_for in bin/roost), so "found" is the id itself.
+  got="$(t display-message -p -t "$p" '#{pane_id}' 2>/dev/null || true)"
+  [ "$got" = "$p" ] && CALLER="$got"
+  return 0
+}
+
+need_caller() {
+  [ -n "$CALLER" ] && return 0
+  warn "$1: not inside a roost session"
+  exit 1
+}
+
+# caller_label -> the caller's stable ID (`roost whoami`), or its %N when it
+# has none. Empty with no caller.
+caller_label() {
+  [ -n "$CALLER" ] || return 0
+  local id
+  id="$(TMUX_PANE="$CALLER" "$ROOST" whoami 2>/dev/null || true)"
+  [ -n "$id" ] || id="$CALLER"
+  printf '%s\n' "$id"
+}
+
+# --- checking an input --------------------------------------------------------
+
+# check_pane VALUE -> PANE_OK: the live %N VALUE names. A %N, or a stable ID
+# (p-xxx-xxx-x, matched as tmux would print it). Anything else, or a pane
+# that is not there now: empty.
+check_pane() {
+  PANE_OK=""
+  local v="$1" id rid
+  case "$v" in
+    %[0-9]*)
+      t list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qxF -- "$v" && PANE_OK="$v" ;;
+    p-*|P-*)
+      while IFS=' ' read -r id rid; do
+        [ -n "$rid" ] && [ "$rid" = "$v" ] && { PANE_OK="$id"; break; }
+      done < <(t list-panes -a -F '#{pane_id} #{@roost-id}' 2>/dev/null || true)
+      ;;
+  esac
+  [ -n "$PANE_OK" ]
+}
+
+# check_file VALUE -> FILE_OK: VALUE made absolute against the caller's
+# directory ($PWD), when it names an existing regular file. Absolute means it
+# begins with `/` and so can never be read as a flag (§4.3). The directory part
+# is resolved with `cd`, so `./x` and `../x` come out plain.
+check_file() {
+  FILE_OK=""
+  local v="$1" d b
+  [ -n "$v" ] || return 1
+  [ -f "$v" ] || return 1
+  case "$v" in
+    */*) d="${v%/*}"; b="${v##*/}"; [ -n "$d" ] || d=/ ;;
+    *)   d=.; b="$v" ;;
+  esac
+  d="$(cd -- "$d" 2>/dev/null && pwd)" || return 1
+  case "$d" in /) FILE_OK="/$b" ;; *) FILE_OK="$d/$b" ;; esac
+  [ -f "$FILE_OK" ]
+}
+
+# --- the actions files --------------------------------------------------------
+
+# The awk that reads one actions file. It prints one record per line, fields
+# split by \037 (the unit separator, a byte no accepted line may hold):
+#
+#   W <message>                                a warning; the line is skipped
+#   E <kind> <name> <inputs> <command>        an entry
+#   R <kind> <name>                            `-`: remove the earlier entry
+#
+# <inputs> is the action's input kinds in order of first appearance, joined by
+# commas (pane, file). <command> is, for a user action, the command with every
+# placeholder rewritten to a variable reference (§4.3); for an extension's, its
+# words joined by one space; for a preset, as written.
+#
+# LC_ALL=C on the command line, for the NAME pattern: a bracket range is
+# collated by the locale, and under some locales [a-z] matches capitals too.
+ROOST_DO_AWK='
+BEGIN {
+  US = sprintf("%c", 31)
+  split("spawn open move send close-done", b, " ")
+  for (i in b) builtin[b[i]] = 1
+  for (i = 1; i < 32; i++) if (i != 9) ctl = ctl sprintf("%c", i)
+  ctl = ctl sprintf("%c", 127)
+  n = split(claims, c, " ")
+  for (i = 1; i <= n; i++) claimed[c[i]] = 1
+}
+function warn(msg) { printf "W%s%s:%d: %s -- skipped\n", US, file, FNR, msg }
+function hasctl(s,   i) {
+  for (i = 1; i <= length(s); i++) if (index(ctl, substr(s, i, 1))) return 1
+  return 0
+}
+# ph(s, i) -> the placeholder word at position i of s ("pane", "file", "cwd"),
+# or "".
+function ph(s, i) {
+  if (substr(s, i, 6) == "{pane}") return "pane"
+  if (substr(s, i, 6) == "{file}") return "file"
+  if (substr(s, i, 5) == "{cwd}")  return "cwd"
+  return ""
+}
+function addinput(p) {
+  if (p == "cwd" || (p in seen)) return
+  seen[p] = 1
+  inputs = (inputs == "") ? p : inputs "," p
+}
+# rewrite(cmd) -> the command with each placeholder turned into a variable
+# reference, or "" with why set when the scan cannot place one (§4.3).
+#
+# The scan knows the four things the spec names: a single quote opens and
+# closes a single-quoted span; a double quote, a double-quoted span; outside
+# single quotes a backslash makes the next character plain; `$'"'"'` opens a
+# single-quoted span. Two more, each to REFUSE rather than guess:
+#   - inside a $'"'"'...'"'"' span a backslash also escapes (that is what the
+#     shell does there), so `$'"'"'a\'"'"'b'"'"'` is not read as closing early
+#     and misplacing what follows;
+#   - inside "...", once a $(, a ${ or a backtick appears, a " after it may
+#     be the inner command'"'"'s and not the end of the span, so from there
+#     on the scan no longer knows the quoting: EVERY placeholder after it on
+#     the line is refused, inside quotes or not ("$(basename "{file}")" put
+#     the value outside every quote, fix round 1). Outside quotes $(...)
+#     needs no rule: the rewrite there is a quoted word, right inside $(...)
+#     too.
+# Each placeholder is emitted braced, ${ROOST_DO_FILE}, so a letter written
+# after it ("{file}_backup") stays a letter and is not read into the name.
+# A trailing backslash is refused too: there is no line continuation.
+function rewrite(cmd,   i, n, ch, st, out, p, v, unsafe) {
+  out = ""; n = length(cmd); st = 0; unsafe = 0; i = 1; why = ""
+  while (i <= n) {
+    ch = substr(cmd, i, 1)
+    if (st == 0 || st == 3) {
+      p = ph(cmd, i)
+      if (p != "") {
+        if (unsafe) { why = "a placeholder after $(, ${ or ` inside \"...\" cannot be placed"; return "" }
+        v = "${ROOST_DO_" toupper(p) "}"
+        out = out ((st == 0) ? "\"" v "\"" : v)
+        addinput(p)
+        i += length(p) + 2; continue
+      }
+      if (ch == "\\") {
+        if (i == n) { why = "a backslash ends the line"; return "" }
+        out = out substr(cmd, i, 2); i += 2; continue
+      }
+      if (st == 0 && ch == "'"'"'") st = 1
+      else if (st == 0 && ch == "$" && substr(cmd, i + 1, 1) == "'"'"'") { out = out "$'"'"'"; st = 2; i += 2; continue }
+      else if (st == 0 && ch == "\"") st = 3
+      else if (st == 3 && ch == "\"") st = 0
+      else if (st == 3 && (ch == "`" || (ch == "$" && (substr(cmd, i + 1, 1) == "(" || substr(cmd, i + 1, 1) == "{")))) unsafe = 1
+      out = out ch; i++; continue
+    }
+    if (ph(cmd, i) != "") {
+      why = (st == 1) ? "a placeholder inside '"'"'...'"'"' would not expand" : "a placeholder inside $'"'"'...'"'"' would not expand"
+      return ""
+    }
+    if (st == 2 && ch == "\\") {
+      if (i == n) { why = "a backslash ends the line"; return "" }
+      out = out substr(cmd, i, 2); i += 2; continue
+    }
+    if (ch == "'"'"'") st = 0
+    out = out ch; i++
+  }
+  if (st != 0) { why = "a quote is still open at the end of the line"; return "" }
+  return out
+}
+{
+  line = $0
+  sub(/\r$/, "", line)
+  sub(/^[ \t]+/, "", line)
+  if (line == "" || substr(line, 1, 1) == "#") next
+  if (hasctl(line)) { warn("a control character"); next }
+  kind = line; sub(/[ \t].*$/, "", kind)
+  rest = substr(line, length(kind) + 1); sub(/^[ \t]+/, "", rest)
+  name = rest; sub(/[ \t].*$/, "", name)
+  cmd = substr(rest, length(name) + 1); sub(/^[ \t]+/, "", cmd); sub(/[ \t]+$/, "", cmd)
+  if (kind != "preset" && kind != "action") { warn("unknown kind '"'"'" kind "'"'"'"); next }
+  if (mode == "ext" && kind == "preset") { warn("an extension may not add a preset"); next }
+  if (name !~ /^[a-z0-9][a-z0-9-]*$/ || length(name) > 32) { warn("bad NAME '"'"'" name "'"'"'"); next }
+  if (name in builtin) { warn("'"'"'" name "'"'"' is a built-in"); next }
+  if (cmd == "") { warn("no command"); next }
+  if (cmd == "-") {
+    if (mode == "ext") { warn("an extension may not remove an entry"); next }
+    printf "R%s%s%s%s\n", US, kind, US, name; next
+  }
+  inputs = ""; split("", seen)
+  if (kind == "preset") { printf "E%s%s%s%s%s%s%s%s\n", US, kind, US, name, US, "", US, cmd; next }
+  if (mode == "ext") {
+    nw = split(cmd, w, /[ \t]+/)
+    if (!(w[1] in claimed)) { warn("'"'"'" w[1] "'"'"' is not a command this extension claims"); next }
+    out = w[1]
+    for (j = 2; j <= nw; j++) {
+      p = ""
+      if (w[j] == "{pane}") p = "pane"; else if (w[j] == "{file}") p = "file"; else if (w[j] == "{cwd}") p = "cwd"
+      if (p == "" && (index(w[j], "{pane}") || index(w[j], "{file}") || index(w[j], "{cwd}"))) {
+        warn("a placeholder must be a whole word"); next
+      }
+      if (p != "") addinput(p)
+      out = out " " w[j]
+    }
+    printf "E%s%s%s%s:%s%s%s%s%s\n", US, kind, US, ext, name, US, inputs, US, out; next
+  }
+  out = rewrite(cmd)
+  if (out == "") { warn(why); next }
+  printf "E%s%s%s%s%s%s%s%s\n", US, kind, US, name, US, inputs, US, out
+}'
+
+# The entries, after every file is read, as five parallel arrays. A removed
+# entry keeps its slot with an empty kind, so the order of the others holds.
+# EM is how the entry runs, from the FILE it came from: main (roost's or the
+# user's file: sh -c) or ext (an extension's: its words, no shell). Never
+# decided by the source's name: an extension may be named user or roost.
+EK=() EN=() ES=() EI=() EC=() EM=()
+
+# merge_file FILE SOURCE MODE [EXT CLAIMS] — read FILE and merge its records.
+# A later entry with the same KIND and NAME replaces the earlier one IN ITS
+# PLACE (so a user's sleeper stays where the shipped sleeper was listed); `-`
+# empties the earlier one's slot.
+merge_file() {
+  local file="$1" src="$2" mode="$3" ext="${4:-}" claims="${5:-}"
+  local US=$'\037' tag kind name inputs cmd i found
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  while IFS="$US" read -r tag kind name inputs cmd; do
+    case "$tag" in
+      W) printf 'roost do: %s\n' "$kind" >&2 ;;
+      E|R)
+        found=""
+        for i in "${!EK[@]}"; do
+          if [ "${EK[i]}" = "$kind" ] && [ "${EN[i]}" = "$name" ]; then found="$i"; break; fi
+        done
+        if [ "$tag" = R ]; then
+          [ -n "$found" ] && EK[found]=""
+          continue
+        fi
+        if [ -z "$found" ]; then found="${#EK[@]}"; fi
+        EK[found]="$kind" EN[found]="$name" ES[found]="$src" EI[found]="$inputs" EC[found]="$cmd" EM[found]="$mode"
+        ;;
+    esac
+  done < <(LC_ALL=C awk -v file="$file" -v mode="$mode" -v ext="$ext" -v claims="$claims" "$ROOST_DO_AWK" "$file")
+}
+
+# The extensions' actions files (§4.5): each installed extension's
+# roost-actions at its clone's root, with the commands it claims read from
+# ext.index (the dispatcher's table, which `roost ext install` wrote with a
+# real parser). Skipped whole under ROOST_NO_EXT, as the dispatcher is, and
+# when the server says @roost-ext-enabled off: an action whose command would
+# then reach "unknown subcommand" is not worth listing.
+merge_ext() {
+  [ -z "${ROOST_NO_EXT:-}" ] || return 0
+  [ "$(t show-options -gqv @roost-ext-enabled 2>/dev/null || true)" != off ] || return 0
+  local data index d name claims cmd ename rest
+  roost_ext__roots
+  data="$ROOST_EXT_DATA_ROOT/ext"
+  index="$ROOST_EXT_STATE_ROOT/ext.index"
+  [ -d "$data" ] && [ -f "$index" ] || return 0
+  for d in "$data"/*/; do
+    [ -f "$d/roost-actions" ] || continue
+    name="${d%/}"; name="${name##*/}"
+    roost_ext_name_valid "$name" || continue
+    claims=""
+    # The index's fields, TAB-separated: command, extension, path, needs.
+    # Surrounding blanks trimmed, as roost_ext_index_lookup does.
+    while IFS=$'\t' read -r cmd ename rest || [ -n "$cmd" ]; do
+      cmd="${cmd//[[:space:]]/}"; ename="${ename//[[:space:]]/}"
+      [ "$ename" = "$name" ] && claims="$claims $cmd"
+    done < "$index"
+    # An extension the index does not list is not installed, whatever its
+    # folder holds.
+    [ -n "$claims" ] || continue
+    merge_file "$d/roost-actions" "$name" ext "$name" "$claims"
+  done
+}
+
+load_actions() {
+  merge_file "${ROOST_DO_SHIPPED:-$ROOST_HOME/config/actions}" roost main
+  merge_ext
+  merge_file "${XDG_CONFIG_HOME:-$HOME/.config}/roost/actions" user main
+}
+
+# find_entry KIND NAME -> FOUND: its index, or empty.
+find_entry() {
+  FOUND=""
+  local i
+  for i in "${!EK[@]}"; do
+    if [ "${EK[i]}" = "$1" ] && [ "${EN[i]}" = "$2" ]; then FOUND="$i"; return 0; fi
+  done
+  return 1
+}
+
+is_builtin() { case " $BUILTINS " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# What each built-in asks for, as --list shows it.
+builtin_inputs() {
+  case "$1" in
+    spawn) printf 'preset [placement]' ;;
+    open) printf 'file' ;;
+    move) printf 'how pane [window|session]' ;;
+    send) printf 'brief agent' ;;
+    close-done) printf 'done...' ;;
+  esac
+}
+
+# --- the listing forms --------------------------------------------------------
+
+do_list() {
+  local json="$1" i name src inputs first=1
+  if [ "$json" = 1 ]; then
+    # Every value here is a NAME ([a-z0-9-], or EXT:NAME), a source of the
+    # same alphabet, or an inputs string of kind words, so none needs JSON
+    # escaping. The schema and command keys are every --json document's.
+    printf '{"schema":1,"command":"do","actions":['
+  fi
+  emit() {
+    if [ "$json" = 1 ]; then
+      [ "$first" = 1 ] || printf ','
+      first=0
+      printf '{"name":"%s","source":"%s","inputs":"%s"}' "$1" "$2" "$3"
+    else
+      printf '%s\t%s\t%s\n' "$1" "$2" "$3"
+    fi
+  }
+  for name in $BUILTINS; do emit "$name" roost "$(builtin_inputs "$name")"; done
+  for i in "${!EK[@]}"; do
+    [ "${EK[i]}" = action ] || continue
+    name="${EN[i]}" src="${ES[i]}" inputs="${EI[i]//,/ }"
+    [ -n "$inputs" ] || inputs="-"
+    emit "$name" "$src" "$inputs"
+  done
+  [ "$json" = 1 ] && printf ']}\n'
+  return 0
+}
+
+# do_inputs ACTION PICK... -> the next input kind, or nothing.
+do_inputs() {
+  local a="$1"; shift
+  local n="$#" kinds k i
+  case "$a" in
+    spawn)
+      case "$n" in 0) echo preset ;; 1) echo placement ;; esac ;;
+    open)
+      [ "$n" -ge 1 ] || echo file ;;
+    move)
+      case "$n" in
+        0) echo how ;;
+        1) echo pane ;;
+        2) case "$1" in window) echo window ;; session) echo session ;; esac ;;
+      esac ;;
+    send)
+      # agent, not pane: the brief's path is TYPED into the pane (fix G1).
+      case "$n" in 0) echo brief ;; 1) echo agent ;; esac ;;
+    close-done)
+      [ "$n" -ge 1 ] || echo done ;;
+    *)
+      find_entry action "$a" || { warn "no action named '$a' (roost do --list)"; exit 2; }
+      kinds="${EI[FOUND]}"
+      [ -n "$kinds" ] || return 0
+      i=0
+      local IFS=,
+      for k in $kinds; do
+        if [ "$i" -ge "$n" ]; then echo "$k"; return 0; fi
+        i=$((i + 1))
+      done ;;
+  esac
+  return 0
+}
+
+# --- choices ------------------------------------------------------------------
+
+# pane_rows -> "%N<TAB>LABEL" for every pane, LABEL as `prefix a` shows it,
+# in the switcher's order. The switcher's own --rows is the source, so the
+# two lists cannot drift: its hidden fields are session, window and pane, and
+# a header row has no pane. Colour off: the popup passes no --ansi here.
+pane_rows() {
+  local sock=""
+  [ "$SFLAG" = -S ] && sock="$SOCKET"
+  NO_COLOR=1 ROOST_SWITCH_SOCK="$sock" "$ROOST_HOME/scripts/roost-switch" --rows 2>/dev/null \
+    | awk -F'\t' '$3 != "" { l = $4; sub(/^ +/, "", l); print $3 "\t" l }'
+}
+
+# at_shell PANE -> 0 when PANE is at a bare shell prompt right now: its own
+# process holds its terminal and is a bare shell (roost_close_bare_shell, the
+# rule `roost close` uses). A badge does not answer this: a young agent has
+# none until its first turn, an interrupt or a declined dialog unsets it, and
+# an agent that left can leave one on its shell (fix G1).
+at_shell() {
+  local info pid cmd fg
+  info="$(t display-message -p -t "$1" '#{pane_pid} #{pane_current_command}' 2>/dev/null || true)"
+  pid="${info%% *}" cmd="${info#* }"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  fg="$(ps -o tpgid= -p "$pid" 2>/dev/null || true)"
+  fg="${fg//[[:space:]]/}"
+  [ "$fg" = "$pid" ] && roost_close_bare_shell "$pid" "$cmd"
+}
+
+# choices_pane CALLER MODE — MODE all: every pane, the caller first, then the
+# agents, then the rest; done: the done agents but the caller; agent: every
+# pane NOT at a bare shell prompt, badged or not, and never the caller (Enter
+# on the first row would send to your own agent), for send.
+choices_pane() {
+  local me="$1" mode="$2" rows states p shells=""
+  rows="$(pane_rows)"
+  states="$(t list-panes -a -F '#{pane_id} #{@agent_state}' 2>/dev/null || true)"
+  if [ "$mode" = agent ]; then
+    for p in $(t list-panes -a -F '#{pane_id}' 2>/dev/null || true); do
+      at_shell "$p" && shells="$shells $p"
+    done
+  fi
+  # The states go in through the environment, not -v: BSD awk refuses a -v
+  # value with a newline in it ("newline in string").
+  printf '%s\n' "$rows" | ROOST_DO_STATES="$states" awk -F'\t' -v me="$me" -v mode="$mode" -v shells="$shells" '
+    BEGIN {
+      n = split(ENVIRON["ROOST_DO_STATES"], s, "\n")
+      for (i = 1; i <= n; i++) { split(s[i], f, " "); st[f[1]] = f[2] }
+      n = split(shells, sh, " ")
+      for (i = 1; i <= n; i++) atshell[sh[i]] = 1
+    }
+    $1 == "" { next }
+    mode == "done" { if ($1 != me && st[$1] == "done") print; next }
+    mode == "agent" && ($1 == me || ($1 in atshell)) { next }
+    $1 == me { mine = $0; next }
+    st[$1] != "" { agents[++na] = $0; next }
+    { rest[++nr] = $0 }
+    END {
+      if (mode == "done") exit
+      if (mine != "") print mine
+      for (i = 1; i <= na; i++) print agents[i]
+      for (i = 1; i <= nr; i++) print rest[i]
+    }'
+}
+
+choices_window() {
+  local me="$1" ms=""
+  [ -n "$me" ] && ms="$(t display-message -p -t "$me" '#{session_name}' 2>/dev/null || true)"
+  t list-windows -a -F '#{window_id}	#{session_name}	#{window_index}	#{window_name}	#{window_panes}' 2>/dev/null \
+    | awk -F'\t' -v ms="$ms" '
+      { row = $1 "\t" $2 ":" $3 " " $4 "  (" $5 (($5 == 1) ? " pane)" : " panes)") }
+      $2 == ms { print row; next }
+      { rest[++n] = row }
+      END { for (i = 1; i <= n; i++) print rest[i] }'
+}
+
+choices_session() {
+  local me="$1" ms=""
+  [ -n "$me" ] && ms="$(t display-message -p -t "$me" '#{session_name}' 2>/dev/null || true)"
+  t list-sessions -F '#{session_name}	#{session_windows}' 2>/dev/null \
+    | awk -F'\t' -v ms="$ms" '
+      { row = $1 "\t" $1 "  (" $2 (($2 == 1) ? " window)" : " windows)") }
+      $1 == ms { last = row; next }
+      { print row }
+      END { if (last != "") print last }'
+}
+
+# --- the file and brief choices (§5.3) ----------------------------------------
+
+# json_text DOC -> the decoded "text" of a `roost read --json` document, when
+# its "source" is a reply or a kept record; nothing for a screen fallback (a
+# screen is read on its own below, and it is not the reply). The encoder
+# (scripts/lib/roost-jsonout.sh) escapes only ", \, and control characters, and
+# passes UTF-8 through, so these escapes are the whole set to undo. No python3
+# or jq: neither is a runtime dependency of roost.
+json_text() {
+  printf '%s' "$1" | LC_ALL=C awk '
+    {
+      doc = $0
+      if (doc !~ /"source":"(reply|record)"/) exit
+      i = index(doc, "\"text\":\""); if (!i) exit
+      s = substr(doc, i + 8); out = ""; n = length(s); j = 1
+      while (j <= n) {
+        c = substr(s, j, 1)
+        if (c == "\"") break
+        if (c != "\\") { out = out c; j++; continue }
+        e = substr(s, j + 1, 1); j += 2
+        if (e == "n") out = out "\n"
+        else if (e == "t") out = out "\t"
+        else if (e == "r") out = out "\r"
+        else if (e == "b") out = out "\b"
+        else if (e == "f") out = out "\f"
+        else if (e == "u") {
+          h = tolower(substr(s, j, 4)); j += 4; v = 0
+          for (k = 1; k <= 4; k++) v = v * 16 + index("0123456789abcdef", substr(h, k, 1)) - 1
+          # Only control characters reach a \u from the encoder; anything else
+          # becomes a space, which can only split a word, never join one.
+          out = out ((v > 0 && v < 128) ? sprintf("%c", v) : " ")
+        }
+        else out = out e
+      }
+      printf "%s", out
+    }'
+}
+
+# The awk that cuts candidate words, one per line, in the order §5.3 step 6
+# wants them: for the reply, by position from the end (the last thing named
+# first); for the screen, line by line from the bottom, each line's words from
+# its end, then the join of the line above's last word and this line's first
+# word (step 3: a path the TUI split). Words are cut on blanks and on
+# ` ' " ( ) [ ] < > , ; and, from the reply only, each backtick span and each
+# ](target) is also taken whole, which keeps a name with a space (M3, M4).
+ROOST_DO_WORDS_AWK='
+BEGIN { sep = " \t`'"'"'\"()[]<>,;" }
+function cut(line, base,   i, n, c, w, start) {
+  n = length(line); w = ""
+  for (i = 1; i <= n + 1; i++) {
+    c = (i <= n) ? substr(line, i, 1) : " "
+    if (index(sep, c)) { if (w != "") { pos[++np] = base + start; word[np] = w }; w = ""; continue }
+    if (w == "") start = i
+    w = w c
+  }
+}
+{ text = (NR == 1) ? $0 : text "\n" $0; lines[NR] = $0 }
+END {
+  if (mode == "reply") {
+    # Positions over the whole text, newlines counted, so a word on a later
+    # line sorts after every word on an earlier one.
+    np = 0; base = 0
+    for (l = 1; l <= NR; l++) { cut(lines[l], base); base += length(lines[l]) + 1 }
+    nw = np
+    t = text; off = 0
+    while ((i = index(t, "`")) > 0) {
+      rest = substr(t, i + 1); j = index(rest, "`")
+      if (!j) break
+      span = substr(rest, 1, j - 1)
+      if (span != "" && span !~ /\n/) { pos[++np] = off + i; word[np] = span }
+      off += i + j; t = substr(rest, j + 1)
+    }
+    ns = np
+    t = text; off = 0
+    while ((i = index(t, "](")) > 0) {
+      rest = substr(t, i + 2); j = index(rest, ")")
+      if (!j) break
+      tg = substr(rest, 1, j - 1)
+      if (tg != "" && tg !~ /\n/) { pos[++np] = off + i; word[np] = tg }
+      off += i + 1; t = rest
+    }
+    # Largest position first. The three runs -- words 1..nw, backtick spans
+    # nw+1..ns, link targets ns+1..np -- are each already in rising order, so
+    # they are merged from their ends, one pass. (An insertion sort here was
+    # quadratic on input always in its worst order: 10000 words, minutes.)
+    # On a tie the earlier run goes first, the order they were found in.
+    a1 = nw; a2 = ns; a3 = np
+    while (a1 >= 1 || a2 > nw || a3 > ns) {
+      b = 0
+      if (a1 >= 1) b = a1
+      if (a2 > nw && (b == 0 || pos[a2] > pos[b])) b = a2
+      if (a3 > ns && (b == 0 || pos[a3] > pos[b])) b = a3
+      print word[b]
+      if (b == a1) a1--; else if (b == a2) a2--; else a3--
+    }
+    exit
+  }
+  for (l = NR; l >= 1; l--) {
+    np = 0; cut(lines[l], 0)
+    for (a = np; a >= 1; a--) print word[a]
+    first = (np >= 1) ? word[1] : ""
+    if (l > 1 && first != "") {
+      np = 0; cut(lines[l - 1], 0)
+      if (np >= 1) print word[np] first
+    }
+  }
+}'
+
+# file_rows PANE -> "PATH<TAB>LABEL" for every regular file PANE's last reply,
+# then its screen, names, last named first, each file once (§5.3).
+file_rows() {
+  local p="$1" dir reply screen w seen=$'\n' abs real d b lbl
+  dir="$(t display-message -p -t "$p" '#{pane_current_path}' 2>/dev/null || true)"
+  reply="$(json_text "$("$ROOST" read --json "$p" 2>/dev/null || true)")"
+  screen="$("$ROOST" screen "$p" 200 2>/dev/null || true)"
+  {
+    [ -n "$reply" ] && printf '%s\n' "$reply" | LC_ALL=C awk -v mode=reply "$ROOST_DO_WORDS_AWK"
+    [ -n "$screen" ] && printf '%s\n' "$screen" | LC_ALL=C awk -v mode=screen "$ROOST_DO_WORDS_AWK"
+  } | while IFS= read -r w; do
+    # Step 4: trailing . , : ; ) off, then a :LINE or :LINE:COL suffix, then
+    # the trailing marks again (`x.md:12.`). ~/ is HOME; a relative path is
+    # read against the pane's own directory.
+    while :; do case "$w" in *[.,:\;\)]) w="${w%?}" ;; *) break ;; esac; done
+    case "$w" in *:[0-9]*)
+      b="${w##*:}"; case "$b" in *[!0-9]*) ;; *) w="${w%:*}" ;; esac
+      case "$w" in *:[0-9]*) b="${w##*:}"; case "$b" in *[!0-9]*) ;; *) w="${w%:*}" ;; esac ;; esac ;;
+    esac
+    while :; do case "$w" in *[.,:\;\)]) w="${w%?}" ;; *) break ;; esac; done
+    [ -n "$w" ] || continue
+    case "$w" in
+      '~/'*) abs="$HOME/${w#\~/}" ;;
+      /*) abs="$w" ;;
+      *) [ -n "$dir" ] || continue; abs="$dir/$w" ;;
+    esac
+    # A builtin test first, so only a path that exists pays for the subshell
+    # that finds its real path (step 5: repeats dropped by real path).
+    [ -f "$abs" ] || continue
+    d="${abs%/*}"; b="${abs##*/}"; [ -n "$d" ] || d=/
+    d="$(cd -P -- "$d" 2>/dev/null && pwd -P)" || continue
+    real="${d%/}/$b"
+    case "$seen" in *$'\n'"$real"$'\n'*) continue ;; esac
+    seen="$seen$real"$'\n'
+    lbl="$real"
+    case "$real" in "${dir%/}/"*) lbl="${real#"${dir%/}/"}" ;; "$HOME"/*) lbl="~/${real#"$HOME"/}" ;; esac
+    printf '%s\t%s\n' "$real" "$lbl"
+  done
+}
+
+# brief_rows PANE -> file_rows, then the newest 20 .claude/reports/*.md of the
+# caller's checkout and of its main checkout (a worktree's briefs often live
+# in the main one), newest first by modification time, none listed twice.
+brief_rows() {
+  local p="$1" files top common main f d dirs=() seen=$'\n' real
+  files="$(file_rows "$p")"
+  [ -n "$files" ] && printf '%s\n' "$files"
+  while IFS="$(printf '\t')" read -r real _; do seen="$seen$real"$'\n'; done <<< "$files"
+  top="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
+  common="$(git -C "$PWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  [ -n "$top" ] && dirs+=("$top/.claude/reports")
+  case "$common" in */.git) main="${common%/.git}"; [ "$main" != "$top" ] && dirs+=("$main/.claude/reports") ;; esac
+  [ "${#dirs[@]}" -gt 0 ] || return 0
+  local -a found=()
+  for d in "${dirs[@]}"; do
+    for f in "$d"/*.md; do [ -f "$f" ] && found+=("$f"); done
+  done
+  [ "${#found[@]}" -gt 0 ] || return 0
+  # ls -t: newest first, by modification time, across both folders at once.
+  ls -t -- "${found[@]}" 2>/dev/null | head -n 20 | while IFS= read -r f; do
+    real="$(cd -P -- "${f%/*}" 2>/dev/null && pwd -P)/${f##*/}"
+    case "$seen" in *$'\n'"$real"$'\n'*) continue ;; esac
+    printf '%s\t%s\n' "$real" "${real#"${top%/}/"}"
+  done
+}
+
+do_choices() {
+  local kind="$1" pane="$2" i
+  case "$kind" in
+    preset)
+      for i in "${!EK[@]}"; do
+        [ "${EK[i]}" = preset ] || continue
+        printf '%s\t%-20s %s\n' "${EN[i]}" "${EN[i]}" "${EC[i]}"
+      done ;;
+    placement)
+      printf 'window\twindow    a new window (the default)\n'
+      printf 'split\tsplit     a pane beside this one\n'
+      printf 'worktree\tworktree  a new window in a new git worktree\n' ;;
+    how)
+      printf 'join\tjoin      bring a pane into this window\n'
+      printf 'break\tbreak     break a pane out into its own window\n'
+      printf 'window\twindow    move a pane into another window\n'
+      printf 'session\tsession   move a pane into another session\n' ;;
+    pane) choices_pane "$pane" all ;;
+    agent) choices_pane "$pane" agent ;;
+    done) choices_pane "$pane" done ;;
+    window) choices_window "$pane" ;;
+    session) choices_session "$pane" ;;
+    file|brief)
+      [ -n "$pane" ] || { warn "--choices $kind: needs --pane TGT, or a caller"; exit 2; }
+      if [ "$kind" = file ]; then file_rows "$pane"; else brief_rows "$pane"; fi ;;
+    *) warn "--choices: unknown kind '$kind'"; exit 2 ;;
+  esac
+  return 0
+}
+
+# --- running a user's or an extension's action -------------------------------
+
+# run_action INDEX INPUT... — §4.3. Each input is checked (a live pane, an
+# existing regular file) before anything runs, and reaches the command only as
+# the value of ROOST_DO_PANE / ROOST_DO_FILE: the shell only ever sees the
+# variable's NAME, so no value is pasted into shell text.
+run_action() {
+  local idx="$1"; shift
+  local name="${EN[idx]}" kinds="${EI[idx]}" cmd="${EC[idx]}" k pane="" file="" want=""
+  local -a ks=()
+  if [ -n "$kinds" ]; then
+    local IFS=,
+    # shellcheck disable=SC2206 -- the kinds are the words pane and file.
+    ks=($kinds)
+    unset IFS
+  fi
+  # Upper case by hand, not ${k^^}: that is bash 4, and macOS ships 3.2.
+  for k in ${ks[@]+"${ks[@]}"}; do
+    case "$k" in pane) want="$want PANE" ;; file) want="$want FILE" ;; esac
+  done
+  if [ "$#" -ne "${#ks[@]}" ]; then
+    warn "$name: needs${want:- nothing}; got $# input(s)"
+    exit 2
+  fi
+  for k in ${ks[@]+"${ks[@]}"}; do
+    case "$k" in
+      pane) check_pane "$1" || { warn "$name: '$1' is not a live pane"; exit 2; }; pane="$PANE_OK" ;;
+      file) check_file "$1" || { warn "$name: '$1' is not an existing regular file"; exit 2; }; file="$FILE_OK" ;;
+    esac
+    shift
+  done
+  local -a envs=(ROOST_DO_PANE="$pane" ROOST_DO_FILE="$file" ROOST_DO_CWD="$PWD")
+  if [ "${EM[idx]}" = main ]; then
+    # $ROOST_HOME/bin first, so `roost` in the command is this checkout's, and
+    # ROOST_SOCKET (exported above) keeps it on this server.
+    if [ -n "$CALLER" ]; then
+      env "${envs[@]}" TMUX_PANE="$CALLER" PATH="$ROOST_HOME/bin:$PATH" sh -c "$cmd"
+    else
+      env -u TMUX_PANE "${envs[@]}" PATH="$ROOST_HOME/bin:$PATH" sh -c "$cmd"
+    fi
+    return
+  fi
+  # An extension's: its words, no shell, through the normal dispatch (§4.5),
+  # so it gets exactly the environment and authority it gets when typed.
+  local -a words=() w
+  local IFS=' '
+  # shellcheck disable=SC2206 -- split on spaces, by design: no quotes.
+  set -f; words=($cmd); set +f
+  unset IFS
+  local -a argv=()
+  for w in "${words[@]}"; do
+    case "$w" in
+      '{pane}') argv+=("$pane") ;;
+      '{file}') argv+=("$file") ;;
+      '{cwd}') argv+=("$PWD") ;;
+      *) argv+=("$w") ;;
+    esac
+  done
+  if [ -n "$CALLER" ]; then
+    TMUX_PANE="$CALLER" "$ROOST" "${argv[@]}"
+  else
+    env -u TMUX_PANE "$ROOST" "${argv[@]}"
+  fi
+}
+
+# --- the built-ins (§3.1) -----------------------------------------------------
+#
+# Glue only. Each maps onto an existing verb or one tmux command, run as an
+# argument list, never through a shell string.
+
+# json_field DOC KEY -> the string value of "KEY":"..." in DOC, or nothing (a
+# null, or no such key). Only for the documents roost's own verbs print, and
+# only for the keys read here (a pane id, a stable ID, a window name, a path):
+# none of those can hold a quote, and the encoder escapes one anyway.
+json_field() {
+  local doc="$1" key="$2" v
+  case "$doc" in *"\"$key\":\""*) ;; *) return 0 ;; esac
+  v="${doc#*\"$key\":\"}"
+  v="${v%%\"*}"
+  printf '%s' "$v"
+}
+
+# pane_label PANE -> its stable ID, or its %N when it has none.
+pane_label() {
+  local id
+  id="$(t display-message -p -t "$1" '#{@roost-id}' 2>/dev/null || true)"
+  printf '%s' "${id:-$1}"
+}
+
+# focus_to PANE — §3.2, Decision 2. Only with --focus, only after a spawn that
+# succeeded: ONE tmux command, switch-client -c CLIENT -t %N, which selects
+# the session, the window and the pane at once. A switch that fails (the
+# client detached, the pane already gone) does not undo the spawn: its error
+# is the second stdout line and the exit stays 0.
+focus_to() {
+  [ -n "$FOCUS" ] || return 0
+  local e
+  e="$(t switch-client -c "$FOCUS" -t "$1" 2>&1 >/dev/null)" || {
+    printf '%s\n' "${e:-roost do: could not move $FOCUS to $1}"
+  }
+  return 0
+}
+
+bi_spawn() {
+  local preset="${1:-}" place="${2:-window}" cmd doc new name rid wt e
+  if [ -z "$preset" ] || [ "$#" -gt 2 ]; then
+    warn "spawn: needs PRESET [window|split|worktree]"; exit 2
+  fi
+  find_entry preset "$preset" || { warn "spawn: '$preset' is not a listed preset (roost do --choices preset)"; exit 2; }
+  cmd="${EC[FOUND]}"
+  case "$place" in
+    window|worktree)
+      # CMD is ONE argument, so tmux runs it through the shell and the
+      # preset's own quoting works (§3.1). --json for the pane and its ID;
+      # --cwd for worktree, so the repository is the caller's, as typed.
+      e="$work_err"
+      if [ "$place" = window ]; then
+        doc="$("$ROOST" spawn --json "$preset" "$cmd" 2>"$e")" || { cat "$e" >&2; exit 1; }
+      else
+        doc="$("$ROOST" spawn --worktree --cwd "$PWD" --json "$preset" "$cmd" 2>"$e")" || {
+          local rc=$?; cat "$e" >&2; exit "$rc"; }
+      fi
+      new="$(json_field "$doc" pane)"; rid="$(json_field "$doc" roost_id)"
+      name="$(json_field "$doc" name)"; wt="$(json_field "$doc" worktree)"
+      [ -n "$new" ] || { warn "spawn: the pane could not be made"; exit 1; }
+      if [ "$place" = window ]; then
+        printf 'spawned %s in window %s\n' "${rid:-$new}" "$name"
+      else
+        printf 'spawned %s in window %s, worktree %s\n' "${rid:-$new}" "$name" "$wt"
+      fi ;;
+    split)
+      need_caller spawn
+      new="$(TMUX_PANE="$CALLER" "$ROOST" split -h -n "$preset" "$cmd")" || exit 1
+      [ -n "$new" ] || { warn "spawn: the pane could not be made"; exit 1; }
+      printf 'spawned %s beside %s\n' "$(pane_label "$new")" "$(pane_label "$CALLER")" ;;
+    *)
+      warn "spawn: placement '$place' is not window, split or worktree"; exit 2 ;;
+  esac
+  focus_to "$new"
+  exit 0
+}
+
+bi_open() {
+  [ "$#" -eq 1 ] || { warn "open: needs FILE"; exit 2; }
+  check_file "$1" || { warn "open: '$1' is not an existing regular file"; exit 2; }
+  command -v preen >/dev/null 2>&1 || { warn "open: install preen"; exit 1; }
+  need_caller open
+  local new
+  new="$(TMUX_PANE="$CALLER" "$ROOST" view -n preen preen "$FILE_OK" 2>"$work_err")" || {
+    cat "$work_err" >&2; exit 1; }
+  printf 'opened %s in preen (%s)\n' "${FILE_OK##*/}" "$new"
+  exit 0
+}
+
+bi_move() {
+  local how="${1:-}" pane want e where
+  case "$how" in
+    join|break) want=2 ;;
+    window|session) want=3 ;;
+    '') warn "move: needs join|break|window|session PANE [WINDOW|SESSION]"; exit 2 ;;
+    *) warn "move: '$how' is not join, break, window or session"; exit 2 ;;
+  esac
+  if [ "$#" -ne "$want" ]; then
+    case "$how" in
+      window) warn "move window: needs PANE WINDOW" ;;
+      session) warn "move session: needs PANE SESSION" ;;
+      *) warn "move $how: needs PANE" ;;
+    esac
+    exit 2
+  fi
+  check_pane "$2" || { warn "move: '$2' is not a live pane"; exit 2; }
+  pane="$PANE_OK"
+  case "$how" in
+    join)
+      need_caller move
+      [ "$pane" != "$CALLER" ] || { warn "move join: $pane is the caller itself"; exit 1; }
+      if [ "$(t display-message -p -t "$pane" '#{window_id}')" = "$(t display-message -p -t "$CALLER" '#{window_id}')" ]; then
+        warn "move join: $pane is already in this window"; exit 1
+      fi
+      e="$(t join-pane -d -h -s "$pane" -t "$CALLER" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+    break)
+      e="$(t break-pane -d -s "$pane" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+    window)
+      t list-windows -a -F '#{window_id}' 2>/dev/null | grep -qxF -- "$3" \
+        || { warn "move window: '$3' is not a live window (@N)"; exit 2; }
+      e="$(t join-pane -d -s "$pane" -t "$3" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+    session)
+      t list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- "$3" \
+        || { warn "move session: '$3' is not a live session"; exit 2; }
+      e="$(t break-pane -d -s "$pane" -t "=$3:" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+  esac
+  # A join that leaves panes behind fires no hook roost saves on (the comment
+  # above after-split-window in tmux/roost.conf), so save here. --auto prints
+  # nothing and exits 0 whatever happens.
+  "$ROOST" save --auto --trigger do-move >/dev/null 2>&1 || true
+  where="$(t display-message -p -t "$pane" '#{session_name}:#{window_index} #{window_name}' 2>/dev/null || true)"
+  printf 'moved %s to %s\n' "$(pane_label "$pane")" "$where"
+  exit 0
+}
+
+bi_send() {
+  [ "$#" -eq 2 ] || { warn "send: needs BRIEF PANE"; exit 2; }
+  check_file "$1" || { warn "send: '$1' is not an existing regular file"; exit 2; }
+  check_pane "$2" || { warn "send: '$2' is not a live pane"; exit 2; }
+  local brief="$FILE_OK" pane="$PANE_OK" from rc=0 got
+  # Never into a bare shell prompt (fix G1): the text is TYPED, and at a
+  # prompt a brief named `b;touch x.md` would run. at_shell asks what is in
+  # the pane now, as `roost close` does, not its badge. Not send's
+  # --agent-only guard: that one needs the agent to own the pane's first
+  # process and its identity options, so it refuses an agent started from a
+  # shell prompt. Asked last, right before the send.
+  local -a fromarg=()
+  from="$(caller_label)"
+  [ -n "$from" ] && fromarg=(--from "$from")
+  # No --when-idle: it would hold the popup for minutes (§3.1). Exit codes
+  # pass through: 3 blocked, 4 no turn began (the text WAS submitted).
+  if at_shell "$pane"; then
+    warn "send: $pane is at a shell prompt, not an agent -- nothing sent"
+    exit 2
+  fi
+  got="$("$ROOST" send ${fromarg[@]+"${fromarg[@]}"} "$pane" "Read $brief and follow it.")" || rc=$?
+  if [ "$rc" = 0 ]; then
+    case "$got" in
+      *' '*) printf 'sent to %s (turn %s)\n' "$(pane_label "$pane")" "${got##* }" ;;
+      *) printf 'sent to %s\n' "$(pane_label "$pane")" ;;
+    esac
+  fi
+  exit "$rc"
+}
+
+bi_close_done() {
+  local all=0 p closed=0 refused=0 st
+  local -a panes=()
+  if [ "${1:-}" = --all ]; then
+    [ "$#" -eq 1 ] || { warn "close-done: --all takes no panes"; exit 2; }
+    all=1
+    while IFS=' ' read -r p st; do
+      [ "$st" = done ] && [ "$p" != "$CALLER" ] && panes+=("$p")
+    done < <(t list-panes -a -F '#{pane_id} #{@agent_state}' 2>/dev/null || true)
+  else
+    [ "$#" -ge 1 ] || { warn "close-done: needs PANE... or --all"; exit 2; }
+    # Every pane is checked before any is closed: a bad input is a usage
+    # error, and closes nothing.
+    for p in "$@"; do
+      check_pane "$p" || { warn "close-done: '$p' is not a live pane"; exit 2; }
+      panes+=("$PANE_OK")
+    done
+  fi
+  for p in ${panes[@]+"${panes[@]}"}; do
+    # Only a ✅ done pane: this is close-DONE. `close` itself would end an
+    # idle agent or a plain shell, which is not what was asked.
+    st="$(t display-message -p -t "$p" '#{@agent_state}' 2>/dev/null || true)"
+    if [ "$p" = "$CALLER" ]; then
+      warn "close-done: $p is the caller -- refused"; refused=$((refused + 1)); continue
+    fi
+    if [ "$st" != done ]; then
+      warn "close-done: $p is not done (${st:-no badge}) -- refused"; refused=$((refused + 1)); continue
+    fi
+    # A pane that shares a window is refused HERE. The spec (§3.1) has
+    # `close` refuse it, and `close` does not: it refuses a TARGET that names
+    # a window of several panes, but a %N in such a window it closes (measured
+    # while building this; bin/roost, the `close` arm, step 1). The spec's
+    # outcome is kept -- such a pane is a helper beside someone, and closing
+    # it from a list of done panes would change a layout nobody asked to
+    # change -- and the mismatch is reported, not built around in `close`.
+    if [ "$(t display-message -p -t "$p" '#{window_panes}' 2>/dev/null || true)" != 1 ]; then
+      warn "close-done: $p shares a window with other panes -- refused (roost close $p closes it)"
+      refused=$((refused + 1)); continue
+    fi
+    # Never --force. A refusal `close` makes itself (the last pane of a
+    # session, a pane that went busy) is printed as it says it, and the rest
+    # go on.
+    if "$ROOST" close "$p" >/dev/null 2>"$work_err"; then
+      closed=$((closed + 1))
+    else
+      sed 's/^/roost do: close-done: /' "$work_err" >&2
+      refused=$((refused + 1))
+    fi
+  done
+  if [ "$refused" -gt 0 ]; then
+    printf 'closed %s, refused %s\n' "$closed" "$refused"; exit 1
+  fi
+  printf 'closed %s\n' "$closed"
+  exit 0
+}
+
+# --- the command line ---------------------------------------------------------
+
+find_caller
+FOCUS=""
+case "${1:-}" in
+  ''|--list)
+    json=0
+    [ "${2:-}" = --json ] && json=1
+    load_actions
+    do_list "$json"
+    exit 0 ;;
+  --inputs)
+    shift
+    [ "$#" -ge 1 ] || { usage; exit 2; }
+    load_actions
+    do_inputs "$@"
+    exit 0 ;;
+  --choices)
+    shift
+    [ "$#" -ge 1 ] || { usage; exit 2; }
+    kind="$1"; shift
+    cpane="$CALLER"
+    if [ "${1:-}" = --pane ]; then
+      [ "$#" -ge 2 ] || { usage; exit 2; }
+      check_pane "$2" || { warn "--choices: '$2' is not a live pane"; exit 2; }
+      cpane="$PANE_OK"
+    fi
+    load_actions
+    do_choices "$kind" "$cpane"
+    exit 0 ;;
+  --focus)
+    [ "$#" -ge 3 ] || { usage; exit 2; }
+    FOCUS="$2"; shift 2 ;;
+  --help|-h)
+    usage; exit 0 ;;
+  -*)
+    warn "unknown flag '$1'"; usage; exit 2 ;;
+esac
+
+action="$1"; shift
+load_actions
+# One scratch file for a verb's stderr, kept only to print it again on failure.
+work_err="$(mktemp "${TMPDIR:-/tmp}/roost-do.XXXXXX")" || exit 1
+trap 'rm -f "$work_err"' EXIT
+case "$action" in
+  spawn) bi_spawn "$@" ;;
+  open) bi_open "$@" ;;
+  move) bi_move "$@" ;;
+  send) bi_send "$@" ;;
+  close-done) bi_close_done "$@" ;;
+esac
+# --focus acts on a spawn only (§3.2): with any other action it is accepted
+# and does nothing, so the popup can pass it every time.
+find_entry action "$action" || { warn "no action named '$action' (roost do --list)"; exit 2; }
+run_action "$FOUND" "$@"

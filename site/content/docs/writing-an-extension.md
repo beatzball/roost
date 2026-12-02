@@ -61,7 +61,7 @@ Three rules. The rest of your repository is yours.
 
 - **`roost-ext.json` at the repository root.** Not in a subdirectory, not named anything else. That file is what makes a repository an extension.
 - **`bin/roost-<cmd>` for every command you declare**, and it must be executable. Git records the executable bit, so `chmod +x` before you commit, and check it survived: a declared command with no executable behind it is refused at install time.
-- **Everything else is yours.** Sources, tests, a Makefile, a vendored dependency — roost clones the repository and never looks at the rest of it.
+- **Everything else is yours.** Sources, tests, a Makefile, a vendored dependency — roost clones the repository and never looks at the rest of it, except one optional file: `roost-actions`, below.
 
 ## The manifest
 
@@ -182,6 +182,20 @@ That is a real cost to them, so do not ask for it unless your command needs it. 
 Be honest about the other half too, because your users are told it at the same prompt: **`needs` is a declaration, not a boundary.** Not declaring it does not stop your code reaching the fleet — it only means you did not say so. Roost withholds the convenient route and nothing more. So if your command talks to the agents, declare it; an extension that reaches them without declaring it is doing something its users were not shown.
 
 If you add `fleet` in a later version, roost calls that out on its own line when a user runs `roost ext update`, and asks them again. Growing your authority is visible. Plan for it rather than being surprised by it.
+
+## Adding actions to the omnibar: `roost-actions`
+
+An extension can put actions in the omnibar (`prefix o`) and in `roost do` with a `roost-actions` file at its repository root. It is optional, and an extension without it is unchanged. Same format as a user's [actions file](/docs/driving-a-fleet#the-actions-file), with two limits:
+
+```
+action add      note add {file}
+action here     note at {pane} {cwd}
+```
+
+- **Only `action` lines.** A `preset` line is skipped: presets are the user's.
+- **The first word must be a command your manifest claims**, in `commands`. The rest is split on spaces — no quotes, no shell — and a placeholder must be a whole word. Roost runs the line as `roost CMD WORD…`, through the normal dispatch, so your command gets exactly the environment and the authority it gets when typed. An action adds no new route into the fleet.
+
+Your actions are listed and typed as `NAME:ACTION` — `roost do note:add docs/plan.md` — where `NAME` is your manifest's `name`, so they can never shadow a built-in, a user's action, or another extension's. The name rule (lower-case letters, digits and `-`, at most 32 characters) applies to the part after the colon. A line roost cannot use is skipped with a warning naming the file and the line, which a user sees above the popup's list and in `roost do --list`.
 
 ## Testing it before you publish
 
