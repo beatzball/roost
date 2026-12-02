@@ -594,6 +594,7 @@ cat > "$work/fz/fzf" <<EOF
 #!/usr/bin/env bash
 for a in "\$@"; do case "\$a" in --filter|--filter=*) exec "$REAL_FZF" "\$@" ;; esac; done
 printf '%s\n' "\$*" >> "$work/fzf-calls"
+printf 'TMUX_PANE=%s\nPWD=%s\n' "\${TMUX_PANE:-}" "\$PWD" > "$work/fzf-env"
 q="\$(head -n 1 "\$ROOST_TEST_FZF_QUERIES")"
 tail -n +2 "\$ROOST_TEST_FZF_QUERIES" > "\$ROOST_TEST_FZF_QUERIES.t"; mv "\$ROOST_TEST_FZF_QUERIES.t" "\$ROOST_TEST_FZF_QUERIES"
 expect=0 multi=0 args=()
@@ -690,3 +691,97 @@ IFS="$oldifs"
 out="$(PATH="$nofzf" "$HERE/scripts/roost-omnibar" 2>&1)"; rc=$?
 assert_eq "$rc|$out" "0|roost: install fzf for the omnibar; every action is also roost do" \
   "tier none: the message, and exit 0"
+
+echo "=== the nested client: a real popup on a real client (M1)"
+T new-session -d -s rig -x 160 -y 46 -c "$work" 'ENV= exec /bin/sh'
+RA="$(T display-message -p -t rig: '#{pane_id}')"
+RB="$(T split-window -d -P -F '#{pane_id}' -t "$RA" -c "$R3" 'ENV= exec /bin/sh')"
+require_pane "$RB" "the second rig pane"
+WR="$(opt "$RA" '#{window_id}')"
+T select-pane -t "$RB"
+# The key exactly as tmux/roost.conf binds it, and nothing else of that file.
+grep '^bind o ' "$HERE/tmux/roost.conf" > "$work/bind-o.conf"
+assert_eq "$(cat "$work/bind-o.conf")" "bind o display-popup -E -w 80% -h 70% '\$ROOST_HOME/scripts/roost-omnibar'" \
+  "tmux/roost.conf binds prefix o to the omnibar popup"
+T source-file "$work/bind-o.conf"
+assert_contains "$(T list-keys -T prefix o)" "roost-omnibar" "the binding loads"
+# What a real roost server carries for its popups: ROOST_HOME (bin/roost sets
+# it), and here the fake fzf first on PATH and its queue of answers.
+T set-environment -g ROOST_HOME "$HERE"
+T set-environment -g PATH "$work/fz:$work/bin:$PATH"
+T set-environment -g ROOST_TEST_FZF_QUERIES "$work/queries"
+roost_test_nested_client "$s" rig || { printf '  FAIL: no client attached to the rig\n'; exit 1; }
+CL="$ROOST_TEST_CLIENT"
+trap 'roost_test_nested_teardown; tmux -S "$s" kill-server 2>/dev/null; rm -rf "$work"' EXIT
+OT() { tmux -S "$ROOST_TEST_OUTER_SOCK" "$@"; }
+OT new-window -d -t outer: "env > '$work/outer-env'; exec sleep 600"
+wait_until 10 file_has "$work/outer-env"
+oe="$(cat "$work/outer-env")"
+assert_contains "$oe" "ROOST_SOCKET=$s" "the outer server's pane has this run's ROOST_SOCKET"
+assert_contains "$oe" "TMUX=$ROOST_TEST_OUTER_SOCK," "the outer server's pane is on the outer throwaway socket"
+assert_contains "$oe" "HOME=$work/home" "the outer server's pane has this run's HOME"
+printf '%s\n' "$oe" | grep -q '^ROOST_HOME='; assert_eq "$?" 1 "the outer server's pane has no ROOST_HOME"
+client_pane() { T display-message -c "$CL" -p '#{pane_id}' 2>/dev/null; }
+assert_eq "$(client_pane)" "$RB" "the client is on the rig's active pane"
+
+# press QUERY... — answer the popup's steps with QUERY..., press prefix o on
+# the client, and wait (bounded) until the popup has closed again.
+# The popup is open while its omnibar runs: a process of THIS checkout's
+# script (pgrep -f on the full path, which no live server's popup can share).
+popup_shut() { [ -s "$work/fzf-calls" ] && ! pgrep -f "$HERE/scripts/roost-omnibar" >/dev/null 2>&1; }
+press() {
+  printf '%s\n' "$@" > "$work/queries"
+  : > "$work/fzf-calls"; rm -f "$work/fzf-env"
+  OT send-keys -t outer:0 C-b o
+  wait_until 15 popup_shut
+}
+
+echo "=== the caller: the popup finds the pane that pressed the key"
+press '@esc'
+assert_eq "$(sed -n 1p "$work/fzf-env" 2>/dev/null)" "TMUX_PANE=$RB" "the omnibar's caller is the active pane, not the window's first"
+assert_eq "$(sed -n 2p "$work/fzf-env" 2>/dev/null)" "PWD=$R3" "the popup runs in the caller's directory, not the session's"
+T select-pane -t "$RA"
+press '@esc'
+assert_eq "$(sed -n 1p "$work/fzf-env" 2>/dev/null)" "TMUX_PANE=$RA" "control: with the other pane active, that one is the caller"
+assert_eq "$(sed -n 2p "$work/fzf-env" 2>/dev/null)" "PWD=$work" "control: and its directory"
+T select-pane -t "$RB"
+
+echo "=== focus after a spawn (Decision 2)"
+landed_on() { [ "$(client_pane)" = "$1" ]; }
+press '^spawn' '^sleeper' '^window'
+pw1="$(pane_named sleeper)"
+require_pane "$pw1" "the popup's spawn in a window"
+wait_until 10 landed_on "$pw1"; assert_true $? "--focus, window: the client's active pane is the new pane"
+[ "$(T display-message -c "$CL" -p '#{window_id}')" != "$WR" ]; assert_true $? "...in the new window"
+T switch-client -c "$CL" -t "$RB"
+press '^spawn' '^napper' '^split'
+pn1="$(pane_named napper)"
+require_pane "$pn1" "the popup's split"
+wait_until 10 landed_on "$pn1"; assert_true $? "--focus, split: the client's active pane is the new pane"
+assert_eq "$(T display-message -c "$CL" -p '#{window_id}')" "$WR" "...in the caller's window"
+T kill-pane -t "$pw1"; T kill-pane -t "$pn1"
+T switch-client -c "$CL" -t "$RB"
+rdp "$RB" spawn sleeper window
+pw2="$(pane_named sleeper)"
+require_pane "$pw2" "the command line's spawn"
+sleep 0.5
+assert_eq "$(client_pane)" "$RB" "control: roost do spawn with no --focus leaves the client where it was"
+T kill-pane -t "$pw2"
+rdp "$RB" --focus /dev/no-such-client spawn sleeper window
+pw3="$(pane_named sleeper)"
+assert_eq "$rc" 0 "--focus naming a gone client: exit 0"
+[ -n "$pw3" ] && alive "$pw3"; assert_true $? "...and the spawn happened"
+assert_prefix "$(printf '%s\n' "$out" | sed -n 1p)" "spawned " "...line 1 is the spawn"
+assert_contains "$(printf '%s\n' "$out" | sed -n 2p)" "can't find client" "...line 2 is tmux's error"
+[ -n "$pw3" ] && T kill-pane -t "$pw3"
+rm -f "$work/preen-args"
+PATH="$work/bin:$PATH" rdp "$RB" --focus "$CL" open plain.md
+wait_until 10 file_has "$work/preen-args"
+assert_eq "$rc|$(client_pane)" "0|$RB" "--focus with open: the view opens, focus does not move"
+pv="$(pane_named preen)"; [ -n "$pv" ] && T kill-pane -t "$pv"
+PM="$(T new-window -d -P -F '#{pane_id}' -t rig: 'exec sleep 600')"
+rdp "$RB" --focus "$CL" move join "$PM"
+assert_eq "$rc|$(client_pane)" "0|$RB" "--focus with move: the pane joins, focus does not move"
+T kill-pane -t "$PM"
+
+roost_test_nested_teardown

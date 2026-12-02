@@ -65,10 +65,12 @@ case "$CALLER" in %[0-9]*) ;; *) CALLER="" ;; esac
 # msg TEXT — to the person who pressed the key, by client name, whatever
 # TMUX_PANE now says. With no client (a headless run) it is printed instead.
 #
-# display-message expands its text as a FORMAT, and a format can run a shell
-# command: #(...). The text here carries file names and agents' output, so
-# every # is doubled, which tmux reads back as one literal #. A file named
-# `#(touch x).md` is shown, never run.
+# display-message expands its text as a FORMAT: `#{session_name}` in it comes
+# out as the session's name (measured, tmux 3.6). The text here carries file
+# names and agents' output, so every # is doubled, which tmux reads back as one
+# literal #, and a file named `x#{pane_id}.md` is shown as named. (A #(...)
+# job was measured NOT to run from display-message on tmux 3.6, with -p or
+# with -c; the doubling covers it too on any tmux that would.)
 msg() {
   local text="${1//#/##}"
   if [ -n "$CLIENT" ]; then
