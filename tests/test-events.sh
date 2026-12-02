@@ -639,6 +639,31 @@ for l in sys.stdin:
     d = json.loads(l); print(d["pane"] + "=" + d["reason"])' | sort | tr '\n' ' ')" "%3=server-gone %4=exited " \
   "a server that is gone: server-gone, and control: the pane pane-exited named still reads exited"
 
+# A removal that runs no hook of its own (review round 1): respawn-window -k
+# on a split window takes the extra panes and fires nothing for them, so no
+# run ever carries their evidence. A run from a hook skips such a pane only
+# for a while: it notes when it first saw it gone, and once that is
+# ROOST_EVENTS_GRACE seconds ago (10 by default, 2 here, set in the server so
+# its hooks' runs see it), the next run writes it as unknown.
+tmux -S "$s" set-environment -g ROOST_EVENTS_GRACE 2
+wr="$(tmux -S "$s" new-window -d -P -F '#{window_id}' 'ENV= exec /bin/sh')"
+pr="$(tmux -S "$s" split-window -d -t "$wr" -P -F '#{pane_id}' 'ENV= exec /bin/sh')"; require_pane "$pr" "pr"
+hook "$pr" working
+tmux -S "$s" respawn-window -k -t "$wr" 'ENV= exec /bin/sh'
+tmux -S "$s" list-panes -a -F '#{pane_id}' | grep -qx "$pr"; assert_eq "$?" "1" "(setup) respawn-window -k removed the split pane"
+pu="$(new_pane)"; hook "$pu" working; tmux -S "$s" kill-pane -t "$pu"
+assert_eq "$(reason_of "$pu")" "kill-pane" "(setup) an unrelated close ran its check"
+assert_eq "$("$ROOST" events --pane "$pr" | fields | grep -c '^closed|')" "0" \
+  "control: a pane gone with no hook of its own gets no line inside the bound"
+[ -f "$EVDIR/why/$boot.${pr#%}.seen" ]; assert_true $? "...and the run noted when it first saw it gone"
+sleep 3
+pu="$(new_pane)"; hook "$pu" working; tmux -S "$s" kill-pane -t "$pu"
+assert_eq "$(reason_of "$pu")" "kill-pane" "(setup) a second unrelated close ran its check"
+assert_eq "$("$ROOST" events --pane "$pr" | fields | tail -n 1)" "closed|working|null|null|unknown" \
+  "past the bound, the next close's run writes it, as unknown: no gone pane goes without a line"
+[ ! -e "$EVDIR/why/$boot.${pr#%}.seen" ]; assert_true $? "...and the note is used up"
+tmux -S "$s" set-environment -gu ROOST_EVENTS_GRACE
+
 # Every closed line in the log carries a value from the fixed list, and the
 # schema is still 1. No free text, so no prompt or reply text, can get in.
 bad="$(cat "$EVDIR"/[0-9]* | python3 -c '
