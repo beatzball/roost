@@ -1106,7 +1106,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 ### `roost status --json`
 
 ```json
-{"schema":1,"command":"status","running":true,"socket":"roost","socket_kind":"name","sessions":[{"name":"main","windows":2,"attached_clients":1}],"panes":[{"id":"%3","session":"main","window_id":"@1","window_index":1,"window_name":"api","pane_index":1,"name":null,"command":"claude","state":"working","since":1789000100,"session_id":"0f5c3a52-7d1e-4b8f-9c2a-51e3f0a7b6d4","cwd":"/home/you/src/api","harness":"claude","transcript":"/home/you/.claude/projects/-home-you-src-api/0f5c3a52-7d1e-4b8f-9c2a-51e3f0a7b6d4.jsonl","subagents":1,"background":null,"dialog":null,"was":null}]}
+{"schema":1,"command":"status","running":true,"socket":"roost","socket_kind":"name","sessions":[{"name":"main","windows":2,"attached_clients":1}],"panes":[{"id":"%3","session":"main","window_id":"@1","window_index":1,"window_name":"api","pane_index":1,"name":null,"command":"claude","agent_alive":true,"state":"working","since":1789000100,"session_id":"0f5c3a52-7d1e-4b8f-9c2a-51e3f0a7b6d4","cwd":"/home/you/src/api","harness":"claude","transcript":"/home/you/.claude/projects/-home-you-src-api/0f5c3a52-7d1e-4b8f-9c2a-51e3f0a7b6d4.jsonl","subagents":1,"background":null,"dialog":null,"was":null}]}
 ```
 
 | field | type | meaning |
@@ -1126,6 +1126,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 | `panes[].window_name` | string | window name |
 | `panes[].name` | string or `null` | the name given with `spawn`, `split` or `view -n`; `null` when there is none |
 | `panes[].command` | string | what the pane is running |
+| `panes[].agent_alive` | bool or `null` | `true` when the recorded agent process is alive, including while stopped or while a child shell has the foreground. `false` when the process has exited, is a zombie, or its PID has been reused. `null` when the pane has no agent process recorded with its birth time, or roost could not check the process |
 | `panes[].state` | string or `null` | the agent state; `null` for a pane no hook has stamped (a plain shell) |
 | `panes[].since` | integer or `null` | epoch seconds when that state was set |
 | `panes[].session_id` | string or `null` | the agent's own session id — the one its harness resumes by. Not the same as `session`, which is the tmux session |

@@ -195,7 +195,7 @@ status_doc() {
 import json, sys
 doc = json.load(sys.stdin)
 for pane, stable_id in zip(doc["panes"], sys.argv[1:]):
-    pane.update(roost_id=stable_id, role=None)
+    pane.update(roost_id=stable_id, role=None, agent_alive=None)
 print(json.dumps(doc))
 ' "$(T show -pqv -t %0 @roost-id)" "$(T show -pqv -t %1 @roost-id)" \
     "$(T show -pqv -t %2 @roost-id)" "$(T show -pqv -t %3 @roost-id)" "$(T show -pqv -t %4 @roost-id)"

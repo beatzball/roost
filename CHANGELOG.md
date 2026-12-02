@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `roost status --json` reports `agent_alive` for each pane (#361).
+  It is `true` while the recorded agent process is alive, even while a child
+  shell runs in the foreground, `false` when that process is gone, and
+  `null` when roost lacks process evidence. The JSON schema stays `1`.
+
 ## [0.19.0]
 
 A pane whose turn ends on a question now shows ❓ `asking`, not ✅
