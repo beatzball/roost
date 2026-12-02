@@ -1,4 +1,4 @@
-# Process evidence for an identity report and for guarded send. The pane's
+# Process evidence for an identity report, guarded send and status. The pane's
 # shell can survive the agent, and a resumed conversation can reuse its session
 # id. Bind the report to the process that made it and to its foreground group.
 
@@ -58,6 +58,59 @@ roost_agent_process_matches() {
   [ "$pgid" = "$group" ] && [ "$tpgid" = "$group" ] && roost_agent_process_command "$harness" "$command" \
     && [ "$(roost_agent_process_birth "$process")" = "$started" ] \
     && [ "$(roost_agent_process_foreground "$pane_pid")" = "$group" ]
+}
+
+# roost_agent_process_alive STAMP... -> JSON literals in the same order.
+# The identity stamp carries the process and its birth. The busy-time job
+# record has neither an individual process nor a birth, so it cannot identify
+# a reused PID. Terminal ownership is irrelevant: an agent can hand the
+# foreground to a child shell, and a stopped agent still exists.
+roost_agent_process_alive() {
+  local LC_ALL=C IFS=' ' stamp snapshot have_stamp=0
+  local stamp_pattern='^[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*-[[:alnum:]]+$'
+  local -a stamps
+  stamps=()
+  for stamp in "$@"; do
+    if [[ "$stamp" =~ $stamp_pattern ]]; then
+      stamps+=("$stamp")
+      have_stamp=1
+    else
+      stamps+=(-)
+    fi
+  done
+  # The caller already defaults each pane to null. No records, no probe.
+  [ "$have_stamp" -eq 1 ] || return 0
+
+  # Ask for the whole table: `ps -p` fails when every requested PID is gone,
+  # which would be indistinguishable from a failed probe. A successful table
+  # can say a PID is absent. Match roost_agent_process_birth's locale, zone
+  # and removal of whitespace and colons on both BSD ps and procps.
+  snapshot="$(LC_ALL=C TZ=UTC0 ps -ax -o pid= -o stat= -o lstart= 2>/dev/null)" || return 1
+  [ -n "$snapshot" ] || return 1
+  LC_ALL=C awk '
+    NR == 1 { count = split($0, stamps, " "); next }
+    $1 ~ /^[0-9]+$/ {
+      pid = $1
+      state[pid] = $2
+      $1 = $2 = ""
+      gsub(/[[:space:]:]/, "")
+      birth[pid] = $0
+    }
+    END {
+      for (i = 1; i <= count; i++) {
+        result = "null"
+        if (split(stamps[i], stamp, "-") == 4) {
+          pid = stamp[3]
+          if (!(pid in state) || state[pid] ~ /^[ZXx]/)
+            result = "false"
+          else if (state[pid] != "" && birth[pid] ~ /^[[:alnum:]]+$/)
+            result = (birth[pid] == stamp[4] ? "true" : "false")
+        }
+        printf "%s%s", (i == 1 ? "" : " "), result
+      }
+      print ""
+    }
+  ' <<< "${stamps[*]}"$'\n'"$snapshot"
 }
 
 . "${BASH_SOURCE[0]%/*}/roost-close.sh"

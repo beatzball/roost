@@ -485,9 +485,12 @@ roost_jsonout_status() {
   # Nothing below needs it -- the byte work happens in roost_jsonout__trust,
   # roost_jsonout_split, roost_jsonout_int and roost_jsonout_encode, which set
   # it themselves.
-  local kind=path trusted id k doc sep
+  local kind=path trusted id k doc sep alive
   local -a strs s_name s_win s_att p_id p_sess p_wid p_widx p_wname p_pidx p_state p_since p_cmd p_name
   local -a p_sid p_cwd p_harness p_tr p_sub p_dialog p_answered p_bg p_ver p_ref p_was p_roost_id p_role p_wt p_wtb
+  local -a p_process p_alive
+  p_process=()
+  p_alive=()
   local ns=0 np=0 j
   # The dialog record's reader (#142). Sourced here, where it is used, so no
   # other roost command pays for it; it runs nothing at source time.
@@ -561,8 +564,10 @@ roost_jsonout_status() {
   # docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §4.7):
   # the worktree `spawn --worktree` made for the pane, and its branch. They
   # only come along.
+  # Then @roost-agent-process (#361), the identity stamp used to look up
+  # all recorded agent processes in one process-table snapshot.
   trusted=0
-  roost_jsonout_list 25 '#{pane_id}' $'#{pane_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{@agent_state}\t#{@agent_since}\t#{pane_current_command}\t#{@roost-name}\t#{@roost-session}\t#{@roost-cwd}\t#{@roost-harness}\t#{@roost-transcript-path}\t#{@roost-subagents}\t#{@roost-dialog}\t#{@roost-answered}\t#{@roost-background}\t#{@roost-verified}\t#{@roost-refused}\t#{@roost-was}\t#{@roost-id}\t#{@roost-role}\t#{@roost-worktree}\t#{@roost-worktree-branch}' list-panes -a && trusted=1 || true
+  roost_jsonout_list 26 '#{pane_id}' $'#{pane_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{@agent_state}\t#{@agent_since}\t#{pane_current_command}\t#{@roost-name}\t#{@roost-session}\t#{@roost-cwd}\t#{@roost-harness}\t#{@roost-transcript-path}\t#{@roost-subagents}\t#{@roost-dialog}\t#{@roost-answered}\t#{@roost-background}\t#{@roost-verified}\t#{@roost-refused}\t#{@roost-was}\t#{@roost-id}\t#{@roost-role}\t#{@roost-worktree}\t#{@roost-worktree-branch}\t#{@roost-agent-process}' list-panes -a && trusted=1 || true
   k=0
   while [ "$k" -lt "${#ROOST_JSONOUT_IDS[@]}" ]; do
     id="${ROOST_JSONOUT_IDS[k]}"
@@ -595,6 +600,7 @@ roost_jsonout_status() {
       ROOST_JSONOUT_F[22]="$(t display-message -p -t "$id" '#{@roost-role}' 2>/dev/null || true)"
       ROOST_JSONOUT_F[23]="$(t display-message -p -t "$id" '#{@roost-worktree}' 2>/dev/null || true)"
       ROOST_JSONOUT_F[24]="$(t display-message -p -t "$id" '#{@roost-worktree-branch}' 2>/dev/null || true)"
+      ROOST_JSONOUT_F[25]="$(t display-message -p -t "$id" '#{@roost-agent-process}' 2>/dev/null || true)"
     fi
     p_id[np]="${ROOST_JSONOUT_F[0]}"; p_sess[np]="${ROOST_JSONOUT_F[1]}"; p_wid[np]="${ROOST_JSONOUT_F[2]}"
     p_widx[np]="${ROOST_JSONOUT_F[3]}"; p_wname[np]="${ROOST_JSONOUT_F[4]}"; p_pidx[np]="${ROOST_JSONOUT_F[5]}"
@@ -609,8 +615,16 @@ roost_jsonout_status() {
     p_was[np]="${ROOST_JSONOUT_F[20]:-}"
     p_roost_id[np]="${ROOST_JSONOUT_F[21]:-}"; p_role[np]="${ROOST_JSONOUT_F[22]:-}"
     p_wt[np]="${ROOST_JSONOUT_F[23]:-}"; p_wtb[np]="${ROOST_JSONOUT_F[24]:-}"
+    p_process[np]="${ROOST_JSONOUT_F[25]:-}"
     np=$((np + 1)); k=$((k + 1))
   done
+
+  if [ "$np" -gt 0 ]; then
+    . "${BASH_SOURCE[0]%/*}/roost-agent-process.sh"
+    if alive="$(roost_agent_process_alive "${p_process[@]}")"; then
+      IFS=' ' read -r -a p_alive <<< "$alive"
+    fi
+  fi
 
   # Every string in the document, in document order, through ONE awk call.
   k=0; while [ "$k" -lt "$ns" ]; do strs+=("${s_name[k]}"); k=$((k + 1)); done
@@ -644,6 +658,7 @@ roost_jsonout_status() {
     # name is null when unset OR empty: the human line treats both alike.
     if [ -n "${p_name[k]}" ]; then doc="$doc,\"name\":${ROOST_JSONOUT_STR[j + 6]}"; else doc="$doc,\"name\":null"; fi
     doc="$doc,\"command\":${ROOST_JSONOUT_STR[j + 5]}"
+    doc="$doc,\"agent_alive\":${p_alive[k]:-null}"
     if [ -n "${p_state[k]}" ]; then doc="$doc,\"state\":${ROOST_JSONOUT_STR[j + 4]}"; else doc="$doc,\"state\":null"; fi
     roost_jsonout_int "${p_since[k]}"; doc="$doc,\"since\":$ROOST_JSONOUT_INT"
     # The agent's identity (#141): always present, null when unknown -- a plain
