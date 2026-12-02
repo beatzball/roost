@@ -704,7 +704,9 @@ require_pane "$PBG" "the long-reply pane"
 in_pane "$PBG" "$ROOST" reply - < "$work/big-reply.md"
 rm -f "$work/big-done" "$work/big-out"
 ( "$ROOST" do --choices file --pane "$PBG" > "$work/big-out" 2>/dev/null; echo done > "$work/big-done" ) &
-wait_until 3 file_has "$work/big-done"; assert_true $? "--choices file over a 10000-word reply finishes in under 3 s"
+# 10 s, not 3: the merge takes 0.4 s idle but 3.2-3.6 s was seen on a loaded
+# Mac. The old sort took 189 s on this text, so 10 s still tells them apart.
+wait_until 10 file_has "$work/big-done"; assert_true $? "--choices file over a 10000-word reply finishes in under 10 s"
 # Never leave it running: wait for it, bounded, either way.
 wait_until 120 file_has "$work/big-done"
 assert_eq "$(cut -f2 "$work/big-out" | tr '\n' ' ')" "last.md mid.md first.md " "...last named first, the span in its place"
