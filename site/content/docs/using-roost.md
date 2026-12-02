@@ -92,7 +92,7 @@ Set `NO_COLOR` to turn the colours off. The reload, the preview and the two keys
 | `spawn` | a preset, then where: `window` (the default, so `Enter` takes it), `split` beside you, or `worktree` | starts the preset's agent, and **moves you to it** |
 | `open` | a file | opens it in [preen](https://github.com/beatzball/preen) beside you (or in a window, if your pane is narrow) |
 | `move` | how (`join` here, `break` out, into a `window`, into a `session`), a pane, then the window or session | moves the pane |
-| `send` | a brief file, then a pane | sends `Read <the brief> and follow it.` |
+| `send` | a brief file, then an agent pane | sends `Read <the brief> and follow it.` |
 | `close-done` | the ✅ done panes, all selected | closes each the harness's own way |
 
 - **The files are the ones an agent just named.** The `file` list is every file in the pane's last reply, then on its screen, that exists — the last one named first. A path the agent's screen broke across two lines is found too. `Ctrl-p` in that step picks another pane, then shows its files.

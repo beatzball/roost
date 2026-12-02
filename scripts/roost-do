@@ -421,7 +421,8 @@ do_inputs() {
         2) case "$1" in window) echo window ;; session) echo session ;; esac ;;
       esac ;;
     send)
-      case "$n" in 0) echo brief ;; 1) echo pane ;; esac ;;
+      # agent, not pane: the brief's path is TYPED into the pane (fix 4).
+      case "$n" in 0) echo brief ;; 1) echo agent ;; esac ;;
     close-done)
       [ "$n" -ge 1 ] || echo done ;;
     *)
@@ -451,24 +452,28 @@ pane_rows() {
     | awk -F'\t' '$3 != "" { l = $4; sub(/^ +/, "", l); print $3 "\t" l }'
 }
 
+# choices_pane CALLER MODE — MODE all: every pane, the caller first, then the
+# agents, then the rest; done: the done agents but the caller; agent: only the
+# badged panes (the caller first, when it is one), for send.
 choices_pane() {
-  local me="$1" only_done="$2" rows states
+  local me="$1" mode="$2" rows states
   rows="$(pane_rows)"
   states="$(t list-panes -a -F '#{pane_id} #{@agent_state}' 2>/dev/null || true)"
   # The states go in through the environment, not -v: BSD awk refuses a -v
   # value with a newline in it ("newline in string").
-  printf '%s\n' "$rows" | ROOST_DO_STATES="$states" awk -F'\t' -v me="$me" -v only_done="$only_done" '
+  printf '%s\n' "$rows" | ROOST_DO_STATES="$states" awk -F'\t' -v me="$me" -v mode="$mode" '
     BEGIN {
       n = split(ENVIRON["ROOST_DO_STATES"], s, "\n")
       for (i = 1; i <= n; i++) { split(s[i], f, " "); st[f[1]] = f[2] }
     }
     $1 == "" { next }
-    only_done == 1 { if ($1 != me && st[$1] == "done") print; next }
+    mode == "done" { if ($1 != me && st[$1] == "done") print; next }
+    mode == "agent" && st[$1] == "" { next }
     $1 == me { mine = $0; next }
     st[$1] != "" { agents[++na] = $0; next }
     { rest[++nr] = $0 }
     END {
-      if (only_done == 1) exit
+      if (mode == "done") exit
       if (mine != "") print mine
       for (i = 1; i <= na; i++) print agents[i]
       for (i = 1; i <= nr; i++) print rest[i]
@@ -680,8 +685,9 @@ do_choices() {
       printf 'break\tbreak     break a pane out into its own window\n'
       printf 'window\twindow    move a pane into another window\n'
       printf 'session\tsession   move a pane into another session\n' ;;
-    pane) choices_pane "$pane" 0 ;;
-    done) choices_pane "$pane" 1 ;;
+    pane) choices_pane "$pane" all ;;
+    agent) choices_pane "$pane" agent ;;
+    done) choices_pane "$pane" done ;;
     window) choices_window "$pane" ;;
     session) choices_session "$pane" ;;
     file|brief)
@@ -897,6 +903,15 @@ bi_send() {
   check_file "$1" || { warn "send: '$1' is not an existing regular file"; exit 2; }
   check_pane "$2" || { warn "send: '$2' is not a live pane"; exit 2; }
   local brief="$FILE_OK" pane="$PANE_OK" from rc=0 got
+  # Only an agent (fix 4): the text is TYPED into the pane, and into a shell
+  # prompt a brief named `b;touch x.md` would run. The rule is roost send's
+  # own, "a pane with no badge is not an agent". Not send's --agent-only
+  # guard: that one needs the agent to own the pane's first process and its
+  # identity options, so it refuses an agent started from a shell prompt.
+  if [ -z "$(t display-message -p -t "$pane" '#{@agent_state}' 2>/dev/null || true)" ]; then
+    warn "send: $pane is not an agent (no badge) -- nothing sent"
+    exit 2
+  fi
   local -a fromarg=()
   from="$(caller_label)"
   [ -n "$from" ] && fromarg=(--from "$from")

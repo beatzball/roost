@@ -434,6 +434,33 @@ assert_eq "$rc" 2 "send of a brief that does not exist exits 2"
 rdp "$P0" send brief.md %999
 assert_eq "$rc" 2 "send to a pane that is not live exits 2"
 
+echo "=== send: only to an agent, never into a plain shell (fix 4)"
+# A brief's path is TYPED into the pane. Into a shell prompt, a name holding
+# `;` would run, so send takes only a badged pane: `roost send`'s own rule,
+# "a pane with no badge is not an agent".
+PSH="$(T new-window -d -P -F '#{pane_id}' -t main: -c "$work" 'ENV= exec /bin/sh')"
+require_pane "$PSH" "the plain shell pane"
+printf 'x\n' > "$work/b;touch pwned-send.md"
+rdp "$P0" send "b;touch pwned-send.md" "$PSH"
+assert_eq "$rc" 2 "send to a plain shell pane exits 2"
+assert_contains "$err" "send: $PSH is not an agent" "...with a line saying why"
+sleep 0.5
+assert_file_absent "$work/pwned-send.md" "nothing ran in the shell"
+assert_eq "$(T capture-pane -p -t "$PSH" | grep -c 'Read ')" 0 "nothing was typed into it"
+rd --inputs send brief.md
+assert_eq "$out" "agent" "send's second step is the agent kind"
+rd --choices agent --pane "$P0"
+assert_contains "$out" "$PA	" "--choices agent lists the agent"
+assert_eq "$(printf '%s\n' "$out" | cut -f1 | grep -cxF -e "$PSH" -e "$P0")" 0 "...and no unbadged pane, the caller included"
+rd --choices pane --pane "$P0"
+assert_contains "$out" "$PSH	" "control: --choices pane, for the other actions, still lists the shell"
+assert_eq "$(printf '%s\n' "$out" | sed -n 1p | cut -f1)" "$P0" "...with the caller first, as before"
+rd --inputs move break
+assert_eq "$out" "pane" "control: move's pane step is still the plain pane kind"
+rdp "$P0" send brief.md "$PA"
+assert_eq "$rc" 0 "an agent still gets the text"
+T kill-pane -t "$PSH"
+
 echo "=== close-done: two done windows closed, one refused for sharing a window"
 D1="$(agent_win d1)"; D2="$(agent_win d2)"
 D3="$(T split-window -d -P -F '#{pane_id}' -t "$PA" "exec /bin/sh $work/agent d3")"

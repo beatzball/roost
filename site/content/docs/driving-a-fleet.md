@@ -443,7 +443,7 @@ Every input is positional. A missing input, or one that fails its check (not a l
 | `spawn` | `PRESET [window\|split\|worktree]` | `roost spawn NAME CMD`, `roost split -h -n NAME CMD`, or `roost spawn --worktree --cwd . NAME CMD`. Prints `spawned ID in window NAME` |
 | `open` | `FILE` | `roost view -n preen preen FILE`, with the absolute path. No preen on `PATH`: exit 1 |
 | `move` | `join\|break PANE`, `window PANE @N`, `session PANE NAME` | one `tmux join-pane` or `break-pane`, then a save. `join` refuses your own pane and a pane already in your window |
-| `send` | `BRIEF PANE` | `roost send --from YOU PANE "Read ABS-PATH and follow it."`; `send`'s exit codes pass through |
+| `send` | `BRIEF PANE` | `roost send --from YOU PANE "Read ABS-PATH and follow it."`; `send`'s exit codes pass through. PANE must be an agent: a pane with no badge exits 2, because the text is typed into it |
 | `close-done` | `PANE…` or `--all` | `roost close PANE` for each ✅ done pane, never `--force`. A pane that is not done, or that shares a window with other panes, is refused, printed, and the rest go on. Exit 0 when all closed, 1 when any was refused |
 
 **Focus.** Run from the command line, no action moves anyone's focus — the rule `roost spawn` and `roost view` keep. The popup passes `--focus CLIENT`, and then a `spawn` that succeeded moves that client to the new pane. If that move fails, the spawn still counts: exit 0, and tmux's error is the second line.
@@ -456,7 +456,7 @@ roost do --inputs move window         # the next input kind after these picks: p
 roost do --choices file --pane %12    # VALUE<TAB>LABEL rows, best first
 ```
 
-The kinds are `preset`, `placement`, `how`, `pane`, `window`, `session`, `done`, `file` and `brief`. `--choices file` reads the pane's last reply (`roost read --json`) and then its screen, and lists every regular file they name that exists, the last named first. `brief` adds `.claude/reports/*.md` of your checkout and of its main checkout, newest first.
+The kinds are `preset`, `placement`, `how`, `pane`, `agent` (badged panes only), `window`, `session`, `done`, `file` and `brief`. `--choices file` reads the pane's last reply (`roost read --json`) and then its screen, and lists every regular file they name that exists, the last named first. `brief` adds `.claude/reports/*.md` of your checkout and of its main checkout, newest first.
 
 ### The actions file
 

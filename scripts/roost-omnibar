@@ -156,7 +156,7 @@ choose() {
   local kind="$1" from="${2:-$CALLER}" rows out key
   local -a args=()
   case "$kind" in
-    pane|done)
+    pane|agent|done)
       if [ "$OB_PREVIEW" = 1 ]; then
         args+=(--preview '"$OB_SWITCH" --preview "" "" {1}' --preview-window 'right,55%,follow,<60(down,50%,follow)')
       fi ;;
