@@ -309,6 +309,17 @@ roost_fo_event() {
   roost_events_write "$ROOST_EVENTS_LINE" || true
 }
 
+# roost_fo_ev_who WDIR -> FO_EV_PANE, the pane a worker's event line names:
+# the one its stable ID names now, else the %N it started with, so a line for
+# a worker whose pane has closed still names that pane and `events --pane`
+# finds it; and FO_EV_SESSION, its session id when roost chose one. Call
+# roost_fo_look on WDIR first.
+roost_fo_ev_who() {
+  FO_EV_PANE="$FO_PANE" FO_EV_SESSION=""
+  if [ -z "$FO_EV_PANE" ] && roost_fo_get "$1/tmux_pane"; then FO_EV_PANE="$FO_V"; fi
+  if roost_fo_get "$1/session"; then FO_EV_SESSION="$FO_V"; fi
+}
+
 # roost_fo_grace -> FO_GRACE, the seconds after a worker starts before it may
 # be called gone (decision 8: 15). ROOST_FANOUT_GRACE is a knob for tests, not
 # a setting: a person has no reason to change it.
@@ -440,7 +451,8 @@ roost_fo_gone_check() {
     return 1
   fi
   roost_fo_end "$w" gone "$now $reason" || return 1
-  roost_fo_event fanout-gone "$FO_PANE" "$FO_STATE" gone "$fid $worker"
+  roost_fo_ev_who "$w"
+  roost_fo_event fanout-gone "$FO_EV_PANE" "$FO_STATE" gone "$fid $worker" "$FO_EV_SESSION"
   FO_STATE=gone FO_MARK=gone FO_MARK_AT="$now" FO_MARK_WHAT="$reason"
   return 0
 }
@@ -1046,7 +1058,8 @@ roost_fo_cmd_done() {
     roost_fo_say done "'$worker' is already $FO_MARK"
     return 6
   fi
-  roost_fo_event fanout-done "$FO_PANE" "$from" done "$fid $worker"
+  roost_fo_ev_who "$w"
+  roost_fo_event fanout-done "$FO_EV_PANE" "$from" done "$fid $worker" "$FO_EV_SESSION"
   return 0
 }
 

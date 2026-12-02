@@ -408,8 +408,12 @@ assert_contains "$ev" "\"pane\":\"$p1\"" "fanout-add names the worker's pane"
 assert_contains "$ev" "\"event\":\"fanout-add\",\"from\":null,\"to\":\"unbadged\",\"turn\":null,\"reason\":\"$f1 w1\"" "fanout-add: to unbadged, reason ID WORKER"
 assert_contains "$ev" "\"event\":\"fanout-done\"" "fanout-done"
 assert_contains "$ev" "\"event\":\"fanout-gone\",\"from\":\"unbadged\",\"to\":\"gone\",\"turn\":null,\"reason\":\"$f3 killed\"" "fanout-gone"
+assert_contains "$ev" "\"pane\":\"$pk\",\"window\":null,\"session_id\":null,\"event\":\"fanout-gone\"" "fanout-gone names the closed pane the worker had"
 assert_contains "$ev" "\"event\":\"fanout-finish\",\"from\":\"running\",\"to\":\"done\",\"turn\":null,\"reason\":\"$f1\"" "fanout-finish"
 assert_contains "$ev" "\"session_id\":\"$sess\",\"event\":\"fanout-add\"" "a claude worker's line carries its session id"
+"$ROOST" fanout done "$f9" cl
+ev="$("$ROOST" events 2>/dev/null)"
+assert_contains "$ev" "\"session_id\":\"$sess\",\"event\":\"fanout-done\"" "and so does its fanout-done line"
 
 echo "=== list: --by and --open, each with a control"
 rr fanout list
