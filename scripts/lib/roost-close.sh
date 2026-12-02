@@ -93,3 +93,38 @@ roost_close_harness() {
   esac
   return 0
 }
+
+# roost_close_bare_shell PID NAME -> 0 when the process PID, named NAME (its
+# #{pane_current_command}), is a BARE shell: NAME is a shell (a login shell's
+# leading - stripped) and every word of PID's command line after its name is
+# a flag -- `sh -i`, `zsh -l`, a login `-zsh`, what roost-pane-shell starts.
+# `close` asks it about a pane whose own process holds its terminal, to tell
+# a badge left on a shell from an agent; `roost do send` asks it so a brief
+# is never typed into a shell prompt.
+#
+# A shell's NAME is not enough, and the first version of close's check
+# trusted it: an agent that is itself a shell script, run as the pane's own
+# process (`roost spawn NAME ./agent.sh`), is named sh too, and it was killed
+# without being asked. So the whole command line is read as well (one `ps`,
+# only for a shell's name): a script, a `-c` command, or a word with a space
+# in it all read as not bare -- the side to be wrong on.
+#
+# Not a builtin-only function, unlike the two above: it runs `ps`.
+roost_close_bare_shell() {
+  local args w
+  case "${2#-}" in
+    sh|bash|zsh|dash|ash|ksh|mksh|fish|tcsh|csh) ;;
+    *) return 1 ;;
+  esac
+  args="$(ps -o args= -p "$1" 2>/dev/null || true)"
+  set -f
+  # shellcheck disable=SC2086 # split into words on purpose
+  set -- $args
+  set +f
+  [ "$#" -gt 0 ] || return 1
+  shift
+  for w in "$@"; do
+    case "$w" in -*) ;; *) return 1 ;; esac
+  done
+  return 0
+}

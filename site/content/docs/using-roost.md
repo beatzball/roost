@@ -43,6 +43,7 @@ The prefix is **`Ctrl-s`** and the bindings mirror a typical GNU-Screen-style tm
 | `prefix C-c` | new session |
 | `prefix a` | **agent switcher** — fzf popup of all agents + state + elapsed time, with a live preview (see [below](#the-agent-switcher)) |
 | `prefix b` | **go to the most urgent agent** (error, else blocked) |
+| `prefix o` | **omnibar** — fzf popup of roost actions: start a preset, open a file an agent named, move a pane, send a brief, close the done panes (see [below](#the-omnibar)) |
 | `prefix r` | reload roost config |
 | `prefix S` | **settings** — change theme/glyphs/separator/notifications/tab bar, live |
 
@@ -81,3 +82,21 @@ The line above the list names the filter in force.
 The cursor keeps its *position* across a reload, not its row. If a pane opens or closes above it, the cursor is on a neighbouring row afterwards — the preview always shows where `Enter` will land.
 
 Set `NO_COLOR` to turn the colours off. The reload, the preview and the two keys need a reasonably recent fzf — they are tested on 0.44 and 0.74. With an fzf too old for them the switcher is a plain list, and `roost doctor` says so.
+
+### The omnibar
+
+`prefix o` opens a popup of actions in two steps: pick an action, then pick each thing it needs from a list. `Esc` at any step closes the popup and runs nothing. It replaces tmux's own `prefix o` (next pane); roost moves between panes with `h j k l`.
+
+| Action | Asks for | Does |
+|---|---|---|
+| `spawn` | a preset, then where: `window` (the default, so `Enter` takes it), `split` beside you, or `worktree` | starts the preset's agent, and **moves you to it** |
+| `open` | a file | opens it in [preen](https://github.com/beatzball/preen) beside you (or in a window, if your pane is narrow) |
+| `move` | how (`join` here, `break` out, into a `window`, into a `session`), a pane, then the window or session | moves the pane |
+| `send` | a brief file, then another agent (never a pane at a shell prompt) | sends `Read <the brief> and follow it.` |
+| `close-done` | the ✅ done panes, all selected | closes each the harness's own way |
+
+- **The files are the ones an agent just named.** The `file` list is every file in the pane's last reply, then on its screen, that exists — the last one named first. A path the agent's screen broke across two lines is found too. `Ctrl-p` in that step picks another pane, then shows its files. When your pane names no file, the popup starts with that pane pick.
+- **The previews.** A pane step shows the pane's screen; a file step shows the file's first lines.
+- **The result.** The popup closes and the status line says what happened ("spawned p-k7q-2x9-z in window opus-builder", "closed 3, refused 1"), or the first line of the error.
+
+Every action is also a plain command, `roost do`, so an agent or a script can run the same thing without the popup, and your own actions and presets go in a file — see [Driving a Fleet](/docs/driving-a-fleet#run-an-action-roost-do). The omnibar needs fzf; without it, `prefix o` says so.
