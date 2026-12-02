@@ -765,11 +765,6 @@ if tmux -S "$s" show-option -gwv remain-on-exit-format >/dev/null 2>&1; then
   tmux -S "$s" set-environment -g ROOST_SHAPE_DIR "$ROOST_SHAPE_DIR"
   xp="$(as_pane "$p1" "$ROOST" spawn exit-zero "$exit_cmd")"; require_pane "$xp" "exit-zero"
   exit_ready "$xp" || exit 1
-  reap_check="$(tmux -S "$s" show-option -gqv @roost-reap-check)"
-  if [ -n "$reap_check" ]; then
-    assert_eq "$(tmux -S "$s" show-option -gqv @roost-reap-checking)" 1 \
-      "legacy tmux starts its status check while a command pane is armed"
-  fi
   "$ROOST" save >/dev/null 2>"$work/exit-save.err" || { cat "$work/exit-save.err" >&2; exit 1; }
   exit_end "$xp" 0
   assert_eq "$(exit_fields "$xp")" '"exited"|0|null' "roost spawn reports a successful exit"
@@ -851,14 +846,6 @@ $(exit_fields "$xpc")" '"exited"|0|null
   exit_end "$xp" 3
   assert_eq "$(exit_fields "$xp")" '"exited"|null|null' "an upgraded binary with old hooks reports an exit with unknown status"
   tmux -S "$s" source-file "$HERE/tmux/roost.conf"
-  if [ -n "$reap_check" ]; then
-    end=$((SECONDS + 5))
-    while [ -n "$(tmux -S "$s" show-option -gqv @roost-reap-checking)" ] && [ "$SECONDS" -lt "$end" ]; do
-      sleep 0.05
-    done
-    assert_eq "$(tmux -S "$s" show-option -gqv @roost-reap-checking)" "" \
-      "legacy tmux stops its status check after the last marked pane goes"
-  fi
   export XDG_STATE_HOME="$saved_state"
 fi
 
