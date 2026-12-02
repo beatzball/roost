@@ -2367,6 +2367,16 @@ if [ "$state" != "$prev" ] || [ "$state" = blocked ] || [ "$stale_job" = 1 ]; th
 ROOST_EVENTS__ASK="$ask_reason"
 
 if [ "$state" = "$prev" ] && [ "$stale_job" = 0 ]; then
+  # A PROMPT is a new turn even when the badge does not move (#345, review
+  # round 1). Esc in Claude fires no hook, so a cut-off turn leaves the pane
+  # reading working, and the next prompt's hook lands here as a repeat. A
+  # `roost ask` mark the cut-off turn left would then decide the NEXT turn's
+  # badge. So a real prompt drops it here too. The raw read above already
+  # says whether there is one, so a pane with no mark -- nearly every
+  # prompt -- pays nothing, and the tool hook's hot path is not touched.
+  if [ "$prompt_hook" = 1 ] && [ -n "$ask_mark" ]; then
+    tmux -S "$sock" set-option -pu -t "$TMUX_PANE" @roost-ask 2>/dev/null || true
+  fi
   # The one repeat that is NOT a no-op: a Notification for a NEW dialog on a
   # pane that still reads blocked (flock round 1 on #38, reproduced). The first
   # dialog was declined, so its recorded transcript ends in the decline
@@ -2768,7 +2778,9 @@ else
     # same turn going on after a dialog: a stamp that ends a turn has used it,
     # and one that starts a turn must not inherit it. In the stamp's own
     # command, so it costs no tmux call.
-    if ! { [ "$state" = working ] && [ "$prev" = blocked ]; }; then
+    # A PROMPT from blocked is not that resume: the dialog was dismissed
+    # and a new prompt typed, a new turn, so it drops the mark too.
+    if ! { [ "$state" = working ] && [ "$prev" = blocked ] && [ "$prompt_hook" = 0 ]; }; then
       stamp_wr+=(';' set-option -pu -t "$TMUX_PANE" @roost-ask)
     fi
     # The interrupted outcome (#95) beside the idle it leaves, with the stamp's

@@ -225,6 +225,73 @@ rr as_pane "$p4" "$ROOST" ask --bogus
 assert_eq "$rc" 2 "an unknown flag is a usage error"
 assert_contains "$err" "usage: roost ask [--clear]" "...with the usage line"
 
+echo "=== a roost ask mark ends with its turn, even a turn no hook ended (J1)"
+# Esc in Claude fires no hook: the pane still reads working, and the next
+# prompt's hook is a repeat of working. The mark belonged to the turn that
+# was cut off, so that prompt must drop it.
+prompt_hook() { as_pane "$1" "$HOOK" working --prompt-hook < /dev/null; }
+pj="$(new_pane)"; require_pane "$pj" pj
+prompt_hook "$pj"; as_pane "$pj" "$ROOST" ask
+assert_eq "$(opt "$pj" @roost-ask)" ask "setup: the turn is marked ask"
+prompt_hook "$pj"          # Esc (no hook), then a new prompt
+assert_eq "$(opt "$pj" @roost-ask)" "" "a new prompt on a pane still reading working drops the ask mark"
+stop "$pj" "All done."
+assert_eq "$(opt "$pj" @agent_state)" done "ask, Esc, prompt, plain reply: done"
+pk="$(new_pane)"; require_pane "$pk" pk
+prompt_hook "$pk"; as_pane "$pk" "$ROOST" ask
+stop "$pk" "All done."
+assert_eq "$(opt "$pk" @agent_state)" asking "control: ask, plain reply in the same turn: asking"
+
+pj="$(new_pane)"; require_pane "$pj" pj2
+prompt_hook "$pj"; as_pane "$pj" "$ROOST" ask --clear
+prompt_hook "$pj"
+stop "$pj" "Which port?"
+assert_eq "$(opt "$pj" @agent_state)" asking "--clear, Esc, prompt, a question: asking"
+pk="$(new_pane)"; require_pane "$pk" pk2
+prompt_hook "$pk"; as_pane "$pk" "$ROOST" ask --clear
+stop "$pk" "Which port?"
+assert_eq "$(opt "$pk" @agent_state)" done "control: --clear, a question in the same turn: done"
+
+# A tool hook (PostToolUse) repeating working is the same turn: it keeps it.
+pj="$(new_pane)"; require_pane "$pj" pj3
+prompt_hook "$pj"; as_pane "$pj" "$ROOST" ask
+as_pane "$pj" "$HOOK" working --tool-hook < /dev/null
+assert_eq "$(opt "$pj" @roost-ask)" ask "a tool hook in the same turn keeps the mark"
+# A dialog answered mid-turn resumes the same turn: the mark stays.
+as_pane "$pj" "$HOOK" blocked < /dev/null
+as_pane "$pj" "$HOOK" working --tool-hook < /dev/null
+assert_eq "$(opt "$pj" @roost-ask)" ask "a dialog answered mid-turn (working from blocked) keeps the mark"
+stop "$pj" "All done."
+assert_eq "$(opt "$pj" @agent_state)" asking "...and the turn ends asking"
+# A NEW prompt from blocked (the dialog was dismissed, a new prompt typed)
+# is a new turn: the mark goes.
+pj="$(new_pane)"; require_pane "$pj" pj4
+prompt_hook "$pj"; as_pane "$pj" "$ROOST" ask
+as_pane "$pj" "$HOOK" blocked < /dev/null
+prompt_hook "$pj"
+assert_eq "$(opt "$pj" @roost-ask)" "" "a new prompt on a pane reading blocked drops the mark"
+
+# The recoveries that end a turn no hook ended take the mark with it.
+FIX="$HERE/tests/fixtures"
+cp "$FIX/claude-transcript-interrupt-stream.jsonl" "$work/int.jsonl"
+cp "$FIX/claude-transcript-esc.jsonl" "$work/esc.jsonl"
+pj="$(new_pane)"; require_pane "$pj" pj5
+X set-option -p -t "$pj" @agent_since 1792814859
+X set-option -p -t "$pj" @agent_state working
+X set-option -p -t "$pj" @roost-transcript "1792814859 $work/int.jsonl"
+X set-option -p -t "$pj" @roost-ask ask
+rr "$ROOST" wait-done "$pj" 5
+assert_eq "$rc" 5 "setup: wait-done finds the Esc mid-turn (interrupted)"
+assert_eq "$(opt "$pj" @roost-ask)" "" "the interrupt recovery drops the mark"
+pj="$(new_pane)"; require_pane "$pj" pj6
+X set-option -p -t "$pj" @agent_since 1789399020
+X set-option -p -t "$pj" @agent_state blocked
+X set-option -p -t "$pj" @roost-transcript "1789399020 $work/esc.jsonl"
+X set-option -p -t "$pj" @roost-ask ask
+rr "$ROOST" wait-done "$pj" 5
+assert_eq "$rc" 5 "setup: wait-done finds the dismissed dialog"
+assert_eq "$(opt "$pj" @roost-ask)" "" "the declined-dialog recovery drops the mark"
+
 echo "=== an adapter that publishes its reply: roost reply, then roost state done"
 p6="$(new_pane)"; require_pane "$p6" p6
 as_pane "$p6" "$ROOST" state working
