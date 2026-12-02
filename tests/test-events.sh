@@ -333,8 +333,8 @@ wait_closed() { local k=0; while [ "$k" -lt 100 ] && [ "$(closed_n)" -lt "$1" ];
 p7="$(tmux -S "$s" split-window -d -t "$p1" -P -F '#{pane_id}' 'sleep 2')"; require_pane "$p7" "p7"
 hook "$p7" working
 wait_closed 1
-assert_eq "$("$ROOST" events --pane "$p7" | fields | tail -n 1)" "closed|working|null|null|" \
-  "a pane whose program exits writes a closed line, from its last state"
+assert_eq "$("$ROOST" events --pane "$p7" | fields | tail -n 1)" "closed|working|null|null|exited" \
+  "a pane whose program exits writes a closed line, from its last state, with reason exited (#340)"
 w8="$(tmux -S "$s" new-window -d -P -F '#{window_id}' 'ENV= exec /bin/sh')"
 p8a="$(tmux -S "$s" display -p -t "$w8" '#{pane_id}')"
 p8b="$(tmux -S "$s" split-window -d -t "$w8" -P -F '#{pane_id}' 'ENV= exec /bin/sh')"; require_pane "$p8b" "p8b"
@@ -342,18 +342,19 @@ p8c="$(tmux -S "$s" split-window -d -t "$w8" -P -F '#{pane_id}' 'ENV= exec /bin/
 hook "$p8a" working; hook "$p8b" working; hook "$p8c" blocked
 tmux -S "$s" kill-pane -t "$p8a"
 wait_closed 2
-assert_eq "$("$ROOST" events --pane "$p8a" | fields | tail -n 1)" "closed|working|null|null|" "kill-pane writes a closed line"
+assert_eq "$("$ROOST" events --pane "$p8a" | fields | tail -n 1)" "closed|working|null|null|kill-pane" "kill-pane writes a closed line, reason kill-pane"
 assert_eq "$("$ROOST" events --pane "$p8b" | fields | tail -n 1)" "state|null|working|1|" "...and none for the pane beside it"
 assert_eq "$("$ROOST" events --pane "$p8a" | field window | tail -n 1)" "$w8" "...naming the window it was in"
 tmux -S "$s" kill-window -t "$w8"
 wait_closed 4
-assert_eq "$("$ROOST" events --pane "$p8c" | fields | tail -n 1)" "closed|blocked|null|null|" "kill-window writes a closed line for each agent pane in it"
+assert_eq "$("$ROOST" events --pane "$p8c" | fields | tail -n 1)" "closed|blocked|null|null|kill-window" "kill-window writes a closed line for each agent pane in it, reason kill-window"
+assert_eq "$("$ROOST" events --pane "$p8b" | fields | tail -n 1)" "closed|working|null|null|kill-window" "...the other pane of that window too"
 tmux -S "$s" new-session -d -s two 'ENV= exec /bin/sh'
 p9="$(tmux -S "$s" display -p -t two: '#{pane_id}')"
 hook "$p9" working
 tmux -S "$s" kill-session -t two
 wait_closed 5
-assert_eq "$("$ROOST" events --pane "$p9" | fields | tail -n 1)" "closed|working|null|null|" "kill-session writes a closed line"
+assert_eq "$("$ROOST" events --pane "$p9" | fields | tail -n 1)" "closed|working|null|null|kill-session" "kill-session writes a closed line, reason kill-session"
 sleep 1
 assert_eq "$("$ROOST" events | fields | grep '^closed|' | wc -l | tr -d ' ')" "5" \
   "five panes closed, five closed lines: no pane twice, though several hooks fired for some"
@@ -375,6 +376,8 @@ wait_closed 6
 sleep 7
 assert_eq "$("$ROOST" events --pane "$p10" | fields | grep -c '^closed|')" "1" \
   "an old lock left behind is taken over, and the close is logged once"
+assert_eq "$("$ROOST" events --pane "$p10" | fields | tail -n 1)" "closed|working|null|null|kill-pane" \
+  "...as kill-pane: the last pane of a window is in after-kill-pane's kill difference"
 [ ! -d "$lockd" ]; assert_true $? "...and no lock is left behind"
 # A lock that is NOT old belongs to a run that is still working: it is never
 # taken, and the waiting run gives up quietly.
@@ -386,9 +389,15 @@ tmux -S "$s" kill-window -t "$w11"
 sleep 7
 [ -d "$lockd" ]; assert_true $? "a lock that is not old is never taken over"
 assert_eq "$("$ROOST" events --pane "$p11" | fields | grep -c '^closed|')" "0" "...and the run that waited on it wrote nothing"
+# ...but it left its evidence behind (#340): its kill difference, as a file in
+# why/, which the next run reads.
+assert_eq "$(cat "$EVDIR/why/$boot.${p11#%}" 2>/dev/null)" "kill-window" "...except its evidence, in why/"
 rmdir "$lockd"
 "$ROOST" events --reconcile "$s" "$boot"
 assert_eq "$("$ROOST" events --pane "$p11" | fields | grep -c '^closed|')" "1" "...until the next run logs the close"
+assert_eq "$("$ROOST" events --pane "$p11" | fields | tail -n 1)" "closed|working|null|null|kill-window" \
+  "...with the reason the run that gave up saw, though this run had none of its own"
+[ ! -e "$EVDIR/why/$boot.${p11#%}" ]; assert_true $? "...and the evidence file is used up"
 
 # A socket and a boot key that do not belong together: the server at the
 # socket answers with its OWN boot key, so it cannot say anything about
@@ -423,8 +432,8 @@ fo_line %904 @904 fanout-add null unbadged
 "$ROOST" events --reconcile "$s" "$boot"
 assert_eq "$("$ROOST" events --pane %901 | fields | grep -c '^closed|')" "1" \
   "working, then fanout-gone: the close check still writes the pane's closed line"
-assert_eq "$("$ROOST" events --pane %901 | fields | grep '^closed|')" "closed|working|null|null|" \
-  "...from the pane's last state, not the fan-out's"
+assert_eq "$("$ROOST" events --pane %901 | fields | grep '^closed|')" "closed|working|null|null|unknown" \
+  "...from the pane's last state, not the fan-out's (unknown: a run by hand has no evidence)"
 assert_eq "$("$ROOST" events --pane %901 | field window | grep -c '@901')" "2" \
   "...naming the window from the pane's own line"
 assert_eq "$("$ROOST" events --pane %902 | fields | grep -c '^closed|')" "1" \
@@ -435,6 +444,255 @@ assert_eq "$("$ROOST" events --pane %904 | fields | grep -c '^closed|')" "1" \
   "a pane whose only line is fanout-add (a real window) gets exactly one closed line"
 assert_eq "$("$ROOST" events --pane %904 | field window | tail -n 1)" "@904" \
   "...naming that window"
+
+# --- 7d. why a pane closed (#340) -------------------------------------------------
+
+# The `reason` of a closed line says how the pane went. Every value comes from
+# evidence kept before any background run starts, because the runs race: for a
+# program exiting alone in its window, window-unlinked's run took the lock
+# before pane-exited's in 22 of 60 tries on tmux 3.6 (5 of 60 on 3.4). Each
+# check below has a control: a twin closed another way, which must read
+# differently.
+
+# reason_of PANE -> the reason on PANE's closed line, waiting (bounded by the
+# clock, #318) until there is one. "NONE" when none came in five seconds.
+reason_of() {
+  local end=$(( $(date +%s) + 5 )) r
+  while :; do
+    r="$("$ROOST" events --pane "$1" | fields | grep '^closed|' | tail -n 1)"
+    [ -n "$r" ] && { printf '%s\n' "${r##*|}"; return 0; }
+    [ "$(date +%s)" -lt "$end" ] || { echo NONE; return 0; }
+    sleep 0.1
+  done
+}
+# A stand-in agent, as in tests/test-close.sh: it badges itself through the
+# real hook, then waits for lines. `exit` leaves on /exit; `ignore` never does.
+cat > "$work/agent" <<EOS
+#!/bin/sh
+"$HOOK" working </dev/null
+printf '{"last_assistant_message":"HI"}' | "$HOOK" done --stop-hook
+echo READY
+while IFS= read -r line; do
+  case "\$line" in /exit) [ "\$1" = exit ] && exit 0 ;; esac
+done
+EOS
+chmod +x "$work/agent"
+# settle PANE: bounded wait until the stand-in is up and badged done.
+settle() {
+  local end=$(( $(date +%s) + 10 ))
+  until tmux -S "$s" capture-pane -p -t "$1" 2>/dev/null | grep -q READY \
+    && [ "$(tmux -S "$s" display -p -t "$1" '#{@agent_state}')" = done ]; do
+    [ "$(date +%s)" -lt "$end" ] || return 1
+    sleep 0.1
+  done
+}
+# agent_win MODE: a window whose pane IS the stand-in (`roost spawn NAME CMD`).
+agent_win() {
+  local p
+  p="$(tmux -S "$s" new-window -d -P -F '#{pane_id}' "exec /bin/sh $work/agent $1")"
+  tmux -S "$s" set-option -p -t "$p" @roost-harness claude
+  settle "$p" || { printf '  FAIL: a stand-in never settled\n' >&2; }
+  printf '%s' "$p"
+}
+# agent_shell: a window running a shell, with the stand-in as its job.
+agent_shell() {
+  local p
+  p="$(tmux -S "$s" new-window -d -P -F '#{pane_id}' 'ENV= HISTFILE=/dev/null exec /bin/sh -i')"
+  tmux -S "$s" set-option -p -t "$p" @roost-harness claude
+  sleep 0.3
+  tmux -S "$s" send-keys -t "$p" "$work/agent exit" Enter
+  settle "$p" || { printf '  FAIL: a stand-in never settled\n' >&2; }
+  printf '%s' "$p"
+}
+
+# The panes inherit the server's environment: check one, so nothing here runs
+# against a real home (the brief's rule, and AGENTS.md §8).
+penv="$(tmux -S "$s" new-window -d -P -F '#{pane_id}' "env > $work/pane-env; exec sleep 30")"
+end=$(( $(date +%s) + 5 )); until [ -s "$work/pane-env" ] || [ "$(date +%s)" -ge "$end" ]; do sleep 0.1; done
+assert_eq "$(grep -E '^(HOME|ROOST_RECORD_DIR)=' "$work/pane-env" | grep -vc "=$work/")" "0" \
+  "(setup) a pane's HOME and ROOST_RECORD_DIR are under this run's temp folder"
+tmux -S "$s" kill-pane -t "$penv"
+
+# `roost close` of an agent that is the pane's own process: the agent leaves
+# after /exit, so the hook that fires is pane-exited. The intent file close
+# wrote first wins over that.
+pa="$(agent_win exit)"; require_pane "$pa" "pa"
+"$ROOST" close "$pa" > /dev/null 2>&1
+assert_eq "$(reason_of "$pa")" "roost close" "roost close of an agent that is the pane's process: reason 'roost close'"
+[ ! -e "$EVDIR/why/$boot.${pa#%}" ]; assert_true $? "...and its intent file is used up"
+pb="$(agent_win exit)"; require_pane "$pb" "pb"
+tmux -S "$s" send-keys -t "$pb" /exit Enter
+assert_eq "$(reason_of "$pb")" "exited" "control: the same agent leaving on its own: reason exited"
+
+# `roost close` of an agent that runs under a shell: the agent leaves, the shell
+# stays, and close kills the pane, so the hook is after-kill-pane.
+pc="$(agent_shell)"; require_pane "$pc" "pc"
+"$ROOST" close "$pc" > /dev/null 2>&1
+assert_eq "$(reason_of "$pc")" "roost close" "roost close of an agent under a shell: reason 'roost close'"
+pd="$(agent_shell)"; require_pane "$pd" "pd"
+tmux -S "$s" kill-pane -t "$pd"
+assert_eq "$(reason_of "$pd")" "kill-pane" "control: the same shape by tmux kill-pane: reason kill-pane"
+
+# --force on a working split.
+pe="$(tmux -S "$s" split-window -d -t "$p1" -P -F '#{pane_id}' 'ENV= exec /bin/sh')"; require_pane "$pe" "pe"
+hook "$pe" working
+"$ROOST" close --force "$pe" > /dev/null 2>&1
+assert_eq "$(reason_of "$pe")" "roost close --force" "roost close --force of a working split: reason 'roost close --force'"
+pf="$(tmux -S "$s" split-window -d -t "$p1" -P -F '#{pane_id}' 'ENV= exec /bin/sh')"; require_pane "$pf" "pf"
+hook "$pf" working
+tmux -S "$s" kill-pane -t "$pf"
+assert_eq "$(reason_of "$pf")" "kill-pane" "control: a working split by tmux kill-pane: reason kill-pane"
+
+# A close that gives up leaves no claim: its intent file is there while it
+# waits, and gone once it has timed out. The pane closed later reads as what
+# closed it.
+pg="$(agent_win ignore)"; require_pane "$pg" "pg"
+"$ROOST" close "$pg" 2 > /dev/null 2>&1 &
+cpid=$!
+end=$(( $(date +%s) + 5 )); until [ -e "$EVDIR/why/$boot.${pg#%}" ] || [ "$(date +%s)" -ge "$end" ]; do sleep 0.05; done
+[ -e "$EVDIR/why/$boot.${pg#%}" ]; assert_true $? "control: a close that is still waiting has its intent file"
+wait "$cpid"; rc=$?
+assert_eq "$rc" "1" "(setup) a close the agent ignores times out"
+[ ! -e "$EVDIR/why/$boot.${pg#%}" ]; assert_true $? "a close that timed out takes its intent file back"
+tmux -S "$s" kill-pane -t "$pg"
+assert_eq "$(reason_of "$pg")" "kill-pane" "...so the later kill-pane reads kill-pane, not roost close"
+
+# Twenty programs exiting, each alone in its window: pane-exited and
+# window-unlinked race every time, and every line must still read exited.
+ex=""
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  q="$(tmux -S "$s" new-window -d -P -F '#{pane_id}' 'ENV= exec /bin/sh')"
+  hook "$q" working
+  ex="$ex $q"
+done
+for q in $ex; do tmux -S "$s" respawn-pane -k -t "$q" 'exit 0' 2>/dev/null || true; done
+got=""; for q in $ex; do got="$got $(reason_of "$q")"; done
+assert_eq "$got" "$(for q in $ex; do printf ' exited'; done)" \
+  "twenty own-window exits, all exited, whichever run took the lock first"
+
+# The evidence itself, on fixture lines for panes that are not on the server,
+# by a run with the arguments a hook gives. Deterministic: no race involved.
+fo_line %911 @911 state null working
+fo_line %912 @912 state null working
+fo_line %913 @913 state null working
+fo_line %914 @914 state null working
+"$ROOST" events --reconcile "$s" "$boot" --kill window-unlinked --ids-before "x%0 %913 " --ids-after "x%0 " --exited "x%911 %5 "
+assert_eq "$("$ROOST" events --pane %911 | fields | tail -n 1)" "closed|working|null|null|exited" \
+  "a pane in --exited (set in pane-exited's slot) reads exited, though another hook's run wrote it"
+assert_eq "$("$ROOST" events --pane %913 | fields | tail -n 1)" "closed|working|null|null|kill-window" \
+  "a pane in window-unlinked's kill difference reads kill-window"
+assert_eq "$("$ROOST" events --pane %912 | fields | grep -c '^closed|')" "0" \
+  "control: a gone pane in no list is left by a run from a hook: its own hook's run carries its evidence"
+assert_eq "$("$ROOST" events --pane %914 | fields | grep -c '^closed|')" "0" \
+  "...and %914 too: --ids-after naming nothing new is no difference for a pane in neither list"
+"$ROOST" events --reconcile "$s" "$boot"
+assert_eq "$("$ROOST" events --pane %912 | fields | tail -n 1)" "closed|working|null|null|unknown" \
+  "a run with no evidence of its own (typed by hand) writes it, as unknown"
+fo_line %915 @915 state null working
+fo_line %916 @916 state null working
+bash -c '. "$1"; roost_events_close_intent "$2" %915 "roost close --force"' _ "$LIB" "$boot"
+"$ROOST" events --reconcile "$s" "$boot" --kill after-kill-pane --ids-before "x%915 %916 " --ids-after "x"
+assert_eq "$("$ROOST" events --pane %915 | fields | tail -n 1)" "closed|working|null|null|roost close --force" \
+  "an intent file wins over the kill difference: close killed it"
+assert_eq "$("$ROOST" events --pane %916 | fields | tail -n 1)" "closed|working|null|null|kill-pane" \
+  "control: its twin in the same difference with no intent reads kill-pane"
+# A file in why/ holding anything but a known value is not believed: it could
+# be any text, and a reason never carries free text.
+fo_line %917 @917 state null working
+mkdir -p "$EVDIR/why"; printf 'run rm -rf now\n' > "$EVDIR/why/$boot.917"
+"$ROOST" events --reconcile "$s" "$boot"
+assert_eq "$("$ROOST" events --pane %917 | fields | tail -n 1)" "closed|working|null|null|unknown" \
+  "a why/ file with an unknown value is ignored"
+# The exited list is cut at 64 bytes in the server (#{=64:...}), so its last
+# word may be a cut id: %905 from %9050. It is dropped when the list is at its
+# bound. The list here is exactly what the hook builds: the newest id, a
+# space, then the old list's first 64 bytes.
+fo_line %905 @905 state null working
+exold="%9000 %9001 %9002 %9003 %9004 %9005 %9006 %9007 %9008 %9009 %9050 "
+cut="x%9100 ${exold:0:64}"
+assert_eq "${cut##* }" "%905" "(setup) the cut list ends in a cut id"
+"$ROOST" events --reconcile "$s" "$boot" --kill window-unlinked --ids-before "x" --ids-after "x" --exited "$cut"
+assert_eq "$("$ROOST" events --pane %905 | fields | grep -c '^closed|')" "0" \
+  "a list cut at its bound drops its last word, so %905 is not read as exited"
+fo_line %906 @906 state null working
+"$ROOST" events --reconcile "$s" "$boot" --kill window-unlinked --ids-before "x" --ids-after "x" --exited "x%9100 %906 "
+assert_eq "$("$ROOST" events --pane %906 | fields | tail -n 1)" "closed|working|null|null|exited" \
+  "control: a short list keeps its last word"
+# A hook from a newer roost may pass a flag this one does not know: ignored,
+# and the run still writes.
+fo_line %918 @918 state null working
+"$ROOST" events --reconcile "$s" "$boot" --made-up x --kill after-kill-pane --ids-before "x%918 " --ids-after "x"
+assert_eq "$("$ROOST" events --pane %918 | fields | tail -n 1)" "closed|working|null|null|kill-pane" \
+  "an unknown --reconcile flag is skipped, and the rest are read"
+
+# The server gone: every candidate of its boot is gone, and nothing else is
+# known. A boot key of its own, so the live panes above are not touched.
+gboot="1789000000-77"
+bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" \
+  "{\"schema\":1,\"ts\":1,\"server\":\"$gboot\",\"pane\":\"%3\",\"window\":\"@3\",\"session_id\":null,\"event\":\"state\",\"from\":null,\"to\":\"working\",\"turn\":1,\"reason\":\"\"}"
+bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" \
+  "{\"schema\":1,\"ts\":1,\"server\":\"$gboot\",\"pane\":\"%4\",\"window\":\"@3\",\"session_id\":null,\"event\":\"state\",\"from\":null,\"to\":\"working\",\"turn\":1,\"reason\":\"\"}"
+"$ROOST" events --reconcile "$work/no-server" "$gboot" %4
+assert_eq "$(cat "$EVDIR"/[0-9]* | grep "\"server\":\"$gboot\"" | grep '"event":"closed"' | python3 -c '
+import sys, json
+for l in sys.stdin:
+    d = json.loads(l); print(d["pane"] + "=" + d["reason"])' | sort | tr '\n' ' ')" "%3=server-gone %4=exited " \
+  "a server that is gone: server-gone, and control: the pane pane-exited named still reads exited"
+
+# A removal that runs no hook of its own (review round 1): respawn-window -k
+# on a split window takes the extra panes and fires nothing for them, so no
+# run ever carries their evidence. A run from a hook skips such a pane only
+# for a while: it notes when it first saw it gone, and once that is
+# ROOST_EVENTS_GRACE seconds ago (10 by default, 2 here, set in the server so
+# its hooks' runs see it), the next run writes it as unknown.
+tmux -S "$s" set-environment -g ROOST_EVENTS_GRACE 2
+wr="$(tmux -S "$s" new-window -d -P -F '#{window_id}' 'ENV= exec /bin/sh')"
+pr="$(tmux -S "$s" split-window -d -t "$wr" -P -F '#{pane_id}' 'ENV= exec /bin/sh')"; require_pane "$pr" "pr"
+hook "$pr" working
+tmux -S "$s" respawn-window -k -t "$wr" 'ENV= exec /bin/sh'
+tmux -S "$s" list-panes -a -F '#{pane_id}' | grep -qx "$pr"; assert_eq "$?" "1" "(setup) respawn-window -k removed the split pane"
+pu="$(new_pane)"; hook "$pu" working; tmux -S "$s" kill-pane -t "$pu"
+assert_eq "$(reason_of "$pu")" "kill-pane" "(setup) an unrelated close ran its check"
+assert_eq "$("$ROOST" events --pane "$pr" | fields | grep -c '^closed|')" "0" \
+  "control: a pane gone with no hook of its own gets no line inside the bound"
+[ -f "$EVDIR/why/$boot.${pr#%}.seen" ]; assert_true $? "...and the run noted when it first saw it gone"
+sleep 3
+pu="$(new_pane)"; hook "$pu" working; tmux -S "$s" kill-pane -t "$pu"
+assert_eq "$(reason_of "$pu")" "kill-pane" "(setup) a second unrelated close ran its check"
+assert_eq "$("$ROOST" events --pane "$pr" | fields | tail -n 1)" "closed|working|null|null|unknown" \
+  "past the bound, the next close's run writes it, as unknown: no gone pane goes without a line"
+[ ! -e "$EVDIR/why/$boot.${pr#%}.seen" ]; assert_true $? "...and the note is used up"
+tmux -S "$s" set-environment -gu ROOST_EVENTS_GRACE
+
+# Every closed line in the log carries a value from the fixed list, and the
+# schema is still 1. No free text, so no prompt or reply text, can get in.
+bad="$(cat "$EVDIR"/[0-9]* | python3 -c '
+import sys, json, re
+ok = re.compile(r"^(roost close|roost close --force|exited|kill-pane|kill-window|kill-session|server-gone|unknown)$")
+for l in sys.stdin:
+    d = json.loads(l)
+    if d["schema"] != 1: print("schema", d["schema"])
+    if d["event"] == "closed" and d["ts"] != 1 and not ok.match(d["reason"]): print(repr(d["reason"]))')"
+assert_eq "$bad" "" "every closed reason roost wrote is from the fixed list, and schema is 1 (ts 1: a fixture's own line)"
+
+# why/ files are swept when a segment rotates: one older than a day goes, a
+# fresh one stays. A small log of its own, so a rotation comes on the 2nd line.
+gc="$work/gc-log"
+ROOST_EVENTS="$gc" bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" "$(line_n 1)"
+mkdir -p "$gc/why"; : > "$gc/why/1-1.1"; : > "$gc/why/1-1.2"; touch -t 202001010000 "$gc/why/1-1.1"
+ROOST_EVENTS="$gc" ROOST_EVENTS_KEEP=4 bash -c '. "$1"; roost_events_write "$2"; roost_events_write "$2"' _ "$LIB" "$(line_n 2)"
+[ ! -e "$gc/why/1-1.1" ]; assert_true $? "a why/ file older than a day is swept at rotation"
+[ -e "$gc/why/1-1.2" ]; assert_true $? "control: a fresh one stays"
+# The sweep takes only roost's own names, directly in why/ (review round 1):
+# a ROOST_EVENTS folder can be one a person already keeps files in.
+mkdir -p "$gc/why/user-notes"
+: > "$gc/why/user-notes/readme.txt"; : > "$gc/why/notes.txt"; : > "$gc/why/1-1.3.seen"; : > "$gc/why/user-notes/1-1.4"
+touch -t 202001010000 "$gc/why/user-notes/readme.txt" "$gc/why/notes.txt" "$gc/why/1-1.3.seen" "$gc/why/user-notes/1-1.4"
+ROOST_EVENTS="$gc" ROOST_EVENTS_KEEP=4 bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" "$(line_n 3)"
+[ -e "$gc/why/user-notes/readme.txt" ]; assert_true $? "an old file in a folder under why/ survives a rotation"
+[ -e "$gc/why/user-notes/1-1.4" ]; assert_true $? "...even one with roost's name shape: the sweep does not go down"
+[ -e "$gc/why/notes.txt" ]; assert_true $? "...and so does an old why/notes.txt, not a name roost writes"
+[ ! -e "$gc/why/1-1.3.seen" ]; assert_true $? "control: an old note of roost's own goes"
 
 # The close check never makes a log. A run still waiting when the log is
 # removed (forget --all) would otherwise bring it back with its own lines.

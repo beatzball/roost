@@ -1301,7 +1301,7 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `from` | string or `null` | the state before; `null` for a pane no hook had stamped. For `closed`, the pane's last state. On a `fanout-*` line, the worker's or fan-out's state before (below) |
 | `to` | string or `null` | the state now. `null` when the pane has no state: roost cleared a 🛑 after a declined dialog, or the pane closed. On a `fanout-*` line, a worker's or fan-out's state, which can be a word a pane never has (`adding`, `unbadged`, `gone`) |
 | `turn` | integer or `null` | the turn this belongs to, numbered as `roost send` numbers them; `null` when replies are not recorded, and on `closed` |
-| `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for a 🛑 roost cleared, `the dialog was declined or dismissed`; on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
+| `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for a 🛑 roost cleared, `the dialog was declined or dismissed`; for `closed`, how the pane closed (the table below); on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
 | `cursor` | string | where this line is in the log. Pass it to `--since` to resume after it |
 
 **What writes a line.**
@@ -1309,7 +1309,20 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 - A change of state, from the agent's own hook.
 - A second dialog on a pane that is already `blocked`. Two dialogs in a row are `blocked` → `blocked`, and without that line a reader would keep showing the first.
 - A 🛑 that roost clears itself, after you decline or dismiss a Claude dialog. `send`, `read` and `wait-done` clear it as they find it, and write `blocked` → `null`.
-- A pane closing, when the log has a line for it: its program exited, or it was killed with its pane, window or session. roost's tmux config runs `roost events --reconcile` for each of those, and it writes one `closed` line per pane that is gone. It goes by each pane's newest line that names a window. Only a `fanout-done` or `fanout-gone` line for a worker whose pane had closed names none.
+- A pane closing, when the log has a line for it: its program exited, or it was killed with its pane, window or session. roost's tmux config runs `roost events --reconcile` for each of those, and it writes one `closed` line per pane that is gone. It goes by each pane's newest line that names a window. Only a `fanout-done` or `fanout-gone` line for a worker whose pane had closed names none. Its `reason` says how the pane closed:
+
+| `reason` on `closed` | how the pane closed |
+|---|---|
+| `roost close` | `roost close` closed it: its agent left after the exit command, or there was no agent to ask |
+| `roost close --force` | `roost close --force` closed it |
+| `exited` | its program ended by itself. roost does not know the exit status: tmux does not give it |
+| `kill-pane` | `tmux kill-pane` |
+| `kill-window` | `tmux kill-window` |
+| `kill-session` | `tmux kill-session`, or `roost kill SESSION` |
+| `server-gone` | the server had stopped, and nothing else is known |
+| `unknown` | nothing says. Also most panes closed while the server still runs a roost config from before this field, until `prefix r` reloads it: only a pane whose program exited reads `exited` then |
+
+A `closed` line with `reason` `""` was written by an older roost. `roost stop` and `tmux kill-server` run no hook, so they write no `closed` line at all.
 - A step of a fan-out (`roost fanout`), as in this table:
 
 | event | `pane` | `from` | `to` |
