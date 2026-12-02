@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   @ROOT@
+
+
+❯ list the files
+
+⏺ Done. Here is what I touched:
+
+  - The spec is in docs/spec one.md.
+  - See x.md:12 for the note.
+  - The entry point is src/main.py:42:7.
+  - The plan: ./notes/plan.md
+  - Read the brief first.
+  - Absolute: @ROOT@/abs/notes.md
+  - Missing on purpose: ~/gone.md and missing/file.txt.
+  - Long one:
+    deep/alpha-bravo-charlie-delta/echo-foxtrot-golf-hotel/india-juliet-kilo-lima/november-oscar.md
+
+✻ Cogitated for 0s · done 10:55 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tra…
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts

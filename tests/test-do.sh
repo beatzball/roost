@@ -475,3 +475,107 @@ printf 'other\tother\t%s\t\n' "$EXTD/bin/note" > "$XDG_STATE_HOME/roost/ext.inde
 rd --list
 assert_eq "$(printf '%s\n' "$out" | grep -c '^note:')" 0 "an extension the index does not list is not read"
 rm -rf "$XDG_DATA_HOME/roost/ext" "$XDG_STATE_HOME/roost/ext.index"
+
+echo "=== record first: the kept reply is the model's markdown as sent (M4)"
+# The tree the fixture reply names (tests/fixtures/omnibar/README.md): seven
+# files that exist, and ~/gone.md and missing/file.txt that do not.
+FX="$HERE/tests/fixtures/omnibar"
+R3="$work/m3"
+LONG="deep/alpha-bravo-charlie-delta/echo-foxtrot-golf-hotel/india-juliet-kilo-lima/november-oscar.md"
+assert_eq "${#LONG}" 95 "the long path is 95 characters, as M3's was"
+mkdir -p "$R3/docs" "$R3/src" "$R3/notes" "$R3/briefs" "$R3/abs" "$R3/${LONG%/*}"
+for f in "docs/spec one.md" x.md src/main.py notes/plan.md briefs/brief.md abs/notes.md "$LONG"; do
+  printf 'x\n' > "$R3/$f"
+done
+fill() { sed "s|@ROOT@|$R3|g" "$FX/$1"; }
+fill reply.md > "$work/reply.md"
+# in_pane PANE CMD... -- run CMD as from inside PANE: `roost reply` checks that
+# $TMUX names this server by its pid, as a pane's own $TMUX would.
+SPID="$(T display-message -p '#{pid}')"
+in_pane() { local p="$1"; shift; TMUX="$s,$SPID,0" TMUX_PANE="$p" "$@"; }
+PR="$(T new-window -d -P -F '#{pane_id}' -c "$R3" 'exec sleep 600')"
+require_pane "$PR" "the reply pane"
+in_pane "$PR" "$ROOST" reply - < "$work/reply.md"
+rj="$("$ROOST" read --json "$PR" 2>/dev/null)"
+assert_contains "$rj" '`docs/spec one.md`' "roost reply: read --json keeps the backticks and the space"
+assert_contains "$rj" '[the brief](briefs/brief.md)' "roost reply: read --json keeps the link target"
+# The Stop hook's own path: last_assistant_message, recorded as sent.
+PH="$(T new-window -d -P -F '#{pane_id}' -c "$R3" 'exec sleep 600')"
+require_pane "$PH" "the hook pane"
+python3 -c 'import json,sys; sys.stdout.write(json.dumps({"last_assistant_message": open(sys.argv[1]).read()}))' \
+  "$work/reply.md" > "$work/payload"
+in_pane "$PH" "$HOOK" done --stop-hook < "$work/payload"
+rj="$("$ROOST" read --json "$PH" 2>/dev/null)"
+case "$rj" in *'"source":"reply"'*|*'"source":"record"'*) r=0 ;; *) r=1 ;; esac
+assert_true "$r" "the Stop hook's reply reads back as a reply, not a screen"
+assert_contains "$rj" '`docs/spec one.md`' "the Stop hook: read --json keeps the backticks"
+assert_contains "$rj" '](briefs/brief.md)' "the Stop hook: read --json keeps the link target"
+
+echo "=== file choices from the record: every file the reply names, last first"
+want_record="$R3/$LONG
+$R3/abs/notes.md
+$R3/briefs/brief.md
+$R3/notes/plan.md
+$R3/src/main.py
+$R3/x.md
+$R3/docs/spec one.md"
+rd --choices file --pane "$PR"
+assert_eq "$rc" 0 "--choices file exits 0"
+assert_eq "$(printf '%s\n' "$out" | cut -f1)" "$want_record" \
+  "from the record: the seven real files, the last named first"
+assert_contains "$out" "$R3/docs/spec one.md	docs/spec one.md" "a name with a space is found whole; the label is relative to the pane"
+case "$out" in *gone.md*|*missing/file.txt*) r=1 ;; *) r=0 ;; esac
+assert_true "$r" "the two files that do not exist are not listed"
+rd --choices file --pane "$PH"
+assert_eq "$(printf '%s\n' "$out" | cut -f1)" "$want_record" "the hook's record gives the same list"
+
+echo "=== file choices from the screen: four real TUI screens (M3)"
+T new-session -d -s fx -x 200 -y 80 -c "$R3" 'ENV= exec /bin/sh'
+# What a screen alone can give, bottom to top: no link target (the TUI shows
+# only "the brief"), and no name with a space (the backticks are gone).
+want_screen="$R3/$LONG
+$R3/abs/notes.md
+$R3/notes/plan.md
+$R3/src/main.py
+$R3/x.md"
+shows_long() { T capture-pane -p -t "$1" | grep -q 'Long one'; }
+for f in claude-100 claude-60 codex-100 codex-60; do
+  fill "$f.txt" > "$work/$f.txt"
+  pf="$(T new-window -d -P -F '#{pane_id}' -t fx: -c "$R3" "cat '$work/$f.txt'; exec sleep 600")"
+  require_pane "$pf" "the $f screen"
+  wait_until 10 shows_long "$pf"
+  rd --choices file --pane "$pf"
+  assert_eq "$(printf '%s\n' "$out" | cut -f1)" "$want_screen" "$f: the screen's files, bottom first"
+  case "$f" in *-60) assert_contains "$out" "$R3/$LONG	" "$f: the 95-character path split at 60 columns is rebuilt" ;; esac
+  case "$out" in *"spec one.md"*) r=1 ;; *) r=0 ;; esac
+  assert_true "$r" "$f: docs/spec one.md is not found from the screen"
+  case "$out" in *brief.md*) r=1 ;; *) r=0 ;; esac
+  assert_true "$r" "$f: the link target is not found from the screen"
+done
+# Record and screen together: the record's list, then nothing new.
+in_pane "$pf" "$ROOST" reply - < "$work/reply.md"
+rd --choices file --pane "$pf"
+assert_eq "$(printf '%s\n' "$out" | cut -f1)" "$want_record" "record and screen: the record's files first, each once"
+assert_contains "$(printf '%s\n' "$out" | cut -f1)" "$R3/docs/spec one.md" "docs/spec one.md is found from the record"
+
+echo "=== brief choices: the files, then .claude/reports of this checkout and its main one"
+mkdir -p "$work/repo/.claude/reports" "$wtp/.claude/reports"
+printf 'a\n' > "$work/repo/.claude/reports/old.md";  touch -t 202601010000 "$work/repo/.claude/reports/old.md"
+printf 'b\n' > "$work/repo/.claude/reports/new.md";  touch -t 202603010000 "$work/repo/.claude/reports/new.md"
+printf 'c\n' > "$wtp/.claude/reports/mid.md";        touch -t 202602010000 "$wtp/.claude/reports/mid.md"
+printf 'n\n' > "$work/repo/.claude/reports/notes.txt"
+cd "$wtp"
+rdp "$P0" --choices brief --pane "$PR"
+cd "$work"
+assert_eq "$(printf '%s\n' "$out" | cut -f1)" "$want_record
+$work/repo/.claude/reports/new.md
+$wtp/.claude/reports/mid.md
+$work/repo/.claude/reports/old.md" "brief: the files, then the reports of both checkouts, newest first, .md only"
+for i in $(seq 1 25); do printf 'r\n' > "$work/repo/.claude/reports/r$i.md"; done
+cd "$work/repo"
+rd --choices brief --pane "$PR"
+cd "$work"
+assert_eq "$(printf '%s\n' "$out" | grep -c '/.claude/reports/')" 20 "brief: at most 20 reports"
+rd --choices file
+assert_eq "$rc" 2 "--choices file with no pane and no caller exits 2"
+T kill-session -t fx

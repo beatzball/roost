@@ -489,6 +489,172 @@ choices_session() {
       END { if (last != "") print last }'
 }
 
+# --- the file and brief choices (§5.3) ----------------------------------------
+
+# json_text DOC -> the decoded "text" of a `roost read --json` document, when
+# its "source" is a reply or a kept record; nothing for a screen fallback (a
+# screen is read on its own below, and it is not the reply). The encoder
+# (scripts/lib/roost-jsonout.sh) escapes only ", \, and control characters, and
+# passes UTF-8 through, so these escapes are the whole set to undo. No python3
+# or jq: neither is a runtime dependency of roost.
+json_text() {
+  printf '%s' "$1" | LC_ALL=C awk '
+    {
+      doc = $0
+      if (doc !~ /"source":"(reply|record)"/) exit
+      i = index(doc, "\"text\":\""); if (!i) exit
+      s = substr(doc, i + 8); out = ""; n = length(s); j = 1
+      while (j <= n) {
+        c = substr(s, j, 1)
+        if (c == "\"") break
+        if (c != "\\") { out = out c; j++; continue }
+        e = substr(s, j + 1, 1); j += 2
+        if (e == "n") out = out "\n"
+        else if (e == "t") out = out "\t"
+        else if (e == "r") out = out "\r"
+        else if (e == "b") out = out "\b"
+        else if (e == "f") out = out "\f"
+        else if (e == "u") {
+          h = tolower(substr(s, j, 4)); j += 4; v = 0
+          for (k = 1; k <= 4; k++) v = v * 16 + index("0123456789abcdef", substr(h, k, 1)) - 1
+          # Only control characters reach a \u from the encoder; anything else
+          # becomes a space, which can only split a word, never join one.
+          out = out ((v > 0 && v < 128) ? sprintf("%c", v) : " ")
+        }
+        else out = out e
+      }
+      printf "%s", out
+    }'
+}
+
+# The awk that cuts candidate words, one per line, in the order §5.3 step 6
+# wants them: for the reply, by position from the end (the last thing named
+# first); for the screen, line by line from the bottom, each line's words from
+# its end, then the join of the line above's last word and this line's first
+# word (step 3: a path the TUI split). Words are cut on blanks and on
+# ` ' " ( ) [ ] < > , ; and, from the reply only, each backtick span and each
+# ](target) is also taken whole, which keeps a name with a space (M3, M4).
+ROOST_DO_WORDS_AWK='
+BEGIN { sep = " \t`'"'"'\"()[]<>,;" }
+function cut(line, base,   i, n, c, w, start) {
+  n = length(line); w = ""
+  for (i = 1; i <= n + 1; i++) {
+    c = (i <= n) ? substr(line, i, 1) : " "
+    if (index(sep, c)) { if (w != "") { pos[++np] = base + start; word[np] = w }; w = ""; continue }
+    if (w == "") start = i
+    w = w c
+  }
+}
+{ text = (NR == 1) ? $0 : text "\n" $0; lines[NR] = $0 }
+END {
+  if (mode == "reply") {
+    # Positions over the whole text, newlines counted, so a word on a later
+    # line sorts after every word on an earlier one.
+    np = 0; base = 0
+    for (l = 1; l <= NR; l++) { cut(lines[l], base); base += length(lines[l]) + 1 }
+    t = text; off = 0
+    while ((i = index(t, "`")) > 0) {
+      rest = substr(t, i + 1); j = index(rest, "`")
+      if (!j) break
+      span = substr(rest, 1, j - 1)
+      if (span != "" && span !~ /\n/) { pos[++np] = off + i; word[np] = span }
+      off += i + j; t = substr(rest, j + 1)
+    }
+    t = text; off = 0
+    while ((i = index(t, "](")) > 0) {
+      rest = substr(t, i + 2); j = index(rest, ")")
+      if (!j) break
+      tg = substr(rest, 1, j - 1)
+      if (tg != "" && tg !~ /\n/) { pos[++np] = off + i; word[np] = tg }
+      off += i + 1; t = rest
+    }
+    # Largest position first; a span and the words inside it keep their
+    # order of discovery on a tie (a plain insertion sort, stable).
+    for (a = 2; a <= np; a++) {
+      p = pos[a]; w = word[a]
+      for (b = a - 1; b >= 1 && pos[b] < p; b--) { pos[b + 1] = pos[b]; word[b + 1] = word[b] }
+      pos[b + 1] = p; word[b + 1] = w
+    }
+    for (a = 1; a <= np; a++) print word[a]
+    exit
+  }
+  for (l = NR; l >= 1; l--) {
+    np = 0; cut(lines[l], 0)
+    for (a = np; a >= 1; a--) print word[a]
+    first = (np >= 1) ? word[1] : ""
+    if (l > 1 && first != "") {
+      np = 0; cut(lines[l - 1], 0)
+      if (np >= 1) print word[np] first
+    }
+  }
+}'
+
+# file_rows PANE -> "PATH<TAB>LABEL" for every regular file PANE's last reply,
+# then its screen, names, last named first, each file once (§5.3).
+file_rows() {
+  local p="$1" dir reply screen w seen=$'\n' abs real d b lbl
+  dir="$(t display-message -p -t "$p" '#{pane_current_path}' 2>/dev/null || true)"
+  reply="$(json_text "$("$ROOST" read --json "$p" 2>/dev/null || true)")"
+  screen="$("$ROOST" screen "$p" 200 2>/dev/null || true)"
+  {
+    [ -n "$reply" ] && printf '%s\n' "$reply" | LC_ALL=C awk -v mode=reply "$ROOST_DO_WORDS_AWK"
+    [ -n "$screen" ] && printf '%s\n' "$screen" | LC_ALL=C awk -v mode=screen "$ROOST_DO_WORDS_AWK"
+  } | while IFS= read -r w; do
+    # Step 4: trailing . , : ; ) off, then a :LINE or :LINE:COL suffix, then
+    # the trailing marks again (`x.md:12.`). ~/ is HOME; a relative path is
+    # read against the pane's own directory.
+    while :; do case "$w" in *[.,:\;\)]) w="${w%?}" ;; *) break ;; esac; done
+    case "$w" in *:[0-9]*)
+      b="${w##*:}"; case "$b" in *[!0-9]*) ;; *) w="${w%:*}" ;; esac
+      case "$w" in *:[0-9]*) b="${w##*:}"; case "$b" in *[!0-9]*) ;; *) w="${w%:*}" ;; esac ;; esac ;;
+    esac
+    while :; do case "$w" in *[.,:\;\)]) w="${w%?}" ;; *) break ;; esac; done
+    [ -n "$w" ] || continue
+    case "$w" in
+      '~/'*) abs="$HOME/${w#\~/}" ;;
+      /*) abs="$w" ;;
+      *) [ -n "$dir" ] || continue; abs="$dir/$w" ;;
+    esac
+    # A builtin test first, so only a path that exists pays for the subshell
+    # that finds its real path (step 5: repeats dropped by real path).
+    [ -f "$abs" ] || continue
+    d="${abs%/*}"; b="${abs##*/}"; [ -n "$d" ] || d=/
+    d="$(cd -P -- "$d" 2>/dev/null && pwd -P)" || continue
+    real="${d%/}/$b"
+    case "$seen" in *$'\n'"$real"$'\n'*) continue ;; esac
+    seen="$seen$real"$'\n'
+    lbl="$real"
+    case "$real" in "${dir%/}/"*) lbl="${real#"${dir%/}/"}" ;; "$HOME"/*) lbl="~/${real#"$HOME"/}" ;; esac
+    printf '%s\t%s\n' "$real" "$lbl"
+  done
+}
+
+# brief_rows PANE -> file_rows, then the newest 20 .claude/reports/*.md of the
+# caller's checkout and of its main checkout (a worktree's briefs often live
+# in the main one), newest first by modification time, none listed twice.
+brief_rows() {
+  local p="$1" files top common main f d dirs=() seen=$'\n' real
+  files="$(file_rows "$p")"
+  [ -n "$files" ] && printf '%s\n' "$files"
+  while IFS="$(printf '\t')" read -r real _; do seen="$seen$real"$'\n'; done <<< "$files"
+  top="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
+  common="$(git -C "$PWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  [ -n "$top" ] && dirs+=("$top/.claude/reports")
+  case "$common" in */.git) main="${common%/.git}"; [ "$main" != "$top" ] && dirs+=("$main/.claude/reports") ;; esac
+  [ "${#dirs[@]}" -gt 0 ] || return 0
+  local -a found=()
+  for d in "${dirs[@]}"; do
+    for f in "$d"/*.md; do [ -f "$f" ] && found+=("$f"); done
+  done
+  [ "${#found[@]}" -gt 0 ] || return 0
+  # ls -t: newest first, by modification time, across both folders at once.
+  ls -t -- "${found[@]}" 2>/dev/null | head -n 20 | while IFS= read -r f; do
+    real="$(cd -P -- "${f%/*}" 2>/dev/null && pwd -P)/${f##*/}"
+    case "$seen" in *$'\n'"$real"$'\n'*) continue ;; esac
+    printf '%s\t%s\n' "$real" "${real#"${top%/}/"}"
+  done
+}
+
 do_choices() {
   local kind="$1" pane="$2" i
   case "$kind" in
@@ -510,6 +676,9 @@ do_choices() {
     done) choices_pane "$pane" 1 ;;
     window) choices_window "$pane" ;;
     session) choices_session "$pane" ;;
+    file|brief)
+      [ -n "$pane" ] || { warn "--choices $kind: needs --pane TGT, or a caller"; exit 2; }
+      if [ "$kind" = file ]; then file_rows "$pane"; else brief_rows "$pane"; fi ;;
     *) warn "--choices: unknown kind '$kind'"; exit 2 ;;
   esac
   return 0
