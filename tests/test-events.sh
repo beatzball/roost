@@ -399,6 +399,43 @@ bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" \
 assert_eq "$(cat "$EVDIR"/[0-9]* | grep '"server":"123-456"' | grep -c '"event":"closed"')" "0" \
   "--reconcile with a boot key the server does not answer to writes nothing"
 
+# A fan-out line (fanout-done, fanout-gone) names a worker's pane with
+# "window":null: it is about the fan-out, not the pane's state. The close
+# check reads each pane's newest line, so it must skip these. Before, a
+# fanout-gone written before the close hook ran hid the pane's state, the
+# shape check failed, and the pane never got its closed line. Panes %901-%903
+# are not on the server; the lines are fixtures in this server's own log.
+fo_line() {  # PANE WINDOW EVENT FROM TO
+  local w=null; [ -z "$2" ] || w="\"$2\""
+  bash -c '. "$1"; roost_events_write "$2"' _ "$LIB" \
+    "{\"schema\":1,\"ts\":1,\"server\":\"$boot\",\"pane\":\"$1\",\"window\":$w,\"session_id\":null,\"event\":\"$3\",\"from\":$4,\"to\":\"$5\",\"turn\":null,\"reason\":\"\"}"
+}
+fo_line %901 @901 state null working
+fo_line %901 "" fanout-gone '"unbadged"' gone
+fo_line %902 @902 state null working
+fo_line %902 @902 closed '"working"' ""
+fo_line %902 "" fanout-gone '"unbadged"' gone
+fo_line %903 @903 state null working
+# A --no-prompt worker no hook stamps has only its fanout-add line, which
+# names a real window: that pane still gets its closed line.
+fo_line %904 @904 fanout-add null unbadged
+"$ROOST" events --reconcile "$s" "$boot"
+"$ROOST" events --reconcile "$s" "$boot"
+assert_eq "$("$ROOST" events --pane %901 | fields | grep -c '^closed|')" "1" \
+  "working, then fanout-gone: the close check still writes the pane's closed line"
+assert_eq "$("$ROOST" events --pane %901 | fields | grep '^closed|')" "closed|working|null|null|" \
+  "...from the pane's last state, not the fan-out's"
+assert_eq "$("$ROOST" events --pane %901 | field window | grep -c '@901')" "2" \
+  "...naming the window from the pane's own line"
+assert_eq "$("$ROOST" events --pane %902 | fields | grep -c '^closed|')" "1" \
+  "closed, then fanout-gone: no second closed line, on two runs"
+assert_eq "$("$ROOST" events --pane %903 | fields | grep -c '^closed|')" "1" \
+  "control: a pane with no fan-out line gets its closed line"
+assert_eq "$("$ROOST" events --pane %904 | fields | grep -c '^closed|')" "1" \
+  "a pane whose only line is fanout-add (a real window) gets exactly one closed line"
+assert_eq "$("$ROOST" events --pane %904 | field window | tail -n 1)" "@904" \
+  "...naming that window"
+
 # The close check never makes a log. A run still waiting when the log is
 # removed (forget --all) would otherwise bring it back with its own lines.
 ROOST_EVENTS="$work/no-log" bash -c '. "$1"; roost_events_write "$2" nocreate' _ "$LIB" "$(line_n 1)"

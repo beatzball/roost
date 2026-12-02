@@ -226,7 +226,9 @@ roost_events__plain() {
 #   -> ROOST_EVENTS_LINE, one JSON object with no newline; 1 when it cannot be
 #   built under ROOST_EVENTS_LINE_MAX.
 #
-# SESSION_ID, FROM, TO and TURN may be "" for null. The key is `session_id`,
+# SESSION_ID, FROM, TO and TURN may be "" for null. So may PANE and WINDOW,
+# for the one kind of line that belongs to no pane: `roost fanout new` and a
+# fan-out's finish (#288, design §5.8). Every hook line has both. The key is `session_id`,
 # not `session`: in `status --json`, panes[].session is the TMUX session's
 # name, and this is the harness's own session id, read from @roost-session. REASON is cut to 160 bytes, then
 # to 40, then dropped, until the line fits: a line past PIPE_BUF could be torn
@@ -234,7 +236,7 @@ roost_events__plain() {
 roost_events_line() {
   local LC_ALL=C ts="$1" server="$2" pane="$3" window="$4" session="$5"
   local event="$6" from="$7" to="$8" turn="$9" reason="${10}"
-  local cut j_from j_to j_session j_reason j_turn doc
+  local cut j_from j_to j_session j_reason j_turn j_pane j_window doc
   ROOST_EVENTS_LINE=""
   case "$ts" in ''|*[!0-9]*) return 1 ;; esac
   case "$turn" in ''|*[!0-9]*|0*) j_turn=null ;; *) j_turn="$turn" ;; esac
@@ -245,7 +247,9 @@ roost_events_line() {
       j_from=null; [ -z "$from" ] || j_from="\"$from\""
       j_to=null; [ -z "$to" ] || j_to="\"$to\""
       j_reason="\"$reason\""
-      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":\"$server\",\"pane\":\"$pane\",\"window\":\"$window\",\"session_id\":$j_session,\"event\":\"$event\",\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":$j_reason}"
+      j_pane=null; [ -z "$pane" ] || j_pane="\"$pane\""
+      j_window=null; [ -z "$window" ] || j_window="\"$window\""
+      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":\"$server\",\"pane\":$j_pane,\"window\":$j_window,\"session_id\":$j_session,\"event\":\"$event\",\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":$j_reason}"
     else
       # Only the reason can need this in practice — every other field is
       # checked to a plain shape before it gets here — but all of them go
@@ -255,7 +259,9 @@ roost_events_line() {
       j_session=null; [ -z "$session" ] || j_session="${ROOST_JSONOUT_STR[3]}"
       j_from=null; [ -z "$from" ] || j_from="${ROOST_JSONOUT_STR[5]}"
       j_to=null; [ -z "$to" ] || j_to="${ROOST_JSONOUT_STR[6]}"
-      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":${ROOST_JSONOUT_STR[0]},\"pane\":${ROOST_JSONOUT_STR[1]},\"window\":${ROOST_JSONOUT_STR[2]},\"session_id\":$j_session,\"event\":${ROOST_JSONOUT_STR[4]},\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":${ROOST_JSONOUT_STR[7]}}"
+      j_pane=null; [ -z "$pane" ] || j_pane="${ROOST_JSONOUT_STR[1]}"
+      j_window=null; [ -z "$window" ] || j_window="${ROOST_JSONOUT_STR[2]}"
+      doc="{\"schema\":$ROOST_EVENTS_SCHEMA,\"ts\":$ts,\"server\":${ROOST_JSONOUT_STR[0]},\"pane\":$j_pane,\"window\":$j_window,\"session_id\":$j_session,\"event\":${ROOST_JSONOUT_STR[4]},\"from\":$j_from,\"to\":$j_to,\"turn\":$j_turn,\"reason\":${ROOST_JSONOUT_STR[7]}}"
     fi
     if [ "${#doc}" -le "$ROOST_EVENTS_LINE_MAX" ]; then
       ROOST_EVENTS_LINE="$doc"
@@ -596,6 +602,17 @@ roost_events__reconcile() {
   # BOOT's panes, and of those, the ones that are not already closed. Every
   # value read here is one this lib wrote in a plain shape (%N, @N, a state
   # word, an id-shaped session_id), so none holds a quote or a tab.
+  #
+  # A line whose window is null is skipped. Only a `fanout-*` line can name
+  # a pane with no window (fanout-done or fanout-gone for a worker whose pane
+  # has closed). Taken as the newest line, it could never pass the shape
+  # check below: one written before the close hook ran stopped the pane's
+  # closed line, and one written after it made a closed pane a candidate on
+  # every later close. The test is the literal `"window":null`, not the
+  # event's name: a fanout-add line names a real window, and for a
+  # `--no-prompt` worker that no hook stamps it is the pane's only line, so
+  # it must still count. This skips exactly the lines that cannot pass the
+  # shape check, and nothing else.
   cand="$(LC_ALL=C awk -v boot="$boot" '
     function val(line, key,   i, r) {
       i = index(line, "\"" key "\":")
@@ -606,6 +623,7 @@ roost_events__reconcile() {
       return substr(r, 1, index(r, "\"") - 1)
     }
     index($0, "\"server\":\"" boot "\"") {
+      if (index($0, "\"window\":null")) next
       p = val($0, "pane")
       if (p == "") next
       if (!(p in last)) order[++n] = p

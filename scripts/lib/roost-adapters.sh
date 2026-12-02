@@ -535,3 +535,47 @@ $ROOST_START_SCREENS
 ROWS
   return 1
 }
+
+# --- the first prompt a fan-out worker is started with (#288) ------------------
+#
+# `roost fanout add` puts a worker's first prompt on its command line, not
+# through `send`: a fresh pane has no badge, so `send` could print no turn, and
+# an Enter typed into a pane that is on a trust dialog either exits Claude or
+# trusts the whole repository for codex (M5 in
+# docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md, §5.3). The
+# command line has neither problem. Each harness takes the prompt in its own
+# form, and this is the ONE table of them, so a re-measure changes one place.
+# A row is
+#
+#   harness|form|where the form comes from
+#
+# with form `arg` (the prompt is the last positional argument) or `flag NAME`
+# (the prompt follows the flag NAME). A harness with no row is refused by
+# `fanout add` (exit 8) until its form is measured; `--no-prompt` starts any
+# command as handed. Claude's row is measured (M4: `claude --session-id U
+# --name N 'say ok'` filed the prompt in U's transcript). codex's is measured
+# too: in the #288 live pass, `codex -c check_for_update_on_startup=false
+# PROMPT` in a trusted folder put PROMPT in its input box and submitted it
+# (`codex [OPTIONS] [PROMPT]` in its `--help`); in an untrusted one the trust
+# dialog came first and the prompt waited behind it. opencode's is read from
+# its `--help` (`--prompt string`) and not yet run.
+ROOST_FIRST_PROMPTS='claude|arg|measured, M4, Claude Code 2.1.333
+codex|arg|measured, #288 live pass, codex-cli 0.171.0
+opencode|flag --prompt|opencode 2.1.3 --help: --prompt string'
+
+# roost_adapter_first_prompt HARNESS -> 0 and ROOST_FIRST_PROMPT_FORM (`arg`
+# or `flag NAME`) when the table has a row for HARNESS; 1 otherwise.
+roost_adapter_first_prompt() {
+  local row rest
+  ROOST_FIRST_PROMPT_FORM=""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "${row%%|*}" = "$1" ] || continue
+    rest="${row#*|}"
+    ROOST_FIRST_PROMPT_FORM="${rest%%|*}"
+    return 0
+  done <<ROWS
+$ROOST_FIRST_PROMPTS
+ROWS
+  return 1
+}
