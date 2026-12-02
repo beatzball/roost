@@ -1261,7 +1261,7 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `kill-window` | `tmux kill-window` |
 | `kill-session` | `tmux kill-session`, or `roost kill SESSION` |
 | `server-gone` | the server had stopped, and nothing else is known |
-| `unknown` | nothing says. Also every pane closed while the server still ran a roost config from before this field, until `prefix r` reloads it |
+| `unknown` | nothing says. Also most panes closed while the server still runs a roost config from before this field, until `prefix r` reloads it: only a pane whose program exited reads `exited` then |
 
 A `closed` line with `reason` `""` was written by an older roost. `roost stop` and `tmux kill-server` run no hook, so they write no `closed` line at all.
 - A step of a fan-out (`roost fanout`), as in this table:
