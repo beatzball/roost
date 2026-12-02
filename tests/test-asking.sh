@@ -377,6 +377,29 @@ rr "$ROOST" wait-done --turn "$n" "$p1" 5
 assert_eq "$rc" 6 "wait-done --turn N, N the asking turn: exit 6"
 rr "$ROOST" wait-done --turn "$((n - 1))" "$p1" 5
 assert_eq "$rc" 0 "control: --turn of an earlier turn that is recorded: exit 0"
+# J2: a window whose one pane asks while a sibling still works returns 6 at
+# once: the question needs the person now, not when the sibling finishes.
+w2p1="$(new_pane)"; require_pane "$w2p1" w2p1
+w2="$(X display-message -p -t "$w2p1" '#{window_id}')"
+w2p2="$(X split-window -d -P -F '#{pane_id}' -t "$w2p1" 'ENV= exec /bin/sh')"; require_pane "$w2p2" w2p2
+prompt "$w2p1"; stop "$w2p1" "Which branch?"
+prompt "$w2p2"
+t0="$SECONDS"
+rr "$ROOST" wait-done --json "$w2" 8
+assert_eq "$rc" 6 "a window with one asking pane and one working pane: exit 6"
+[ $((SECONDS - t0)) -lt 5 ]; assert_true $? "...at once, not at the timeout"
+assert_eq "$(printf '%s' "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["outcome"], d["pane"])')" \
+  "asking $w2p1" "...and the JSON names the asking pane"
+# Control: with the sibling working and no pane asking, it still waits.
+prompt "$w2p1"
+rr "$ROOST" wait-done "$w2" 1
+assert_eq "$rc" 1 "control: both panes working: it waits to the timeout (exit 1)"
+# Error keeps precedence over asking.
+stop "$w2p1" "Which branch?"
+X set-option -p -t "$w2p2" @agent_state error
+rr "$ROOST" wait-done "$w2" 5
+assert_eq "$rc" 1 "a window with an asking pane and an errored pane: error wins (exit 1)"
+assert_contains "$err" "error state" "...and says so"
 
 echo "=== read --json is unchanged for an asking pane"
 rr "$ROOST" read --json "$p1"

@@ -6111,6 +6111,20 @@ EOF
       # conditions, in this order, so a pane that is still working is never
       # stat'd for a turn it cannot have finished yet.
       if [ -z "$busy_seen" ] && turn_reached; then break; fi
+      # A pane that reads ❓ asking (#345) ends the wait at once, even while a
+      # sibling in the same window still works: its question needs the person
+      # now, not when the sibling's turn ends (review round 1 on #345). It
+      # leaves the loop the way "nothing is busy" does, so the checks after
+      # the loop still run in their order -- error above, then an
+      # interrupted or died record, then asking -- and keep their precedence.
+      # Not with --turn N, which is a single pane whose own turn decides.
+      if [ "$wt_turn_given" = 0 ]; then
+        _asking=0
+        while read -r _id _dead _pp _job _st; do
+          [ "$_st" = asking ] && { _asking=1; break; }
+        done <<< "$rows"
+        [ "$_asking" = 0 ] || break
+      fi
       first=0
       sleep 0.25; ticks=$((ticks + 1))
       if [ "$timeout" -gt 0 ] && [ "$ticks" -ge $((timeout * 4)) ]; then
