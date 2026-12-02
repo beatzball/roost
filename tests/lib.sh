@@ -265,3 +265,49 @@ EOF
   PATH="$dir:$PATH" "$@"
   rm -rf "$dir"
 }
+
+# roost_test_nested_client INNER_SOCK SESSION — attach a REAL tmux client to
+# the test server INNER_SOCK (a path) on SESSION, for what needs one: a popup
+# (display-popup draws only on an attached client), focus moves, a message to
+# a client by name. The client runs in the one pane of a second throwaway
+# server, the OUTER one, and keys meant for it go to that pane:
+#
+#   tmux -S "$ROOST_TEST_OUTER_SOCK" send-keys -t outer: C-b o
+#
+# Sets ROOST_TEST_OUTER_SOCK and ROOST_TEST_OUTER_DIR (for
+# roost_test_nested_teardown), and ROOST_TEST_CLIENT, the inner server's name
+# for the new client. Returns 1 when no client attached within 10 s.
+#
+# Both servers are throwaway -S sockets under mktemp -d and neither is ever
+# addressed by name, so the -L rules of AGENTS.md §2 do not arise. The outer
+# server is started with every variable that could steer roost at a live
+# server cleared, and ROOST_SOCKET exported as the INNER socket, the same rule
+# the test files apply to their own server; its pane clears TMUX and
+# TMUX_PANE again, because tmux refuses to attach from inside a tmux pane
+# while $TMUX is set.
+roost_test_nested_client() {
+  local inner="$1" sess="$2" end
+  ROOST_TEST_OUTER_DIR="$(mktemp -d /tmp/amx.XXXX)"
+  ROOST_TEST_OUTER_SOCK="$ROOST_TEST_OUTER_DIR/o"
+  ROOST_TEST_CLIENT=""
+  export ROOST_TEST_OUTER_SOCK ROOST_TEST_OUTER_DIR
+  env -u ROOST_HOME -u ROOST_TMUX -u ROOST_WIRING_DIR -u ROOST_SELF_SOCK -u TMUX -u TMUX_PANE \
+    ROOST_SOCKET="$inner" \
+    tmux -S "$ROOST_TEST_OUTER_SOCK" -f /dev/null new-session -d -s outer -x 160 -y 48 \
+    "env -u TMUX -u TMUX_PANE TERM=xterm-256color tmux -S '$inner' attach -t '=$sess'"
+  # By the clock, never by loop turns (#231, #318).
+  end=$((SECONDS + 10))
+  while [ -z "$ROOST_TEST_CLIENT" ]; do
+    ROOST_TEST_CLIENT="$(tmux -S "$inner" list-clients -F '#{client_name}' 2>/dev/null | head -n 1)"
+    [ -n "$ROOST_TEST_CLIENT" ] && break
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 0.1
+  done
+  export ROOST_TEST_CLIENT
+}
+
+roost_test_nested_teardown() {
+  [ -n "${ROOST_TEST_OUTER_SOCK:-}" ] && tmux -S "$ROOST_TEST_OUTER_SOCK" kill-server 2>/dev/null
+  [ -n "${ROOST_TEST_OUTER_DIR:-}" ] && rm -rf "$ROOST_TEST_OUTER_DIR"
+  return 0
+}

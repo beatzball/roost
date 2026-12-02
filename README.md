@@ -310,6 +310,12 @@ scripts/roost-agent-state   # hook target that records agent state
                             #    turn's reply from the Stop payload)
 scripts/roost-status        # status-bar roll-up of agent-pane counts
 scripts/roost-switch        # fzf agent switcher, panes grouped by window (prefix a)
+scripts/roost-omnibar       # fzf popup of actions in two steps (prefix o); glue
+                            #   over `roost do` --list, --inputs and --choices
+scripts/roost-do            # `roost do` (#328): the five built-ins, the actions
+                            #   files and their loader, the placeholder rewrite,
+                            #   and the file finder over a reply and a screen
+config/actions              # the presets roost ships for `roost do spawn`
 scripts/roost-notify        # notification delivery: the desktop chain per platform,
                             #   plus the OSC backend that reaches the human's own
                             #   terminal when the fleet is on another machine (#46)
@@ -355,6 +361,8 @@ scripts/lib/roost-socket.sh # the one place that answers "which tmux server am I
 scripts/lib/roost-ext.sh    # the extension seam's helpers: XDG paths, manifest
                             #   reading, the tiny semver range check, and the
                             #   fork-free ext.index lookup bin/roost dispatches on
+scripts/lib/roost-fzf.sh    # what the installed fzf can do (live, basic, none),
+                            #   asked by both popups and by doctor
 scripts/lib/roost-opencode.sh # which opencode is on PATH, 1.x or 2.x -- asked by
                             #   doctor and by wiring, which must not set
                             #   OPENCODE_CONFIG_DIR for 2.x (#154)

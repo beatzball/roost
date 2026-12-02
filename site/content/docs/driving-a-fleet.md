@@ -423,6 +423,65 @@ and `fanout-finish`, with the fan-out ID and the worker in `reason`. A board
 can follow `roost events --follow` instead of asking `status` again and
 again.
 
+## Run an action: `roost do`
+
+The actions behind the omnibar (`prefix o`), each a plain command, so a person, a script or an agent can run one without the popup:
+
+```sh
+roost do spawn opus-builder               # a preset, in a new window
+roost do spawn sonnet-reviewer split      # beside you; or worktree
+roost do open docs/plan.md                # in preen, beside you
+roost do move join %14                    # join | break | window PANE @N | session PANE NAME
+roost do send .claude/reports/brief.md p-k7q-2x9-z
+roost do close-done %14 %15               # or --all: every ✅ done pane but yours
+```
+
+Every input is positional. A missing input, or one that fails its check (not a live pane, not an existing file, not a listed preset), exits 2 and says what was expected. An action that needs the pane you run it from (`spawn … split`, `open`, `move join`) exits 1 outside roost.
+
+| Action | Inputs | What it runs |
+|---|---|---|
+| `spawn` | `PRESET [window\|split\|worktree]` | `roost spawn NAME CMD`, `roost split -h -n NAME CMD`, or `roost spawn --worktree --cwd . NAME CMD`. Prints `spawned ID in window NAME` |
+| `open` | `FILE` | `roost view -n preen preen FILE`, with the absolute path. No preen on `PATH`: exit 1 |
+| `move` | `join\|break PANE`, `window PANE @N`, `session PANE NAME` | one `tmux join-pane` or `break-pane`, then a save. `join` refuses your own pane and a pane already in your window |
+| `send` | `BRIEF PANE` | `roost send --from YOU PANE "Read ABS-PATH and follow it."`; `send`'s exit codes pass through. PANE must not be at a shell prompt, because the text is typed into it: a pane whose own process is a bare shell exits 2, badge or not. A young agent with no badge yet is sent to |
+| `close-done` | `PANE…` or `--all` | `roost close PANE` for each ✅ done pane, never `--force`. A pane that is not done, or that shares a window with other panes, is refused, printed, and the rest go on. Exit 0 when all closed, 1 when any was refused |
+
+**Focus.** Run from the command line, no action moves anyone's focus — the rule `roost spawn` and `roost view` keep. The popup passes `--focus CLIENT`, and then a `spawn` that succeeded moves that client to the new pane. If that move fails, the spawn still counts: exit 0, and tmux's error is the second line.
+
+Three forms list things, for a program (the popup is only glue over them):
+
+```sh
+roost do --list [--json]              # NAME<TAB>SOURCE<TAB>INPUTS; bare `roost do` is the same
+roost do --inputs move window         # the next input kind after these picks: pane
+roost do --choices file --pane %12    # VALUE<TAB>LABEL rows, best first
+```
+
+The kinds are `preset`, `placement`, `how`, `pane`, `agent` (every pane but yours that is not at a bare shell prompt, badged or not), `window`, `session`, `done`, `file` and `brief`. `--choices file` reads the pane's last reply (`roost read --json`) and then its screen, and lists every regular file they name that exists, the last named first. `brief` adds `.claude/reports/*.md` of your checkout and of its main checkout, newest first.
+
+### The actions file
+
+Your own presets and actions go in `${XDG_CONFIG_HOME:-~/.config}/roost/actions`. Plain text, one entry per line:
+
+```
+# a comment; blank lines are ignored
+preset opus-builder     claude --model claude-opus-5-5 --effort high
+action diff-here        roost view -n diff git -C {cwd} diff
+action review-file      roost send {pane} "Review {file}, then say done."
+preset codex -
+```
+
+- `preset NAME COMMAND` is a harness command `spawn` offers. `action NAME COMMAND` is an action of your own: `roost do NAME`, and a row in the popup.
+- `NAME` is lower-case letters, digits and `-`, at most 32 characters. A `COMMAND` of `-` removes an earlier entry of that kind and name. No line continuation: a long command belongs in a script the line calls.
+- Three files are read in order, and a later line with the same kind and name replaces an earlier one in its place: roost's own `config/actions` (the shipped presets — copy a line into your file to change it), each installed extension's actions, then yours. A line with a bad name, an unknown kind, or a built-in's name is skipped with a warning naming the file and line; the popup shows the first warning above the list.
+
+The shipped presets are `opus-builder`, `sonnet-reviewer`, `sol-reviewer`, `fable-reviewer`, `claude`, `codex` and `opencode`.
+
+**Placeholders.** `{pane}` is a pane you pick, filled with its `%N`. `{file}` is a file you pick, filled with its absolute path, so it never starts with `-`. `{cwd}` is the directory of the pane you ran it from, never asked. An action asks for its `{pane}` and `{file}` in the order they first appear, once each.
+
+**No value is pasted into the command.** Each placeholder is rewritten to a variable reference — `"${ROOST_DO_FILE}"` outside quotes, `${ROOST_DO_FILE}` inside `"…"` — and the command runs as `sh -c` in that directory with `TMUX_PANE` set to your pane. A file named `$(touch x).md` or `a;b.md` arrives as one plain word, and `"{file}_backup"` is the path with `_backup` after it. A placeholder inside `'…'` would not expand, so that line is refused when the file is read, as is a line whose quotes are left open, and a placeholder anywhere after a `$(`, `${` or backtick inside `"…"`, where the quoting is the inner command's. A command that reads its text a second time — `sh -c`, `eval`, `ssh` — undoes this protection: the value is a plain word to your action, but becomes code again to that command.
+
+An action runs inside the popup, and the popup closes when it ends; one that should stay on screen uses `roost view` or `roost split` itself. An action that spawns through its own command line does not move your focus: `roost do` cannot know it made a pane.
+
 ## Show a human something: `roost view`
 
 `spawn` and `split` open things you will talk to. `view` opens a thing a person will *read* — a diff, a plan, a log tail, a build watcher:
