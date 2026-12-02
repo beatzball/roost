@@ -16,6 +16,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.0]
+
+The omnibar: `prefix o` runs common roost chores from a popup, and
+`roost do` runs the same actions from a shell, a script or an agent.
+
 ### Added
 
 - The omnibar: `prefix o` opens an fzf popup of roost actions in two
@@ -24,7 +29,7 @@ and this project uses [Semantic Versioning](https://semver.org/).
   an agent just named in preen, found in its last reply and on its
   screen, even where the screen broke the path across two lines; move a
   pane (join here, break out, into a window or a session); send a brief
-  to a pane; close the panes that are done. It replaces tmux's own
+  to an agent; close the panes that are done. It replaces tmux's own
   `prefix o` (next pane).
 - `roost do`: every omnibar action as a plain command, for a person, a
   script or an agent (`roost do spawn opus-builder`, `roost do close-done
