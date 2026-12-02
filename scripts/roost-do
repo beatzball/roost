@@ -32,6 +32,8 @@ esac
 ROOST_HOME="$(cd -P "$ROOST_DO_HERE/.." && pwd)"
 ROOST="$ROOST_HOME/bin/roost"
 . "$ROOST_HOME/scripts/lib/roost-ext.sh"
+# roost_close_bare_shell: is a pane at a bare shell prompt (send, fix G1).
+. "$ROOST_HOME/scripts/lib/roost-close.sh"
 
 # The server. bin/roost always hands ROOST_SOCKET; the default is only for a
 # person who runs this file by hand. A path is -S, a name -L: the rule
@@ -370,7 +372,7 @@ builtin_inputs() {
     spawn) printf 'preset [placement]' ;;
     open) printf 'file' ;;
     move) printf 'how pane [window|session]' ;;
-    send) printf 'brief pane' ;;
+    send) printf 'brief agent' ;;
     close-done) printf 'done...' ;;
   esac
 }
@@ -421,7 +423,7 @@ do_inputs() {
         2) case "$1" in window) echo window ;; session) echo session ;; esac ;;
       esac ;;
     send)
-      # agent, not pane: the brief's path is TYPED into the pane (fix 4).
+      # agent, not pane: the brief's path is TYPED into the pane (fix G1).
       case "$n" in 0) echo brief ;; 1) echo agent ;; esac ;;
     close-done)
       [ "$n" -ge 1 ] || echo done ;;
@@ -452,23 +454,46 @@ pane_rows() {
     | awk -F'\t' '$3 != "" { l = $4; sub(/^ +/, "", l); print $3 "\t" l }'
 }
 
+# at_shell PANE -> 0 when PANE is at a bare shell prompt right now: its own
+# process holds its terminal and is a bare shell (roost_close_bare_shell, the
+# rule `roost close` uses). A badge does not answer this: a young agent has
+# none until its first turn, an interrupt or a declined dialog unsets it, and
+# an agent that left can leave one on its shell (fix G1).
+at_shell() {
+  local info pid cmd fg
+  info="$(t display-message -p -t "$1" '#{pane_pid} #{pane_current_command}' 2>/dev/null || true)"
+  pid="${info%% *}" cmd="${info#* }"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  fg="$(ps -o tpgid= -p "$pid" 2>/dev/null || true)"
+  fg="${fg//[[:space:]]/}"
+  [ "$fg" = "$pid" ] && roost_close_bare_shell "$pid" "$cmd"
+}
+
 # choices_pane CALLER MODE — MODE all: every pane, the caller first, then the
-# agents, then the rest; done: the done agents but the caller; agent: only the
-# badged panes (the caller first, when it is one), for send.
+# agents, then the rest; done: the done agents but the caller; agent: every
+# pane NOT at a bare shell prompt, badged or not, and never the caller (Enter
+# on the first row would send to your own agent), for send.
 choices_pane() {
-  local me="$1" mode="$2" rows states
+  local me="$1" mode="$2" rows states p shells=""
   rows="$(pane_rows)"
   states="$(t list-panes -a -F '#{pane_id} #{@agent_state}' 2>/dev/null || true)"
+  if [ "$mode" = agent ]; then
+    for p in $(t list-panes -a -F '#{pane_id}' 2>/dev/null || true); do
+      at_shell "$p" && shells="$shells $p"
+    done
+  fi
   # The states go in through the environment, not -v: BSD awk refuses a -v
   # value with a newline in it ("newline in string").
-  printf '%s\n' "$rows" | ROOST_DO_STATES="$states" awk -F'\t' -v me="$me" -v mode="$mode" '
+  printf '%s\n' "$rows" | ROOST_DO_STATES="$states" awk -F'\t' -v me="$me" -v mode="$mode" -v shells="$shells" '
     BEGIN {
       n = split(ENVIRON["ROOST_DO_STATES"], s, "\n")
       for (i = 1; i <= n; i++) { split(s[i], f, " "); st[f[1]] = f[2] }
+      n = split(shells, sh, " ")
+      for (i = 1; i <= n; i++) atshell[sh[i]] = 1
     }
     $1 == "" { next }
     mode == "done" { if ($1 != me && st[$1] == "done") print; next }
-    mode == "agent" && st[$1] == "" { next }
+    mode == "agent" && ($1 == me || ($1 in atshell)) { next }
     $1 == me { mine = $0; next }
     st[$1] != "" { agents[++na] = $0; next }
     { rest[++nr] = $0 }
@@ -911,20 +936,21 @@ bi_send() {
   check_file "$1" || { warn "send: '$1' is not an existing regular file"; exit 2; }
   check_pane "$2" || { warn "send: '$2' is not a live pane"; exit 2; }
   local brief="$FILE_OK" pane="$PANE_OK" from rc=0 got
-  # Only an agent (fix 4): the text is TYPED into the pane, and into a shell
-  # prompt a brief named `b;touch x.md` would run. The rule is roost send's
-  # own, "a pane with no badge is not an agent". Not send's --agent-only
-  # guard: that one needs the agent to own the pane's first process and its
-  # identity options, so it refuses an agent started from a shell prompt.
-  if [ -z "$(t display-message -p -t "$pane" '#{@agent_state}' 2>/dev/null || true)" ]; then
-    warn "send: $pane is not an agent (no badge) -- nothing sent"
-    exit 2
-  fi
+  # Never into a bare shell prompt (fix G1): the text is TYPED, and at a
+  # prompt a brief named `b;touch x.md` would run. at_shell asks what is in
+  # the pane now, as `roost close` does, not its badge. Not send's
+  # --agent-only guard: that one needs the agent to own the pane's first
+  # process and its identity options, so it refuses an agent started from a
+  # shell prompt. Asked last, right before the send.
   local -a fromarg=()
   from="$(caller_label)"
   [ -n "$from" ] && fromarg=(--from "$from")
   # No --when-idle: it would hold the popup for minutes (§3.1). Exit codes
   # pass through: 3 blocked, 4 no turn began (the text WAS submitted).
+  if at_shell "$pane"; then
+    warn "send: $pane is at a shell prompt, not an agent -- nothing sent"
+    exit 2
+  fi
   got="$("$ROOST" send ${fromarg[@]+"${fromarg[@]}"} "$pane" "Read $brief and follow it.")" || rc=$?
   if [ "$rc" = 0 ]; then
     case "$got" in

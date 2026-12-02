@@ -434,32 +434,80 @@ assert_eq "$rc" 2 "send of a brief that does not exist exits 2"
 rdp "$P0" send brief.md %999
 assert_eq "$rc" 2 "send to a pane that is not live exits 2"
 
-echo "=== send: only to an agent, never into a plain shell (fix 4)"
+echo "=== send: never into a bare shell prompt; any agent, badged or not (fixes 4, G1)"
 # A brief's path is TYPED into the pane. Into a shell prompt, a name holding
-# `;` would run, so send takes only a badged pane: `roost send`'s own rule,
-# "a pane with no badge is not an agent".
+# `;` would run. The question is "is the pane at a bare shell prompt right
+# now", which `roost close` already answers (roost_close_bare_shell): the
+# pane's own process holds its terminal, is a shell, and has only flags after
+# its name. A badge does not answer it: a young agent has none yet, an
+# interrupt unsets it, and an agent that left can leave one on its shell.
+#
+# A young agent: never ran a hook, so no badge. Logs each line it reads.
+cat > "$work/young" <<EOF2
+#!/bin/sh
+: > "$work/log.\$1"
+echo READY
+while IFS= read -r line; do
+  [ -n "\$line" ] && printf '%s\n' "\$line" >> "$work/log.\$1"
+done
+EOF2
+PY="$(T new-window -d -P -F '#{pane_id}' -t main: "exec /bin/sh $work/young young")"
+require_pane "$PY" "the young agent"
+wait_until 10 sh -c 'tmux -S "$1" capture-pane -p -t "$2" | grep -q READY' _ "$s" "$PY"
+assert_eq "$(state "$PY")" "" "precondition: the young agent has no badge"
+# An agent that exited to its shell: a bare shell with a stale working badge.
+PST="$(T new-window -d -P -F '#{pane_id}' -t main: -c "$work" 'ENV= exec /bin/sh')"
+require_pane "$PST" "the stale-badge shell"
+T set-option -p -t "$PST" @agent_state working
+T set-option -p -t "$PST" @roost-harness claude
+# A plain shell, no badge.
 PSH="$(T new-window -d -P -F '#{pane_id}' -t main: -c "$work" 'ENV= exec /bin/sh')"
 require_pane "$PSH" "the plain shell pane"
-printf 'x\n' > "$work/b;touch pwned-send.md"
-rdp "$P0" send "b;touch pwned-send.md" "$PSH"
-assert_eq "$rc" 2 "send to a plain shell pane exits 2"
-assert_contains "$err" "send: $PSH is not an agent" "...with a line saying why"
-sleep 0.5
-assert_file_absent "$work/pwned-send.md" "nothing ran in the shell"
-assert_eq "$(T capture-pane -p -t "$PSH" | grep -c 'Read ')" 0 "nothing was typed into it"
+# A live agent whose badge an interrupt unset.
+PI="$(agent_win interrupted)"
+T set-option -p -u -t "$PI" @agent_state
+assert_eq "$(state "$PI")" "" "precondition: the interrupted agent has no badge"
+
 rd --inputs send brief.md
 assert_eq "$out" "agent" "send's second step is the agent kind"
-rd --choices agent --pane "$P0"
-assert_contains "$out" "$PA	" "--choices agent lists the agent"
-assert_eq "$(printf '%s\n' "$out" | cut -f1 | grep -cxF -e "$PSH" -e "$P0")" 0 "...and no unbadged pane, the caller included"
+rd --list
+assert_contains "$out" "send	roost	brief agent" "--list says send takes brief agent, as --inputs does"
+rd --list --json
+assert_contains "$out" '{"name":"send","source":"roost","inputs":"brief agent"}' "...and so does --list --json"
+rd --choices agent --pane "$PA"
+ids="$(printf '%s\n' "$out" | cut -f1)"
+printf '%s\n' "$ids" | grep -qxF "$PY"; assert_true $? "--choices agent offers the young agent, unbadged"
+printf '%s\n' "$ids" | grep -qxF "$PI"; assert_true $? "...and the agent whose badge was unset"
+printf '%s\n' "$ids" | grep -qxF "$PST"; assert_eq "$?" 1 "...not the shell with a stale badge"
+printf '%s\n' "$ids" | grep -qxF "$PSH"; assert_eq "$?" 1 "...not the plain shell"
+printf '%s\n' "$ids" | grep -qxF "$PA"; assert_eq "$?" 1 "...and not the caller, an agent itself"
 rd --choices pane --pane "$P0"
 assert_contains "$out" "$PSH	" "control: --choices pane, for the other actions, still lists the shell"
 assert_eq "$(printf '%s\n' "$out" | sed -n 1p | cut -f1)" "$P0" "...with the caller first, as before"
 rd --inputs move break
 assert_eq "$out" "pane" "control: move's pane step is still the plain pane kind"
+
+printf 'x\n' > "$work/b;touch pwned-send.md"
+for p in "$PSH" "$PST"; do
+  rdp "$P0" send "b;touch pwned-send.md" "$p"
+  assert_eq "$rc" 2 "send to a bare shell exits 2 [$p]"
+  assert_contains "$err" "send: $p is at a shell prompt" "...with a line saying why [$p]"
+done
+sleep 0.5
+assert_file_absent "$work/pwned-send.md" "nothing ran in either shell"
+assert_eq "$(T capture-pane -p -t "$PSH" | grep -c 'Read ')" 0 "nothing was typed into the plain shell"
+assert_eq "$(T capture-pane -p -t "$PST" | grep -c 'Read ')" 0 "nothing was typed into the stale-badge shell"
+rdp "$P0" send brief.md "$PY"
+assert_eq "$rc" 0 "the young agent is sent to: exit 0"
+wait_until 10 file_has "$work/log.young"
+assert_eq "$(cat "$work/log.young")" "Read $work/brief.md and follow it." "...and gets the text"
+rdp "$P0" send brief.md "$PI"
+assert_eq "$rc" 0 "the agent whose badge was unset is sent to: exit 0"
+wait_until 10 file_has "$work/log.interrupted"
+assert_eq "$(cat "$work/log.interrupted")" "Read $work/brief.md and follow it." "...and gets the text"
 rdp "$P0" send brief.md "$PA"
-assert_eq "$rc" 0 "an agent still gets the text"
-T kill-pane -t "$PSH"
+assert_eq "$rc" 0 "control: a badged agent still gets the text"
+T kill-pane -t "$PY"; T kill-pane -t "$PST"; T kill-pane -t "$PSH"; T kill-pane -t "$PI"
 
 echo "=== close-done: two done windows closed, one refused for sharing a window"
 D1="$(agent_win d1)"; D2="$(agent_win d2)"

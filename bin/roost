@@ -6910,36 +6910,15 @@ EOF
       # is a BARE shell, the badge is left over from an agent that has gone:
       # only a shell is there, and /exit typed into it runs as a command and
       # then waits out the whole bound (found by review). So it is closed
-      # without typing.
-      #
-      # A shell's NAME is not enough, and the first version of this check
-      # trusted it: an agent that is itself a shell script, run as the pane's
-      # own process (`roost spawn NAME ./agent.sh`), is named sh too, and it
-      # was killed without being asked. So the process's whole command line is
-      # read as well (one `ps`, only on this path), and the shell counts as
-      # bare only when every word after its name is a flag: `sh -i`, `zsh -l`,
-      # a login shell's `-zsh`, what roost-pane-shell starts. A script, a
-      # `-c` command, or a word with a space in it all read as not bare, and
-      # are asked — the side to be wrong on, since the worst a needless /exit
-      # costs is the bound.
+      # without typing. What counts as bare (the name AND only flags after
+      # it, so a shell-script agent is still asked) is
+      # roost_close_bare_shell, scripts/lib/roost-close.sh, shared with
+      # `roost do send` (#328); asked the side to be wrong on, since the
+      # worst a needless /exit costs is the bound.
       if [ -z "$cl_rec" ] && [ "$cl_fg" = "$cl_pid" ]; then
-        case "${cl_cmd#-}" in
-          sh|bash|zsh|dash|ash|ksh|mksh|fish|tcsh|csh)
-            cl_args="$(ps -o args= -p "$cl_pid" 2>/dev/null || true)"
-            cl_bare=1
-            set -f
-            # shellcheck disable=SC2086 # split into words on purpose
-            set -- $cl_args
-            set +f
-            if [ "$#" -eq 0 ]; then cl_bare=0; else shift; fi
-            for cl_w in "$@"; do
-              case "$cl_w" in -*) ;; *) cl_bare=0 ;; esac
-            done
-            if [ "$cl_bare" = 1 ]; then
-              cl_done "only a shell holds it, so nothing was typed"
-            fi
-            ;;
-        esac
+        if roost_close_bare_shell "$cl_pid" "$cl_cmd"; then
+          cl_done "only a shell holds it, so nothing was typed"
+        fi
       fi
     fi
     cl_job="j$cl_rec"
