@@ -580,6 +580,217 @@ run_action() {
   fi
 }
 
+# --- the built-ins (§3.1) -----------------------------------------------------
+#
+# Glue only. Each maps onto an existing verb or one tmux command, run as an
+# argument list, never through a shell string.
+
+# json_field DOC KEY -> the string value of "KEY":"..." in DOC, or nothing (a
+# null, or no such key). Only for the documents roost's own verbs print, and
+# only for the keys read here (a pane id, a stable ID, a window name, a path):
+# none of those can hold a quote, and the encoder escapes one anyway.
+json_field() {
+  local doc="$1" key="$2" v
+  case "$doc" in *"\"$key\":\""*) ;; *) return 0 ;; esac
+  v="${doc#*\"$key\":\"}"
+  v="${v%%\"*}"
+  printf '%s' "$v"
+}
+
+# pane_label PANE -> its stable ID, or its %N when it has none.
+pane_label() {
+  local id
+  id="$(t display-message -p -t "$1" '#{@roost-id}' 2>/dev/null || true)"
+  printf '%s' "${id:-$1}"
+}
+
+# focus_to PANE — §3.2, Decision 2. Only with --focus, only after a spawn that
+# succeeded: ONE tmux command, switch-client -c CLIENT -t %N, which selects
+# the session, the window and the pane at once. A switch that fails (the
+# client detached, the pane already gone) does not undo the spawn: its error
+# is the second stdout line and the exit stays 0.
+focus_to() {
+  [ -n "$FOCUS" ] || return 0
+  local e
+  e="$(t switch-client -c "$FOCUS" -t "$1" 2>&1 >/dev/null)" || {
+    printf '%s\n' "${e:-roost do: could not move $FOCUS to $1}"
+  }
+  return 0
+}
+
+bi_spawn() {
+  local preset="${1:-}" place="${2:-window}" cmd doc new name rid wt e
+  if [ -z "$preset" ] || [ "$#" -gt 2 ]; then
+    warn "spawn: needs PRESET [window|split|worktree]"; exit 2
+  fi
+  find_entry preset "$preset" || { warn "spawn: '$preset' is not a listed preset (roost do --choices preset)"; exit 2; }
+  cmd="${EC[FOUND]}"
+  case "$place" in
+    window|worktree)
+      # CMD is ONE argument, so tmux runs it through the shell and the
+      # preset's own quoting works (§3.1). --json for the pane and its ID;
+      # --cwd for worktree, so the repository is the caller's, as typed.
+      e="$work_err"
+      if [ "$place" = window ]; then
+        doc="$("$ROOST" spawn --json "$preset" "$cmd" 2>"$e")" || { cat "$e" >&2; exit 1; }
+      else
+        doc="$("$ROOST" spawn --worktree --cwd "$PWD" --json "$preset" "$cmd" 2>"$e")" || {
+          local rc=$?; cat "$e" >&2; exit "$rc"; }
+      fi
+      new="$(json_field "$doc" pane)"; rid="$(json_field "$doc" roost_id)"
+      name="$(json_field "$doc" name)"; wt="$(json_field "$doc" worktree)"
+      [ -n "$new" ] || { warn "spawn: the pane could not be made"; exit 1; }
+      if [ "$place" = window ]; then
+        printf 'spawned %s in window %s\n' "${rid:-$new}" "$name"
+      else
+        printf 'spawned %s in window %s, worktree %s\n' "${rid:-$new}" "$name" "$wt"
+      fi ;;
+    split)
+      need_caller spawn
+      new="$(TMUX_PANE="$CALLER" "$ROOST" split -h -n "$preset" "$cmd")" || exit 1
+      [ -n "$new" ] || { warn "spawn: the pane could not be made"; exit 1; }
+      printf 'spawned %s beside %s\n' "$(pane_label "$new")" "$(pane_label "$CALLER")" ;;
+    *)
+      warn "spawn: placement '$place' is not window, split or worktree"; exit 2 ;;
+  esac
+  focus_to "$new"
+  exit 0
+}
+
+bi_open() {
+  [ "$#" -eq 1 ] || { warn "open: needs FILE"; exit 2; }
+  check_file "$1" || { warn "open: '$1' is not an existing regular file"; exit 2; }
+  command -v preen >/dev/null 2>&1 || { warn "open: install preen"; exit 1; }
+  need_caller open
+  local new
+  new="$(TMUX_PANE="$CALLER" "$ROOST" view -n preen preen "$FILE_OK" 2>"$work_err")" || {
+    cat "$work_err" >&2; exit 1; }
+  printf 'opened %s in preen (%s)\n' "${FILE_OK##*/}" "$new"
+  exit 0
+}
+
+bi_move() {
+  local how="${1:-}" pane want e where
+  case "$how" in
+    join|break) want=2 ;;
+    window|session) want=3 ;;
+    '') warn "move: needs join|break|window|session PANE [WINDOW|SESSION]"; exit 2 ;;
+    *) warn "move: '$how' is not join, break, window or session"; exit 2 ;;
+  esac
+  if [ "$#" -ne "$want" ]; then
+    case "$how" in
+      window) warn "move window: needs PANE WINDOW" ;;
+      session) warn "move session: needs PANE SESSION" ;;
+      *) warn "move $how: needs PANE" ;;
+    esac
+    exit 2
+  fi
+  check_pane "$2" || { warn "move: '$2' is not a live pane"; exit 2; }
+  pane="$PANE_OK"
+  case "$how" in
+    join)
+      need_caller move
+      [ "$pane" != "$CALLER" ] || { warn "move join: $pane is the caller itself"; exit 1; }
+      if [ "$(t display-message -p -t "$pane" '#{window_id}')" = "$(t display-message -p -t "$CALLER" '#{window_id}')" ]; then
+        warn "move join: $pane is already in this window"; exit 1
+      fi
+      e="$(t join-pane -d -h -s "$pane" -t "$CALLER" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+    break)
+      e="$(t break-pane -d -s "$pane" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+    window)
+      t list-windows -a -F '#{window_id}' 2>/dev/null | grep -qxF -- "$3" \
+        || { warn "move window: '$3' is not a live window (@N)"; exit 2; }
+      e="$(t join-pane -d -s "$pane" -t "$3" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+    session)
+      t list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- "$3" \
+        || { warn "move session: '$3' is not a live session"; exit 2; }
+      e="$(t break-pane -d -s "$pane" -t "=$3:" 2>&1)" || { printf '%s\n' "$e" >&2; exit 1; } ;;
+  esac
+  # A join that leaves panes behind fires no hook roost saves on (the comment
+  # above after-split-window in tmux/roost.conf), so save here. --auto prints
+  # nothing and exits 0 whatever happens.
+  "$ROOST" save --auto --trigger do-move >/dev/null 2>&1 || true
+  where="$(t display-message -p -t "$pane" '#{session_name}:#{window_index} #{window_name}' 2>/dev/null || true)"
+  printf 'moved %s to %s\n' "$(pane_label "$pane")" "$where"
+  exit 0
+}
+
+bi_send() {
+  [ "$#" -eq 2 ] || { warn "send: needs BRIEF PANE"; exit 2; }
+  check_file "$1" || { warn "send: '$1' is not an existing regular file"; exit 2; }
+  check_pane "$2" || { warn "send: '$2' is not a live pane"; exit 2; }
+  local brief="$FILE_OK" pane="$PANE_OK" from rc=0 got
+  local -a fromarg=()
+  from="$(caller_label)"
+  [ -n "$from" ] && fromarg=(--from "$from")
+  # No --when-idle: it would hold the popup for minutes (§3.1). Exit codes
+  # pass through: 3 blocked, 4 no turn began (the text WAS submitted).
+  got="$("$ROOST" send ${fromarg[@]+"${fromarg[@]}"} "$pane" "Read $brief and follow it.")" || rc=$?
+  if [ "$rc" = 0 ]; then
+    case "$got" in
+      *' '*) printf 'sent to %s (turn %s)\n' "$(pane_label "$pane")" "${got##* }" ;;
+      *) printf 'sent to %s\n' "$(pane_label "$pane")" ;;
+    esac
+  fi
+  exit "$rc"
+}
+
+bi_close_done() {
+  local all=0 p closed=0 refused=0 st
+  local -a panes=()
+  if [ "${1:-}" = --all ]; then
+    [ "$#" -eq 1 ] || { warn "close-done: --all takes no panes"; exit 2; }
+    all=1
+    while IFS=' ' read -r p st; do
+      [ "$st" = done ] && [ "$p" != "$CALLER" ] && panes+=("$p")
+    done < <(t list-panes -a -F '#{pane_id} #{@agent_state}' 2>/dev/null || true)
+  else
+    [ "$#" -ge 1 ] || { warn "close-done: needs PANE... or --all"; exit 2; }
+    # Every pane is checked before any is closed: a bad input is a usage
+    # error, and closes nothing.
+    for p in "$@"; do
+      check_pane "$p" || { warn "close-done: '$p' is not a live pane"; exit 2; }
+      panes+=("$PANE_OK")
+    done
+  fi
+  for p in ${panes[@]+"${panes[@]}"}; do
+    # Only a ✅ done pane: this is close-DONE. `close` itself would end an
+    # idle agent or a plain shell, which is not what was asked.
+    st="$(t display-message -p -t "$p" '#{@agent_state}' 2>/dev/null || true)"
+    if [ "$p" = "$CALLER" ]; then
+      warn "close-done: $p is the caller -- refused"; refused=$((refused + 1)); continue
+    fi
+    if [ "$st" != done ]; then
+      warn "close-done: $p is not done (${st:-no badge}) -- refused"; refused=$((refused + 1)); continue
+    fi
+    # A pane that shares a window is refused HERE. The spec (§3.1) has
+    # `close` refuse it, and `close` does not: it refuses a TARGET that names
+    # a window of several panes, but a %N in such a window it closes (measured
+    # while building this; bin/roost, the `close` arm, step 1). The spec's
+    # outcome is kept -- such a pane is a helper beside someone, and closing
+    # it from a list of done panes would change a layout nobody asked to
+    # change -- and the mismatch is reported, not built around in `close`.
+    if [ "$(t display-message -p -t "$p" '#{window_panes}' 2>/dev/null || true)" != 1 ]; then
+      warn "close-done: $p shares a window with other panes -- refused (roost close $p closes it)"
+      refused=$((refused + 1)); continue
+    fi
+    # Never --force. A refusal `close` makes itself (the last pane of a
+    # session, a pane that went busy) is printed as it says it, and the rest
+    # go on.
+    if "$ROOST" close "$p" >/dev/null 2>"$work_err"; then
+      closed=$((closed + 1))
+    else
+      sed 's/^/roost do: close-done: /' "$work_err" >&2
+      refused=$((refused + 1))
+    fi
+  done
+  if [ "$refused" -gt 0 ]; then
+    printf 'closed %s, refused %s\n' "$closed" "$refused"; exit 1
+  fi
+  printf 'closed %s\n' "$closed"
+  exit 0
+}
+
 # --- the command line ---------------------------------------------------------
 
 find_caller
@@ -621,9 +832,17 @@ esac
 
 action="$1"; shift
 load_actions
-if is_builtin "$action"; then
-  warn "$action: not built yet"
-  exit 2
-fi
+# One scratch file for a verb's stderr, kept only to print it again on failure.
+work_err="$(mktemp "${TMPDIR:-/tmp}/roost-do.XXXXXX")" || exit 1
+trap 'rm -f "$work_err"' EXIT
+case "$action" in
+  spawn) bi_spawn "$@" ;;
+  open) bi_open "$@" ;;
+  move) bi_move "$@" ;;
+  send) bi_send "$@" ;;
+  close-done) bi_close_done "$@" ;;
+esac
+# --focus acts on a spawn only (§3.2): with any other action it is accepted
+# and does nothing, so the popup can pass it every time.
 find_entry action "$action" || { warn "no action named '$action' (roost do --list)"; exit 2; }
 run_action "$FOUND" "$@"

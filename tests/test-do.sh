@@ -17,7 +17,9 @@ ROOST="$HERE/bin/roost"
 
 work="$(mktemp -d /tmp/amx.XXXX)"
 work="$(cd -P "$work" && pwd)"      # physical: tmux prints physical paths
-s="$work/s"
+# A socket PATH ending in /roost: roost's agent-state hook acts only on those,
+# and the stand-in agents below run the real hook.
+s="$work/roost"
 # Every variable that could point a roost call at a LIVE server, or at the
 # checkout a live server runs from, is cleared BEFORE the throwaway server
 # starts: its panes inherit this environment, and a pane whose roost found the
@@ -201,3 +203,221 @@ rd --choices pane --pane "$P0"
 assert_contains "$out" "$PX	" "the hostile-name pane is listed by its %N"
 assert_file_absent "$work/pwned" "no pwned file appeared"
 T kill-pane -t "$PX"
+
+echo "=== the shipped config/actions: the seven presets of §4.4, no warning"
+: > "$USERFILE"
+out="$(env -u ROOST_DO_SHIPPED "$ROOST" do --choices preset 2>"$work/err")"
+assert_eq "$(printf '%s\n' "$out" | cut -f1 | tr '\n' ' ')" \
+  "opus-builder sonnet-reviewer sol-reviewer fable-reviewer claude codex opencode " \
+  "config/actions lists the seven shipped presets in file order"
+assert_eq "$(cat "$work/err")" "" "config/actions parses with no warning"
+: > "$USERFILE"
+
+# pane_named NAME -> the %N of each pane whose @roost-name is NAME.
+pane_named() { T list-panes -a -F '#{pane_id} #{@roost-name}' | awk -v n="$1" '$2 == n { print $1 }'; }
+opt() { T display-message -p -t "$1" "$2" 2>/dev/null; }
+# label PANE -> its stable ID, or its %N when it has none (a pane this test
+# made with tmux directly has none), as roost do prints it.
+label() { local id; id="$(opt "$1" '#{@roost-id}')"; printf '%s' "${id:-$1}"; }
+W0="$(opt "$P0" '#{window_id}')"
+
+echo "=== spawn: window, split, worktree"
+rdp "$P0" spawn sleeper
+assert_eq "$rc" 0 "spawn sleeper exits 0"
+ps1="$(pane_named sleeper)"
+require_pane "$ps1" "spawn sleeper"
+assert_eq "$out" "spawned $(opt "$ps1" '#{@roost-id}') in window sleeper" "stdout: spawned ID in window NAME"
+assert_eq "$(opt "$ps1" '#{window_name}')" "sleeper" "window: the new window is named after the preset"
+[ "$(opt "$ps1" '#{window_id}')" != "$W0" ]; assert_true $? "window: a new window, not the caller's"
+assert_eq "$(opt "$ps1" '#{@roost-launch}')" "sleep 60" "window: @roost-launch is the preset's command"
+assert_eq "$(opt "$ps1" '#{pane_current_command}')" "sleep" "window: the preset's command runs"
+rdp "$P0" spawn sleeper window
+ps2="$(pane_named sleeper | grep -vx "$ps1")"
+require_pane "$ps2" "second spawn sleeper"
+assert_eq "$(opt "$ps2" '#{window_name}')" "sleeper" "a second spawn of one preset gets a second window of the same name"
+T kill-pane -t "$ps1"; T kill-pane -t "$ps2"
+
+rdp "$P0" spawn napper split
+assert_eq "$rc" 0 "spawn napper split exits 0"
+pn="$(pane_named napper)"
+require_pane "$pn" "spawn napper split"
+assert_eq "$(opt "$pn" '#{window_id}')" "$W0" "split: the new pane is in the caller's window"
+assert_eq "$out" "spawned $(label "$pn") beside $(label "$P0")" "stdout: spawned ID beside CALLER"
+assert_eq "$(opt "$pn" '#{@roost-launch}')" "sleep 61" "split: @roost-launch is the preset's command"
+T kill-pane -t "$pn"
+rd spawn napper split
+assert_eq "$rc" 1 "split with no caller exits 1"
+assert_contains "$err" "not inside a roost session" "...not inside a roost session"
+
+mkdir -p "$work/remote.git" "$work/repo"
+git -C "$work/remote.git" init -q --bare -b main
+git -C "$work/repo" init -q -b main
+printf 'x\n' > "$work/repo/f"
+git -C "$work/repo" add f && git -C "$work/repo" commit -q -m one
+git -C "$work/repo" remote add origin "$work/remote.git"
+git -C "$work/repo" push -q origin main 2>/dev/null
+git -C "$work/repo" remote set-head origin main
+cd "$work/repo"
+rdp "$P0" spawn sleeper worktree
+cd "$work"
+assert_eq "$rc" 0 "spawn sleeper worktree exits 0"
+pw="$(T list-panes -a -F '#{pane_id} #{@roost-name}' | awk '$2 ~ /^sleeper-/ { print $1 }')"
+require_pane "$pw" "spawn sleeper worktree"
+wtp="$(opt "$pw" '#{@roost-worktree}')"
+assert_prefix "$wtp" "$work/repo/.claude/worktrees/sleeper-" "worktree: made under the caller's repository"
+[ -d "$wtp" ]; assert_true $? "worktree: the folder exists"
+assert_eq "$(opt "$pw" '#{@roost-launch}')" "sleep 60" "worktree: @roost-launch is the preset's command"
+assert_eq "$out" "spawned $(opt "$pw" '#{@roost-id}') in window $(opt "$pw" '#{window_name}'), worktree $wtp" \
+  "stdout: spawned ID in window NAME, worktree PATH"
+T kill-pane -t "$pw"
+
+rdp "$P0" spawn nosuch
+assert_eq "$rc" 2 "spawn of a preset not listed exits 2"
+rdp "$P0" spawn sleeper sideways
+assert_eq "$rc" 2 "spawn with an unknown placement exits 2"
+rdp "$P0" spawn
+assert_eq "$rc" 2 "spawn with no preset exits 2"
+
+echo "=== open: preen through roost view"
+mkdir -p "$work/bin"
+cat > "$work/bin/preen" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" > "$work/preen-args"
+exec sleep 600
+EOF
+chmod +x "$work/bin/preen"
+PATH="$work/bin:$PATH" rdp "$P0" open plain.md
+assert_eq "$rc" 0 "open exits 0 with preen on PATH"
+wait_until 10 file_has "$work/preen-args"
+assert_eq "$(cat "$work/preen-args" 2>/dev/null)" "$work/plain.md" "preen is handed the file's absolute path"
+pv="$(pane_named preen)"
+require_pane "$pv" "the preen view"
+assert_eq "$out" "opened plain.md in preen ($pv)" "stdout: opened FILE in preen (PANE)"
+T kill-pane -t "$pv"
+# PATH without any directory that holds a preen: the real one too, if this
+# machine has it.
+nopreen=""
+oldifs="$IFS"; IFS=:
+for d in $PATH; do [ -x "$d/preen" ] || nopreen="$nopreen${nopreen:+:}$d"; done
+IFS="$oldifs"
+PATH="$nopreen" rdp "$P0" open plain.md
+assert_eq "$rc" 1 "open with no preen on PATH exits 1"
+assert_contains "$err" "install preen" "...saying install preen"
+rdp "$P0" open "$work/nope.md"
+assert_eq "$rc" 2 "open of a file that does not exist exits 2"
+
+echo "=== move: join, break, window, session"
+PJ="$(T new-window -d -P -F '#{pane_id}' 'exec sleep 600')"
+require_pane "$PJ" "the pane to move"
+rdp "$P0" move join "$PJ"
+assert_eq "$rc" 0 "move join exits 0"
+assert_eq "$(opt "$PJ" '#{window_id}')" "$W0" "join: the pane is now in the caller's window"
+assert_prefix "$out" "moved $(label "$PJ") to main:" "stdout: moved ID to ..."
+rdp "$P0" move join "$PJ"
+assert_eq "$rc" 1 "join refuses a pane already in the caller's window"
+assert_contains "$err" "already in this window" "...saying so"
+rdp "$P0" move join "$P0"
+assert_eq "$rc" 1 "join refuses the caller itself"
+rdp "$P0" move break "$PJ"
+assert_eq "$rc" 0 "move break exits 0"
+[ "$(opt "$PJ" '#{window_id}')" != "$W0" ]; assert_true $? "break: the pane left the caller's window"
+assert_eq "$(opt "$PJ" '#{window_panes}')" 1 "break: it is alone in its new window"
+P3="$(T new-window -d -P -F '#{pane_id}' 'exec sleep 600')"
+W3="$(opt "$P3" '#{window_id}')"
+rdp "$P0" move window "$PJ" "$W3"
+assert_eq "$rc" 0 "move window exits 0"
+assert_eq "$(opt "$PJ" '#{window_id}')" "$W3" "window: the pane is in the named window"
+rdp "$P0" move window "$PJ"
+assert_eq "$rc" 2 "move window with no window exits 2"
+rdp "$P0" move window "$PJ" @999
+assert_eq "$rc" 2 "move window to a window that is not there exits 2"
+T new-session -d -s other -x 200 -y 50 'ENV= exec /bin/sh'
+rd move session "$PJ" other
+assert_eq "$rc" 0 "move session exits 0, and needs no caller"
+assert_eq "$(opt "$PJ" '#{session_name}')" "other" "session: the pane is in the named session"
+assert_eq "$out" "moved $(label "$PJ") to other:$(opt "$PJ" '#{window_index}') $(opt "$PJ" '#{window_name}')" \
+  "stdout: moved ID to SESSION:INDEX NAME"
+rd move session "$PJ" nosuchsession
+assert_eq "$rc" 2 "move session to a session that is not there exits 2"
+rd move sideways "$PJ"
+assert_eq "$rc" 2 "an unknown how exits 2"
+rd move join %999
+assert_eq "$rc" 2 "a pane that is not live exits 2"
+T kill-pane -t "$PJ"; T kill-pane -t "$P3"
+
+echo "=== send: a brief to a done agent"
+HOOK="$HERE/scripts/roost-agent-state"
+cat > "$work/agent" <<EOF
+#!/bin/sh
+# agent TAG -- a stand-in: badged done at rest; each line it reads is logged,
+# then one turn: working, then done with a reply.
+LOG="$work/log.\$1"
+: > "\$LOG"
+"$HOOK" working </dev/null
+printf '{"last_assistant_message":"HELLO"}' | "$HOOK" done --stop-hook
+echo READY
+while IFS= read -r line; do
+  [ -n "\$line" ] || continue
+  printf '%s\n' "\$line" >> "\$LOG"
+  case "\$line" in
+    /exit) exit 0 ;;
+  esac
+  "$HOOK" working </dev/null
+  printf '{"last_assistant_message":"OK"}' | "$HOOK" done --stop-hook
+done
+EOF
+chmod +x "$work/agent"
+state() { opt "$1" '#{@agent_state}'; }
+settled() { T capture-pane -p -t "$1" 2>/dev/null | grep -q READY && [ "$(state "$1")" = done ]; }
+# agent_win TAG -> %N of a new window whose pane IS the stand-in.
+agent_win() {
+  local p
+  p="$(T new-window -d -P -F '#{pane_id}' "exec /bin/sh $work/agent $1")"
+  require_pane "$p" "agent $1"
+  T set-option -p -t "$p" @roost-harness claude
+  wait_until 10 settled "$p" || { printf '  FAIL: stand-in %s never settled\n' "$1"; exit 1; }
+  printf '%s' "$p"
+}
+PA="$(agent_win sendee)"
+printf 'do the thing\n' > "$work/brief.md"
+rdp "$P0" send brief.md "$PA"
+assert_eq "$rc" 0 "send exits 0"
+assert_eq "$(cat "$work/log.sendee")" "Read $work/brief.md and follow it." "the agent got: Read ABS-PATH and follow it."
+assert_prefix "$out" "sent to $(label "$PA") (turn " "stdout: sent to ID (turn N)"
+rdp "$P0" send nope.md "$PA"
+assert_eq "$rc" 2 "send of a brief that does not exist exits 2"
+rdp "$P0" send brief.md %999
+assert_eq "$rc" 2 "send to a pane that is not live exits 2"
+
+echo "=== close-done: two done windows closed, one refused for sharing a window"
+D1="$(agent_win d1)"; D2="$(agent_win d2)"
+D3="$(T split-window -d -P -F '#{pane_id}' -t "$PA" "exec /bin/sh $work/agent d3")"
+require_pane "$D3" "agent d3 beside sendee"
+T set-option -p -t "$D3" @roost-harness claude
+wait_until 10 settled "$D3"
+wait_until 10 settled "$PA"
+rd --choices done --pane "$P0"
+assert_eq "$(printf '%s\n' "$out" | cut -f1 | sort | tr '\n' ' ')" \
+  "$(printf '%s\n' "$PA" "$D1" "$D2" "$D3" | sort | tr '\n' ' ')" "--choices done lists every done pane"
+rdp "$P0" close-done "$D1" "$D2" "$D3"
+assert_eq "$rc" 1 "close-done with one refusal exits 1"
+assert_eq "$out" "closed 2, refused 1" "stdout: closed 2, refused 1"
+wait_until 10 gone "$D1"; assert_true $? "the first done window is closed"
+wait_until 10 gone "$D2"; assert_true $? "the second done window is closed"
+alive "$D3"; assert_true $? "the pane sharing a window is still there"
+assert_contains "$err" "close-done: $D3 shares a window" "the refusal is printed, per pane"
+assert_eq "$(cat "$work/log.d3")" "" "nothing was typed into the refused pane"
+rdp "$P0" close-done "$P0"
+assert_eq "$rc" 1 "close-done refuses the caller"
+rdp "$P0" close-done
+assert_eq "$rc" 2 "close-done with neither panes nor --all exits 2"
+rdp "$P0" close-done %999
+assert_eq "$rc" 2 "close-done of a pane that is not live exits 2"
+T kill-pane -t "$D3"
+D4="$(agent_win d4)"
+rdp "$D4" close-done --all
+assert_eq "$rc" 0 "close-done --all exits 0"
+assert_eq "$out" "closed 1" "--all closes every done pane but the caller"
+wait_until 10 gone "$PA"; assert_true $? "--all closed the other done pane"
+alive "$D4"; assert_true $? "--all left the caller"
+T kill-pane -t "$D4"
