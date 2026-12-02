@@ -159,6 +159,9 @@ roost fanout status --json "$f"
 - `read` gives the note at once. A kept reply comes only when the worker's
   turn ends, and `done` runs inside that turn. So a worker that ran `done`
   with no note can show "no report yet" for a moment after `wait` ends.
+- Name each worker with `A-Z a-z 0-9 . _ -` only (`api-v2`, `web.1`), not
+  starting with `.` or `-`: the name goes into the done line as one shell
+  word. Anything else exits 2.
 - Commands other than `claude`, `codex` and `opencode` need `--no-prompt`
   (exit 8 otherwise), and must run the `done` line themselves.
 - `gone` (pane closed, agent died, never started) comes only 15 s after a

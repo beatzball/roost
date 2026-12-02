@@ -281,7 +281,7 @@ roost fanout read "$f"                      # each worker's note, or its last re
 | command | what it does |
 |---|---|
 | `roost fanout new [--name LABEL] [--cwd DIR] [--worktree [--base REF]] [--from LABEL] [--json]` | make an empty fan-out and print its ID. The folder every worker starts in is fixed here: `--cwd DIR`, else your current folder |
-| `roost fanout add [--json] [--no-prompt] ID WORKER TASKFILE CMD...` | start one worker in a new window, and print its pane |
+| `roost fanout add [--json] [--no-prompt] ID WORKER TASKFILE CMD...` | start one worker in a new window, and print its pane. `WORKER` holds only `A-Z a-z 0-9 . _ -` and does not begin with `.` or `-`, because it goes into the worker's done line as one shell word |
 | `roost fanout done [--note TEXT\|-] ID WORKER` | mark a worker done. `--note` keeps its report (`-` reads it from stdin) |
 | `roost fanout wait [--json] ID [T]` | wait until every worker is done or gone. `T` is a limit in seconds |
 | `roost fanout read [--json] ID [WORKER]` | each worker's note, else its newest kept reply |
@@ -393,7 +393,7 @@ close` each other worker and `roost worktree remove` its worktree. Without
 | exit | meaning |
 |---|---|
 | `0` | success |
-| `2` | usage, or fan-outs are off |
+| `2` | usage, or fan-outs are off. For `add`, also a `WORKER` name outside the rule above, or a `TASKFILE` that is not a readable file |
 | `3` | no such fan-out, or no such worker in it |
 | `4` | `add`: the fan-out is sealed |
 | `5` | `add`: the fan-out already has a worker with that name |

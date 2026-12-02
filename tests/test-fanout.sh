@@ -178,6 +178,21 @@ rr fanout add --no-prompt "$f2" "a/b" "$work/task.md" sleep 600
 assert_eq "$rc" 2 "a WORKER with a / exits 2"
 rr fanout add --no-prompt "$f2" .hid "$work/task.md" sleep 600
 assert_eq "$rc" 2 "a WORKER beginning with a dot exits 2"
+# F2: the name goes into the done line of the first prompt as one shell word,
+# so only [A-Za-z0-9._-] is taken, not first `.` or `-`.
+rr fanout new
+fnm="$out"
+for bad in 'api review' "it's" 'x$HOME' 'a;b' 'a`b`' 'a"b' '-x'; do
+  rr fanout add --no-prompt "$fnm" "$bad" "$work/task.md" sleep 600
+  assert_eq "$rc" 2 "a WORKER named [$bad] exits 2"
+  [ ! -e "$work/fanouts/$key/$fnm/workers/$bad" ]; assert_true $? "and leaves no folder for [$bad]"
+done
+for good in api-v2 web.1 w_2 W9; do
+  rr fanout add --no-prompt "$fnm" "$good" "$work/task.md" sleep 600
+  assert_eq "$rc" 0 "control: a WORKER named [$good] is taken"
+done
+rr fanout add "$fnm" 'api review' "$work/task.md" sleep 600
+assert_contains "$err" "A-Z" "the refusal states the rule"
 
 echo "=== done: link(2), the first writer wins; 3 and 6"
 rr fanout done "$f2" nobody

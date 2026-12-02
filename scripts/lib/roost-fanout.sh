@@ -143,13 +143,25 @@ roost_fo_id_ok() {
   return 0
 }
 
-# roost_fo_name_ok WORKER -> 0 when WORKER can be a worker's folder (§5.2:
-# "same rules as a spawn NAME", and it becomes one folder): not empty, no
-# `/`, no tab or newline, and not beginning with a dot (`.` and `..` are not
-# folders of their own, and `.end` / `.tmp.*` are this file's).
+# roost_fo_name_ok WORKER -> 0 when WORKER is a good worker name: one or
+# more of A-Z a-z 0-9 . _ -, not beginning with a dot or a dash.
+#
+# Stricter than a spawn NAME (§5.2 said "the same rules"), because WORKER
+# also goes into the done line of the first prompt as ONE shell word, and the
+# agent runs that line as typed. A space makes it two words (`done ID api
+# review`: usage, exit 2), and a quote, `$`, backtick or `;` makes the shell
+# change it or run part of it, so nobody would mark that worker done. Each
+# character here means itself to the shell. Not a leading dot: `.` and `..`
+# are not folders of their own, and `.end` / `.tmp.*` are this file's. Not a
+# leading dash: the line's parser would read it as an option.
+#
+# The set is spelled out, not written as ranges: in some locales a range
+# such as A-Z also matches other letters.
+ROOST_FO_NAME_CHARS='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-'
 roost_fo_name_ok() {
   case "$1" in
-    ''|.*|*/*|*$'\t'*|*$'\n'*) return 1 ;;
+    ''|.*|-*) return 1 ;;
+    *[!"$ROOST_FO_NAME_CHARS"]*) return 1 ;;
   esac
   return 0
 }
@@ -868,7 +880,7 @@ roost_fo_cmd_add() {
     return 4
   fi
   if ! roost_fo_name_ok "$worker"; then
-    roost_fo_say add "WORKER must be one folder name: not empty, no '/', no tab or newline, not beginning with a dot"
+    roost_fo_say add "WORKER may hold only A-Z a-z 0-9 . _ - and must not begin with '.' or '-': it goes into the worker's done line as one shell word"
     return 2
   fi
   if [ ! -f "$task" ] || [ ! -r "$task" ]; then
