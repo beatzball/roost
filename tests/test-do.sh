@@ -758,6 +758,23 @@ assert_contains "$(sed -n 3p "$work/fzf-calls")" "--preview \"\$OB_SWITCH\" --pr
 pv="$(pane_named preen)"; [ -n "$pv" ] && T kill-pane -t "$pv"
 assert_eq "$("$HERE/scripts/roost-omnibar" --preview-file "$work/brief.md")" "do the thing" "--preview-file prints the file's first lines"
 
+echo "=== the popup: no files where you are goes straight to picking a pane (fix 5)"
+# The caller: a new, active window with a blank screen and no reply.
+PE="$(T new-window -P -F '#{pane_id}' -t main: -c "$work" 'exec sleep 600')"
+require_pane "$PE" "the empty caller"
+assert_eq "$(T display-message -p '#{pane_id}')" "$PE" "precondition: the empty pane is the current one"
+rd --choices file --pane "$PE"
+assert_eq "$out" "" "precondition: the caller's reply and screen name no file"
+rm -f "$work/preen-args"
+omni '^open' "$PR" 'plan'
+assert_eq "$rc" 0 "popup: open exits 0"
+wait_until 10 file_has "$work/preen-args"
+assert_eq "$(cat "$work/preen-args" 2>/dev/null)" "$R3/notes/plan.md" "an empty file list opens the pane pick, then that pane's files"
+assert_contains "$(sed -n 2p "$work/fzf-calls")" "--prompt=open pane > " "...the second step is the pane pick, with no empty list first"
+pv="$(pane_named preen)"; [ -n "$pv" ] && T kill-pane -t "$pv"
+T kill-pane -t "$PE"
+T select-window -t "$W0"; T select-pane -t "$P0"
+
 echo "=== the popup: Esc at any step runs nothing"
 omni '^send' '@esc'
 assert_eq "$rc|$out" "0|" "Esc at an input: exit 0, nothing shown"

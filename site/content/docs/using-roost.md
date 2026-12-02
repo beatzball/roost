@@ -95,7 +95,7 @@ Set `NO_COLOR` to turn the colours off. The reload, the preview and the two keys
 | `send` | a brief file, then an agent pane | sends `Read <the brief> and follow it.` |
 | `close-done` | the ✅ done panes, all selected | closes each the harness's own way |
 
-- **The files are the ones an agent just named.** The `file` list is every file in the pane's last reply, then on its screen, that exists — the last one named first. A path the agent's screen broke across two lines is found too. `Ctrl-p` in that step picks another pane, then shows its files.
+- **The files are the ones an agent just named.** The `file` list is every file in the pane's last reply, then on its screen, that exists — the last one named first. A path the agent's screen broke across two lines is found too. `Ctrl-p` in that step picks another pane, then shows its files. When your pane names no file, the popup starts with that pane pick.
 - **The previews.** A pane step shows the pane's screen; a file step shows the file's first lines.
 - **The result.** The popup closes and the status line says what happened ("spawned p-k7q-2x9-z in window opus-builder", "closed 3, refused 1"), or the first line of the error.
 

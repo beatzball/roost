@@ -177,6 +177,15 @@ choose() {
   while :; do
     rows="$("$ROOST" do --choices "$kind" ${from:+--pane "$from"} 2>/dev/null)"
     if [ -z "$rows" ]; then
+      # No file (or brief) named where you are: the ctrl-p route, taken for
+      # you, since an empty list has no ctrl-p to press (fix 5). Esc in the
+      # pane pick ends it, as everywhere.
+      case "$kind" in
+        file|brief)
+          choose pane || return 1
+          from="$PICKED"
+          continue ;;
+      esac
       msg "roost do $action: nothing to pick for $kind"
       return 1
     fi
