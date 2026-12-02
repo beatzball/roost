@@ -3,26 +3,21 @@
 Status: design, not built. The owner's decisions in #328 are final and are not
 re-opened here: `prefix o`, an fzf popup in two steps, no model, an actions
 file with `{pane}`, `{cwd}`, `{file}`, actions from extensions, and the
-first-release list.
+first-release list. The two decisions below are decided too.
 
-## Decisions for the user
+## Decisions (decided by the owner, 2026-12-01)
 
-1. **A per-repository actions file?**
-   - **A. Not in the first release.** Only roost's file, the user's own file
-     and extensions. *(Recommended.)* A repository file is code from whoever
-     wrote the repository. A cloned repository could put a line named like a
-     real action on the list, and one Enter runs it.
-   - B. Read `<repository root>/.roost/actions`, but only after
-     `roost do --trust` records the file's hash; a changed file is skipped
-     with a warning until it is trusted again. Costs a trust store and its
-     tests.
+1. **A per-repository actions file: not in the first release.** Only
+   roost's file, the user's own file and extensions. A repository file is
+   code from whoever wrote the repository: a cloned repository could put a
+   line named like a real action on the list, and one Enter runs it. (The
+   option not taken: read `<repository root>/.roost/actions` only after
+   `roost do --trust` records its hash.)
 
-2. **Focus after a spawn from the popup?**
-   - **A. Stay where you are, and show "spawned p-… in window NAME".**
-     *(Recommended.)* The same rule as `roost spawn` and `roost view`: roost
-     never takes focus. `prefix a` goes there in two keys.
-   - B. Jump to the new pane. Only in the popup; `roost do spawn` on the
-     command line still stays.
+2. **Focus after a spawn from the popup: jump to the new pane.** Only from
+   the popup. `roost do spawn` on the command line still stays where it is,
+   the rule `roost spawn` and `roost view` keep: roost never takes focus
+   unless the person asked from a key. How: §3.2.
 
 ---
 
@@ -123,7 +118,7 @@ roost do                              list the actions (same as --list)
 roost do --list [--json]              NAME, SOURCE (roost|user|EXT), INPUTS
 roost do --inputs ACTION [PICK…]      the NEXT input kind ACTION needs after PICK…; nothing when complete
 roost do --choices KIND [--pane TGT]  the candidates for one input, best first, one per line
-roost do ACTION [INPUT…]              run it
+roost do [--focus CLIENT] ACTION [INPUT…]   run it (--focus: §3.2)
 ```
 
 Every input is positional. A missing input, or one that fails its check (not
@@ -175,6 +170,29 @@ argument list, never through a shell string.
 `join` refuses the caller itself and a pane already in the caller's window.
 tmux's own refusals (break the only pane of a window) are printed as tmux
 says them.
+
+### 3.2 Focus after a spawn (Decision 2)
+
+`--focus CLIENT` is for the popup, which always passes the client that
+pressed the key (§5.2 step 1). It acts on one action only: a `spawn` that
+succeeded. `roost do` reads the new pane's `%N` from the spawn verb's own
+output (`--json` where the verb has it), then runs ONE tmux command,
+`tmux switch-client -c CLIENT -t %N`. That target selects the session, the
+window and the pane at once, so it works for all three placements: `window`
+and `worktree` land in the new window, `split` stays in the caller's window
+and moves to the new pane.
+
+- Without `--focus` (the command line, a script, an extension), focus never
+  moves. That is the `roost spawn` rule, unchanged.
+- The first stdout line is the same with or without `--focus` ("spawned p-…
+  in window NAME"), and the popup shows it, so the person sees where they
+  landed.
+- The switch is after the spawn, never instead of it. If the switch fails
+  (the client detached, the pane already gone), the spawn still counts:
+  exit 0, and the tmux error is the second stdout line.
+- A user action that spawns through its own command line does not jump:
+  `roost do` cannot know it made a pane. Only the built-in `spawn` and the
+  presets it runs do.
 
 ## 4. The actions file
 
@@ -313,10 +331,11 @@ tmux's default `prefix o` (next pane); roost moves with `h/j/k/l`.
 3. **Step 2:** for each line of `roost do --inputs ACTION`, fzf over
    `roost do --choices KIND --pane CALLER`. Esc at any step closes the popup
    and runs nothing.
-4. Run `roost do ACTION PICKS…`. On a non-zero exit, show its
+4. Run `roost do --focus CLIENT ACTION PICKS…`. On a non-zero exit, show its
    first stderr line. On success, show its first stdout line
    ("spawned p-… in window opus-builder", "sent to p-…", "closed 3, refused
-   1").
+   1"). After a `spawn`, the client is already on the new pane (§3.2), so
+   the message shows there.
 
 Inputs with a preview (the `live` and `basic` tiers both have `--preview`):
 `pane`, `done` show the pane's screen (`roost-switch --preview "" "" {1}`);
@@ -411,6 +430,13 @@ both scripts source it. The omnibar needs only `basic`.
   make `%1` active beside `%0`, open the popup, and assert the omnibar's
   caller is `%1` (`tmux -L` naming rules from AGENTS.md §2 apply to the outer
   server if it is addressed by name).
+- **Focus (Decision 2):** in the same rig, `roost do --focus CLIENT spawn P
+  window` → the client's active pane is the new pane, in the new window;
+  `… split` → the new pane, in the caller's window. Control: `roost do spawn
+  P window` with no `--focus` → the client's active pane is still the
+  caller. A `--focus` naming a client that is gone → exit 0, the spawn
+  happened, and the tmux error is on stdout line 2. `--focus` with `open`
+  or `move` → focus does not move.
 - Run in the Ubuntu container before the PR (tmux 3.4).
 
 ## 8. Out of scope
