@@ -504,7 +504,8 @@ prompt "$pc"; stop "$pc" "Shall I?"
 assert_eq "$(opt "$pc" @agent_state)" asking "setup: the pane is asking"
 closed() { "$ROOST" events --pane "$pc" | fields | grep -q '^closed|'; }
 wait_until 15 closed || true
-assert_eq "$("$ROOST" events --pane "$pc" | fields | tail -n 1)" "closed|asking|null|" \
+# Its program (`sleep 3`) ends by itself, so the reason is `exited` (#340).
+assert_eq "$("$ROOST" events --pane "$pc" | fields | tail -n 1)" "closed|asking|null|exited" \
   "a pane that closes while asking logs closed, from: asking"
 
 echo "=== prefix b: a pane that needs you"
