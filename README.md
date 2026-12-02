@@ -42,7 +42,7 @@ everyday `tmux` (config, sessions, plugins, muscle memory) is **never touched**.
 Launch it with one command, run your agents as panes or windows inside it,
 and each is badged with what its agent is doing:
 
-> 💥 error · 🛑 blocked · ⏳ working · ✅ done · 💤 idle. The first two are the ones waiting on a person.
+> 💥 error · 🛑 blocked · ❓ asking · ⏳ working · ✅ done · 💤 idle. The first three are the ones waiting on a person.
 
 State comes from **each agent's own lifecycle events** — Claude Code hooks, the
 opencode plugin, the GitHub Copilot CLI extension, or one `roost state` call
@@ -327,7 +327,7 @@ scripts/roost-install       # `roost install`: wire every installed
                             #   claude and codex hook files, copilot's EXTENSIONS flag.
                             #   Refuses rather than replace a file that is not roost's
 scripts/roost-settings      # live settings TUI (prefix S)
-scripts/roost-next-blocked  # select the most urgent pane: error, else blocked (prefix b)
+scripts/roost-next-blocked  # select the most urgent pane: error, else blocked, else asking (prefix b)
 scripts/roost-ext           # `roost ext`: install, list, info, verify, update, remove
 scripts/roost-themes.sh     # built-in theme palettes
 scripts/lib/roost-adapters.sh   # the one table of where each adapter goes, so an

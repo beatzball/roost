@@ -4,7 +4,7 @@
 # Your normal `tmux` is untouched: roost uses a separate socket (-L roost) and its
 # own config (tmux/roost.conf), so it never sees or disturbs your regular
 # sessions. Run your AI coding agents inside it; Claude Code hooks badge each
-# pane by state (💥 error · 🛑 blocked · ⏳ working · ✅ done · 💤 idle).
+# pane by state (💥 error · 🛑 blocked · ❓ asking · ⏳ working · ✅ done · 💤 idle).
 #
 # All roost sessions share one server, so the status counts and `prefix a`
 # switcher roll up across every session.

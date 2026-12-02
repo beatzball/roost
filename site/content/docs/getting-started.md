@@ -11,7 +11,7 @@ sidebar:
 
 It runs on its **own isolated tmux server** with its own config, so your everyday `tmux` (config, sessions, plugins, muscle memory) is **never touched**. Launch it with one command, run your agents as panes or windows inside it, and each is badged with what its agent is doing:
 
-> 💥 error · 🛑 blocked · ⏳ working · ✅ done · 💤 idle. The first two are the ones waiting on a person.
+> 💥 error · 🛑 blocked · ❓ asking · ⏳ working · ✅ done · 💤 idle. The first three are the ones waiting on a person.
 
 State comes from **each agent's own lifecycle events** — Claude Code hooks, the opencode plugin, the GitHub Copilot CLI extension, or one `roost state` call from anything else — not from scraping process names or terminal output, so it is accurate rather than guessed. No compiled binary, nothing that reaches into `~/.tmux.conf`.
 

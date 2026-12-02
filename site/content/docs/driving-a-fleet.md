@@ -904,7 +904,7 @@ An agent that ends its turn on a question to you has not finished the task. It w
 | `peck` | the reply holds a peck's closing line, ``Reply `defaults` to take every recommendation, or answer only the ones you want to change.`` A peck asks in a numbered list, so the question rule never sees it |
 | `ask` | the agent ran `roost ask` in this turn |
 
-A turn with no reply, a turn that ended in 💥 error, and a turn held by background work are never asking.
+A turn with no reply is asking only when the agent ran `roost ask`: the two rules need a reply to read. A turn that ended in 💥 error, and a turn held by background work, are never asking.
 
 **The agent can say so itself.** `roost ask` is for a question the two rules miss, and `roost ask --clear` for a reply that ends in `?` but does not wait on anyone. Both act on the caller's own pane, with the same rules as `roost state`: only that pane's own agent can run them, and outside roost they do nothing at exit `0`. In the middle of a turn they mark the turn, and the badge changes when it ends. After the turn, they change the badge at once: `ask` turns ✅ to ❓, and `--clear` turns ❓ back to ✅. The mark outranks both rules, and the next turn forgets it. Anything else after `ask` is a usage error, exit `2`.
 

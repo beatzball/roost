@@ -3435,8 +3435,10 @@ has already produced a real bug here.
   last line ends in `?` reads `asking` even when it waits on nobody: a
   rhetorical question, or an offer ("Want me to also add the tests?") that
   the person may ignore. A question above a closing sentence ("Which port?
-  Tell me and I will go on.") reads `done`. Both were measured before
-  release on real turns; the counts are in the #345 report. The agent can
+  Tell me and I will go on.") reads `done`. Measured before release on
+  4207 real finished turns: 133 hits for `question` and 17 for `peck`; of 50
+  `question` hits judged by hand, 28 real questions, 21 go-ahead offers
+  (which also wait on the person), 1 false alarm. The agent can
   correct either one with `roost ask` or `roost ask --clear`.
   Severity: low. A wrong ❓ costs a look at a pane that is finished; a wrong
   ✅ is what every pane read before this change.
