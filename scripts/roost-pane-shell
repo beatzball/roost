@@ -41,9 +41,10 @@ case "$reap" in
         if [ "$TMUX_PANE" = "%$pane" ] && [ -n "$socket" ]; then
           hook_ready='#{&&:#{==:#{@roost-reap-supported},1},#{m:*@roost-reap-evidence*,#{pane-died[98]}}}'
           pane_ready="#{&&:#{==:#{pane_pid},$$},#{==:#{remain-on-exit},off}}"
+          watch='if-shell -F "#{&&:#{@roost-reap-check},#{!=:#{@roost-reap-checking},1}}" { set -g @roost-reap-checking 1 ; run-shell -b -C -d 1 "#{@roost-reap-check}" }'
           native_shell=$(tmux -S "$socket" if-shell -F -t "$TMUX_PANE" \
             "#{&&:$hook_ready,$pane_ready}" \
-            "set-option -p -t %$pane @roost-reap 1 ; set-option -p -t %$pane remain-on-exit-format '' ; set-option -p -t %$pane remain-on-exit on" \
+            "set-option -p -t %$pane @roost-reap 1 ; set-option -p -t %$pane remain-on-exit-format '' ; set-option -p -t %$pane remain-on-exit on ; $watch" \
             \; display-message -p -t "$TMUX_PANE" '#{default-shell}' 2>/dev/null)
           [ "$reap" = plain ] && [ -n "$native_shell" ] && shell=$native_shell
         fi
