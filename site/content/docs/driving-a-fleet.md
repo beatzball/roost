@@ -282,7 +282,7 @@ roost fanout read "$f"                      # each worker's note, or its last re
 |---|---|
 | `roost fanout new [--name LABEL] [--cwd DIR] [--worktree [--base REF]] [--from LABEL] [--json]` | make an empty fan-out and print its ID. The folder every worker starts in is fixed here: `--cwd DIR`, else your current folder |
 | `roost fanout add [--json] [--no-prompt] ID WORKER TASKFILE CMD...` | start one worker in a new window, and print its pane. `WORKER` holds only `A-Z a-z 0-9 . _ -` and does not begin with `.` or `-`, because it goes into the worker's done line as one shell word |
-| `roost fanout done [--note TEXT\|-] ID WORKER` | mark a worker done. `--note` keeps its report (`-` reads it from stdin) |
+| `roost fanout done [--note TEXT\|-] ID WORKER` | mark a worker done. `--note` keeps its report (`-` reads it from stdin). An empty or whitespace-only note is not kept, so `read` falls back to the worker's kept reply |
 | `roost fanout wait [--json] ID [T]` | wait until every worker is done or gone. `T` is a limit in seconds |
 | `roost fanout read [--json] ID [WORKER]` | each worker's note, else its newest kept reply |
 | `roost fanout status [--json] ID` | one fan-out, and the state of each worker |

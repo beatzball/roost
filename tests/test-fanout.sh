@@ -362,6 +362,26 @@ assert_contains "$out" '{"worker":"replied","state":"unbadged","source":"reply",
 T kill-pane -t "$pr"
 rr fanout read "$f8" replied
 assert_eq "$out" "newest reply" "after its pane closed, the kept reply still reads"
+# G3: an empty note, or one of only whitespace, is not written, so `read`
+# falls back to the kept reply as if no note was given.
+for nw in blank spaces; do
+  rr fanout add --no-prompt "$f8" "$nw" "$work/task.md" sleep 600
+  pnw="$out"; bnw="$(T display-message -p -t "$pnw" '#{start_time}-#{pid}')"
+  ( . "$HERE/scripts/lib/roost-record.sh"; roost_record_root; roost_record_pane_dir "$bnw" "$pnw" \
+    && roost_record_append "$ROOST_RECORD_PANE_DIR" "$s" "the $nw reply" )
+done
+"$ROOST" fanout done --note - "$f8" blank </dev/null
+assert_eq "$?" 0 "done --note - with an empty stdin still marks the worker done"
+printf ' \n\t\n' | "$ROOST" fanout done --note - "$f8" spaces
+[ ! -e "$D8/workers/blank/note" ] && [ ! -e "$D8/workers/spaces/note" ]
+assert_true $? "an empty or whitespace-only note writes no note file"
+rr fanout read "$f8" blank
+assert_eq "$rc/$out" "0/the blank reply" "read falls back to the kept reply after an empty note"
+rr fanout read "$f8" spaces
+assert_eq "$rc/$out" "0/the spaces reply" "and after a whitespace-only one"
+rr fanout status --json "$f8"
+assert_eq "$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join("%s:%s:%s" % (w["worker"], w["state"], w["note"]) for w in d["workers"] if w["worker"] in ("blank","spaces","noted")))')" \
+  "blank:done:False noted:done:True spaces:done:False" "status: all three done; only the real note counts as a note"
 T kill-pane -t "$pn"; T kill-pane -t "$pq"
 
 echo "=== the first prompt, in the form each harness takes"

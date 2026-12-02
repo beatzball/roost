@@ -1061,6 +1061,14 @@ roost_fo_cmd_done() {
       *) break ;;
     esac
   done
+  # An empty note, or one of only whitespace (`--note -` with nothing on
+  # stdin), is not written: `read` goes by whether the note file exists, so
+  # an empty one would print a blank report and hide the worker's kept
+  # reply. With none written, `read` falls back as if no note was given.
+  case "$FO_NOTE" in
+    *[![:space:]]*) ;;
+    *) FO_NOTE_SET=0 FO_NOTE="" ;;
+  esac
   [ "$#" = 2 ] || { roost_fo_usage; return 2; }
   fid="$1" worker="$2"
   roost_fo_on done || return 2
