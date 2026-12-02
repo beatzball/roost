@@ -16,12 +16,21 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0]
+
+A board can now tell a crash from a normal end, and a dead agent from a
+busy one.
+
 ### Added
 
 - `roost events` includes nullable `exit_status` and `exit_signal` fields on
   `closed` lines (#360). With tmux 3.6 or later and the current roost config
   loaded, commands started by roost report their exit code or signal name
   under `reason: "exited"`. The schema stays `1`.
+- `roost status --json` reports `agent_alive` for each pane (#361).
+  It is `true` while the recorded agent process is alive, even while a child
+  shell runs in the foreground, `false` when that process is gone, and
+  `null` when roost lacks process evidence. The JSON schema stays `1`.
 
 ## [0.19.0]
 
