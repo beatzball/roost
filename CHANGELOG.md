@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0]
+
+A `closed` line in `roost events` now says why the pane closed, so a
+board can tell a pane someone closed on purpose from one that died.
+
 ### Changed
 
 - A `closed` line from `roost events` now says how the pane closed, in
