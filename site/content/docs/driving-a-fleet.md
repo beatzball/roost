@@ -1231,14 +1231,14 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `schema` | integer | `1`. The rules above apply: new fields can appear, and a value you do not know is unknown, not an error |
 | `ts` | integer | epoch seconds when the line was written |
 | `server` | string | the server's boot key. A `%N` is reused after a server restart; this is not |
-| `pane` | string | the pane's `%N` |
-| `window` | string | its window's `@N` |
+| `pane` | string or `null` | the pane's `%N`. `null` only on a `fanout-*` line that has no pane: `fanout-new`, `fanout-finish`, and a worker that never started |
+| `window` | string or `null` | its window's `@N`. `null` only on a `fanout-*` line: one with no pane, or one whose worker's pane has closed |
 | `session_id` | string or `null` | the agent's own session id, when the pane has one recorded; `null` when not. Not `panes[].session` in `status --json`, which is the tmux session's name |
-| `event` | string | `state` when the state changed. `blocked_on` when the pane is still `blocked`, but on a new dialog. `closed` when the pane is gone |
-| `from` | string or `null` | the state before; `null` for a pane no hook had stamped. For `closed`, the pane's last state |
-| `to` | string or `null` | the state now. `null` when the pane has no state: roost cleared a 🛑 after a declined dialog, or the pane closed |
+| `event` | string | `state` when the state changed. `blocked_on` when the pane is still `blocked`, but on a new dialog. `closed` when the pane is gone. `fanout-new`, `fanout-add`, `fanout-done`, `fanout-gone` and `fanout-finish` for a fan-out (see the table below) |
+| `from` | string or `null` | the state before; `null` for a pane no hook had stamped. For `closed`, the pane's last state. On a `fanout-*` line, the worker's or fan-out's state before (below) |
+| `to` | string or `null` | the state now. `null` when the pane has no state: roost cleared a 🛑 after a declined dialog, or the pane closed. On a `fanout-*` line, a worker's or fan-out's state, which can be a word a pane never has (`adding`, `unbadged`, `gone`) |
 | `turn` | integer or `null` | the turn this belongs to, numbered as `roost send` numbers them; `null` when replies are not recorded, and on `closed` |
-| `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for a 🛑 roost cleared, `the dialog was declined or dismissed`; otherwise `""`. Never any prompt or reply text |
+| `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for a 🛑 roost cleared, `the dialog was declined or dismissed`; on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
 | `cursor` | string | where this line is in the log. Pass it to `--since` to resume after it |
 
 **What writes a line.**
@@ -1246,7 +1246,18 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 - A change of state, from the agent's own hook.
 - A second dialog on a pane that is already `blocked`. Two dialogs in a row are `blocked` → `blocked`, and without that line a reader would keep showing the first.
 - A 🛑 that roost clears itself, after you decline or dismiss a Claude dialog. `send`, `read` and `wait-done` clear it as they find it, and write `blocked` → `null`.
-- A pane closing, when the log has a line for it: its program exited, or it was killed with its pane, window or session. roost's tmux config runs `roost events --reconcile` for each of those, and it writes one `closed` line per pane that is gone.
+- A pane closing, when the log has a line for it: its program exited, or it was killed with its pane, window or session. roost's tmux config runs `roost events --reconcile` for each of those, and it writes one `closed` line per pane that is gone. It goes by each pane's newest line that is not a `fanout-*` line, because those are about a fan-out, not about the pane.
+- A step of a fan-out (`roost fanout`), as in this table:
+
+| event | `pane` | `from` | `to` |
+|---|---|---|---|
+| `fanout-new` | `null` | `null` | `adding` |
+| `fanout-add` | the worker's new pane | `null` | `unbadged` |
+| `fanout-done` | the worker's pane, if it had one | the worker's state before | `done` |
+| `fanout-gone` | the worker's pane, if it had one | the worker's state before | `gone` |
+| `fanout-finish` | `null` | `running` | `done` |
+
+`session_id` is set on a worker's line when roost chose the session id (a Claude worker). The schema stays `1`: these are new values of `event`, as the rules above allow, and every `null` in `pane` or `window` is on one of them.
 
 A hook call that changes nothing writes nothing. A `Stop` that roost holds back because a dialog is still open writes nothing either, because the badge did not move.
 

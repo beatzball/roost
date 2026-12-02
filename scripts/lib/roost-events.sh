@@ -602,6 +602,13 @@ roost_events__reconcile() {
   # BOOT's panes, and of those, the ones that are not already closed. Every
   # value read here is one this lib wrote in a plain shape (%N, @N, a state
   # word, an id-shaped session_id), so none holds a quote or a tab.
+  #
+  # `fanout-*` lines are skipped: they name a worker's pane, but they are
+  # about the fan-out, not the pane's state, and their window is null. Taken
+  # as the newest line, a fanout-gone written before the close hook ran hid
+  # the pane's state, the shape check below failed, and the pane never got
+  # its closed line; one written after it made a closed pane a candidate on
+  # every later close.
   cand="$(LC_ALL=C awk -v boot="$boot" '
     function val(line, key,   i, r) {
       i = index(line, "\"" key "\":")
@@ -612,6 +619,7 @@ roost_events__reconcile() {
       return substr(r, 1, index(r, "\"") - 1)
     }
     index($0, "\"server\":\"" boot "\"") {
+      if (substr(val($0, "event"), 1, 7) == "fanout-") next
       p = val($0, "pane")
       if (p == "") next
       if (!(p in last)) order[++n] = p
