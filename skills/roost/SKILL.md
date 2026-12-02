@@ -147,14 +147,18 @@ f=$(roost fanout new --from "$(roost whoami)")   # add --worktree if they will c
 roost fanout add "$f" api api-task.md claude     # TASKFILE: one file per task
 roost fanout add "$f" web web-task.md codex
 roost fanout wait "$f" 3600   # 0 all done, 7 some gone, 1 timed out
-roost fanout read "$f"        # each worker's note, else its last reply
+roost fanout read "$f"        # each worker's note, else its last kept reply
 roost fanout status --json "$f"
 ```
 
 - `add` gives the worker its first prompt on the command line: read the task
-  file, then run `roost fanout done ID WORKER`. Only that line makes a worker
-  `done`; a turn that ends without it is `idle`, and `wait` says so once.
-  Read its reply; if the work is finished, run the `done` line for it.
+  file, then run `roost fanout done --note - ID WORKER` with its report in a
+  quoted heredoc. Only that line makes a worker `done`; a turn that ends
+  without it is `idle`, and `wait` says so once. Read its reply; if the work
+  is finished, run the `done` line for it.
+- `read` gives the note at once. A kept reply comes only when the worker's
+  turn ends, and `done` runs inside that turn. So a worker that ran `done`
+  with no note can show "no report yet" for a moment after `wait` ends.
 - Commands other than `claude`, `codex` and `opencode` need `--no-prompt`
   (exit 8 otherwise), and must run the `done` line themselves.
 - `gone` (pane closed, agent died, never started) comes only 15 s after a
@@ -479,10 +483,11 @@ Another pane gave you a task, and is waiting on your reply:
   number.** The stderr line that starts `roost send: no turn number:` says
   why. It is not a failed delivery: do not send it again.
 - **A fan-out worker says it is done with one line.** If your first prompt
-  ended with `run: roost fanout done ID WORKER`, run exactly that line when
-  your task is finished, and not before. `--note "…"` (or `--note -` with
-  the text on stdin) keeps a short report for the coordinator. Exit 6 means
-  someone already marked you done or gone: stop.
+  ended with `roost fanout done --note - ID WORKER <<'REPORT'`, run exactly
+  that line when your task is finished, and not before: your report as the
+  heredoc's body, then a line that is exactly `REPORT`. The note is what the
+  coordinator reads. Exit 6 means someone already marked you done or gone:
+  stop.
 
 ## Reporting your own state
 

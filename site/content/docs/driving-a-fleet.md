@@ -296,13 +296,19 @@ spawn`. It puts the first prompt on the command line, not through `roost
 send`, so the prompt cannot land in a trust dialog:
 
 ```text
-Read <the copy of TASKFILE> and follow it. When you have finished, run: roost fanout done <ID> <WORKER>
+Read <the copy of TASKFILE> and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or $ in it can break the command): roost fanout done --note - <ID> <WORKER> <<'REPORT'
 ```
 
 A worker is **done** only when someone runs that last line. A turn that ends
 without it does not count: the worker shows as `idle`, and `wait` says so
 once on stderr. The worker can run the line itself, or the coordinator, a
 person or a board can run it for the worker after reading its report.
+
+The report goes in the note because the worker runs the line inside its
+turn, so `wait` can end before that turn does. `read` gives the note at
+once. A kept reply comes only when the worker's turn ends. So a worker that
+ran `done` with no note can show `no report yet` for a moment after `wait`
+ends; `read` it again after its turn ends.
 
 roost knows where each harness takes its first prompt:
 
@@ -396,7 +402,7 @@ close` each other worker and `roost worktree remove` its worktree. Without
 | `1`, `20`–`25` | `add`: `roost spawn`'s own exit, passed through (see above) |
 
 `read ID WORKER` prints the report alone, and exits `1` when the worker has
-neither a note nor a kept reply.
+neither a note nor a kept reply yet.
 
 ### Where a fan-out lives
 

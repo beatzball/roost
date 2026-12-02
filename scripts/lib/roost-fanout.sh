@@ -911,7 +911,17 @@ roost_fo_cmd_add() {
   # (scripts/lib/roost-adapters.sh, ROOST_FIRST_PROMPTS), never through
   # `send`: §5.3 says why.
   if [ "$noprompt" = 0 ]; then
-    prompt="Read $w/task.md and follow it. When you have finished, run: roost fanout done $fid $worker"
+    # The done line carries the worker's report as its note. A worker runs
+    # it as a tool call INSIDE its turn, so `wait` ends at once, before the
+    # turn ends and before any reply is kept: without a note, `read` straight
+    # after `wait` would find no report at all. The note goes through stdin
+    # in a QUOTED heredoc (`--note -` ... <<'REPORT'), not `--note 'TEXT'`: a
+    # report is free text, and one apostrophe ("it's done") breaks a
+    # single-quoted argument, or a `$` or backtick in a double-quoted one runs
+    # as shell. In a quoted heredoc every character stays as typed, and an
+    # agent only has to end the body with a line that is exactly REPORT. The
+    # line ends the prompt, so it is the last thing the agent reads.
+    prompt="Read $w/task.md and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or \$ in it can break the command): roost fanout done --note - $fid $worker <<'REPORT'"
     if [ "$harness" = claude ]; then
       # roost chooses the session id, so the manifest knows it before the
       # agent starts (M4), unless CMD chose one; and a name that is unique on

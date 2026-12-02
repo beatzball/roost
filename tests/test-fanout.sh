@@ -360,15 +360,20 @@ av="$(cat "$FAKE_ARGV_DIR/claude")"
 sess="$(cat "$D9/workers/cl/session")"
 case "$sess" in ????????-????-4???-????-????????????) ok=0 ;; *) ok=1 ;; esac
 assert_true "$ok" "roost chose a session id for claude [$sess]"
+# fp TASK ID WORKER -> the first prompt add must give: the report goes in the
+# note, through a quoted heredoc, so `read` has it the moment `wait` ends.
+fp() {
+  printf '%s' "Read $1 and follow it. When you have finished, run this, with your report as the heredoc's body (quoted, so no quote or \$ in it can break the command): roost fanout done --note - $2 $3 <<'REPORT'"
+}
 assert_contains "$av" "--permission-mode
 default
 --session-id
 $sess
 --name
 $f9-cl
-Read $D9/workers/cl/task.md and follow it. When you have finished, run: roost fanout done $f9 cl" \
+$(fp "$D9/workers/cl/task.md" "$f9" cl)" \
   "claude gets its own words, then --session-id, --name ID-WORKER, and the prompt last"
-assert_eq "$(tail -n 1 "$FAKE_ARGV_DIR/claude")" "Read $D9/workers/cl/task.md and follow it. When you have finished, run: roost fanout done $f9 cl" \
+assert_eq "$(tail -n 1 "$FAKE_ARGV_DIR/claude")" "$(fp "$D9/workers/cl/task.md" "$f9" cl)" \
   "the prompt ends with the exact done line"
 assert_eq "$(cat "$D9/workers/cl/harness")" claude "harness is claude"
 assert_eq "$(cat "$D9/workers/cl/cmd")" "'claude' '--permission-mode' 'default'" "cmd is the command as handed"
@@ -382,14 +387,31 @@ rr fanout add "$f9" cx "$work/task.md" codex -c check_for_update_on_startup=fals
 wait_until 10 file_has "$FAKE_ARGV_DIR/codex"
 assert_eq "$(cat "$FAKE_ARGV_DIR/codex")" "-c
 check_for_update_on_startup=false
-Read $D9/workers/cx/task.md and follow it. When you have finished, run: roost fanout done $f9 cx" \
+$(fp "$D9/workers/cx/task.md" "$f9" cx)" \
   "codex gets the prompt as its last argument"
 [ ! -e "$D9/workers/cx/session" ]; assert_true $? "no session id is recorded for codex"
 rr fanout add "$f9" oc "$work/task.md" opencode
 wait_until 10 file_has "$FAKE_ARGV_DIR/opencode"
 assert_eq "$(cat "$FAKE_ARGV_DIR/opencode")" "--prompt
-Read $D9/workers/oc/task.md and follow it. When you have finished, run: roost fanout done $f9 oc" \
+$(fp "$D9/workers/oc/task.md" "$f9" oc)" \
   "opencode gets --prompt TEXT"
+# F1: run the done line exactly as the prompt gives it, the way an agent's
+# shell tool would, and `read` has the report at once -- no turn has ended.
+dl="$(tail -n 1 "$FAKE_ARGV_DIR/codex")"; dl="${dl#*): }"
+assert_contains "$dl" "roost fanout done --note - $f9 cx <<'REPORT'" "the prompt's done line keeps the report in the note"
+# Run it only when it IS the done line (else a prompt's words would run as
+# commands), and never with this test's stdin.
+case "$dl" in
+  "roost fanout done "*)
+    (cd "$work" && PATH="$HERE/bin:$PATH" sh -c "$dl
+it's done: \$HOME and \`x\` stay as typed
+REPORT" </dev/null)
+    assert_true $? "the prompt's done line runs as given" ;;
+  *) assert_true 1 "the prompt's done line runs as given" ;;
+esac
+rr fanout read "$f9" cx
+assert_eq "$rc" 0 "read ID WORKER right after done exits 0"
+assert_contains "$out" 'it'"'"'s done: $HOME and `x` stay as typed' "read gives the report straight away, quotes and \$ intact"
 # The first turn's sent_by, what `send --from` writes (#56).
 pcl="$(cat "$D9/workers/cl/tmux_pane")"; bcl="$(cat "$D9/workers/cl/boot")"
 assert_eq "$(cat "$work/records/$bcl/${pcl#%}/replies/000001.sent_by" 2>/dev/null)" human "turn 1's sent_by is the fan-out's by"
