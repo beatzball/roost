@@ -1334,6 +1334,8 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `to` | string or `null` | the state now. `null` when the pane has no state: roost cleared a 🛑 after a declined dialog, or the pane closed. On a `fanout-*` line, a worker's or fan-out's state, which can be a word a pane never has (`adding`, `unbadged`, `gone`) |
 | `turn` | integer or `null` | the turn this belongs to, numbered as `roost send` numbers them; `null` when replies are not recorded, and on `closed` |
 | `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for `asking`, which rule matched: `question` (the reply ends on a question), `peck` (it holds a peck's closing line) or `ask` (the agent ran `roost ask`); for a 🛑 roost cleared, `the dialog was declined or dismissed`; for `closed`, how the pane closed (the table below); on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
+| `exit_status` | integer or `null` | on `closed` only. The program's exit code when known, including `0` for success |
+| `exit_signal` | string or `null` | on `closed` only. The signal name when known, such as `TERM` or `KILL` |
 | `cursor` | string | where this line is in the log. Pass it to `--since` to resume after it |
 
 **What writes a line.**
@@ -1347,7 +1349,7 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 |---|---|
 | `roost close` | `roost close` closed it: its agent left after the exit command, or there was no agent to ask |
 | `roost close --force` | `roost close --force` closed it |
-| `exited` | its program ended by itself. roost does not know the exit status: tmux does not give it |
+| `exited` | its program ended by itself or died from a signal |
 | `kill-pane` | `tmux kill-pane` |
 | `kill-window` | `tmux kill-window` |
 | `kill-session` | `tmux kill-session`, or `roost kill SESSION` |
@@ -1355,6 +1357,15 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `unknown` | nothing says. Also most panes closed while the server still runs a roost config from before this field, until `prefix r` reloads it: only a pane whose program exited reads `exited` then |
 
 A `closed` line with `reason` `""` was written by an older roost. `roost stop` and `tmux kill-server` run no hook, so they write no `closed` line at all.
+
+For `exited`, roost can read the exit code or signal for commands started by
+`roost spawn` and `roost split`, including views and fan-out workers. This requires
+tmux 3.6 or later and the current roost config loaded before the pane is opened.
+After upgrading, use `prefix r` to reload it. At most one exit field has a value.
+Both are `null` for other close reasons and when exit details are unavailable.
+A pane that already has `remain-on-exit on` or `failed` when its command
+starts keeps the behavior set by tmux.
+
 - A step of a fan-out (`roost fanout`), as in this table:
 
 | event | `pane` | `from` | `to` |

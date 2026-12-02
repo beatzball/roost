@@ -20,7 +20,8 @@ work="$(mktemp -d /tmp/amx.XXXX)"
 s="$work/roost"
 REC="$work/rec"
 export ROOST_RECORD_DIR="$REC"
-unset ROOST_EVENTS ROOST_EVENTS_KEEP
+unset ROOST_EVENTS ROOST_EVENTS_KEEP ROOST_SOCKET ROOST_HOME ROOST_TMUX ROOST_WIRING_DIR TMUX TMUX_PANE
+export ROOST_SOCKET="$s"
 export HOME="$work/home" XDG_STATE_HOME="$work/xdg-state" XDG_CONFIG_HOME="$work/xdg-config"
 mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
 follow_pid=""
@@ -36,7 +37,6 @@ trap cleanup EXIT
 tmux -S "$s" -f /dev/null new-session -d -x 200 -y 50 'ENV= exec /bin/sh'
 spid="$(tmux -S "$s" display -p '#{pid}')"
 boot="$(tmux -S "$s" display -p '#{start_time}-#{pid}')"
-export ROOST_SOCKET="$s"
 
 new_pane() { tmux -S "$s" new-window -d -P -F '#{pane_id}' 'ENV= exec /bin/sh'; }
 as_pane() { local p="$1"; shift; env TMUX="$s,$spid,0" TMUX_PANE="$p" "$@"; }
@@ -705,6 +705,180 @@ ROOST_EVENTS="$gc" ROOST_EVENTS_KEEP=4 bash -c '. "$1"; roost_events_write "$2"'
 # removed (forget --all) would otherwise bring it back with its own lines.
 ROOST_EVENTS="$work/no-log" bash -c '. "$1"; roost_events_write "$2" nocreate' _ "$LIB" "$(line_n 1)"
 [ ! -e "$work/no-log" ]; assert_true $? "a write that may not create leaves a missing log missing"
+
+# --- 7e. exit status of a roost command pane (#360) ---------------------------
+#
+# Hold each program in its own shell until the log knows the pane. send-keys
+# addresses only this test's socket, and each wait has a wall-clock bound.
+exit_fields() {
+  local p="$1" end=$((SECONDS + 5)) got
+  while :; do
+    got="$("$ROOST" events --pane "$p" | python3 -c '
+import json, sys
+for line in sys.stdin:
+    row = json.loads(line)
+    if row["event"] == "closed":
+        print("|".join(json.dumps(row.get(k, "MISSING")) for k in ("reason", "exit_status", "exit_signal")))
+')"
+    [ -z "$got" ] || { printf '%s\n' "$got"; return; }
+    [ "$SECONDS" -lt "$end" ] || { echo NONE; return; }
+    sleep 0.1
+  done
+}
+exit_ready() {
+  local end=$((SECONDS + 5))
+  until tmux -S "$s" capture-pane -p -t "$1" 2>/dev/null | grep -q EXIT_READY; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 0.05
+  done
+  hook "$1" working
+}
+exit_dead() {
+  local end=$((SECONDS + 5))
+  until [ "$(tmux -S "$s" display -p -t "$1" '#{pane_dead}')" = 1 ]; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 0.05
+  done
+}
+# A single string exercises native tmux's command parsing. An argv through
+# roost split below checks the other form. The noninteractive pane shell
+# takes a single action from its terminal and receives TERM normally.
+cat > "$work/exit-command" <<'EOF'
+printf 'EXIT_READY\n'
+IFS= read -r ending
+case "$ending" in
+  0|3) exit "$ending" ;;
+  TERM) kill -TERM "$$" ;;
+esac
+EOF
+exit_cmd="exec /bin/sh '$work/exit-command'"
+exit_split() { as_pane "$p1" "$ROOST" split /bin/sh "$work/exit-command"; }
+exit_end() { tmux -S "$s" send-keys -t "$1" "$2" Enter; }
+assert_native_exit() {
+  local p="$1" ending="$2" label="$3"
+  require_pane "$p" "$label"
+  exit_ready "$p" || exit 1
+  assert_eq "$(tmux -S "$s" display -p -t "$p" '#{@roost-reap}|#{remain-on-exit}')" '|off' \
+    "$label uses native exit handling without a reap mark"
+  exit_end "$p" "$ending"
+  assert_eq "$(exit_fields "$p")" '"exited"|null|null' "$label reports exited with null exit fields"
+}
+
+# Select the cases from the running server's version, independently of the
+# capability option under test. A gate that is always on or always off fails.
+tmux_version="$(tmux -S "$s" display-message -p '#{version}')"
+if [[ ! "${tmux_version#next-}" =~ ^([0-9]+)[.]([0-9]+) ]]; then
+  printf '  FAIL: cannot parse tmux version %s for the exit tests\n' "$tmux_version"
+  exit 1
+fi
+tmux_major=${BASH_REMATCH[1]}
+tmux_minor=${BASH_REMATCH[2]}
+
+# Spawning through roost allocates stable pane IDs in state. Keep those
+# allocations out of the canary the events tests check below.
+saved_state="$XDG_STATE_HOME"
+export XDG_STATE_HOME="$work/exit-state"
+tmux -S "$s" set-environment -g XDG_STATE_HOME "$XDG_STATE_HOME"
+if (( tmux_major > 3 || (tmux_major == 3 && tmux_minor >= 6) )); then
+  assert_eq "$(tmux -S "$s" show-options -gqv @roost-reap-supported)" 1 \
+    "tmux $tmux_version (3.6+): runs the exit-status and reaping cases"
+  export ROOST_SHAPE_DIR="$work/exit-shapes"
+  tmux -S "$s" set-environment -g ROOST_SHAPE_DIR "$ROOST_SHAPE_DIR"
+  xp="$(as_pane "$p1" "$ROOST" spawn exit-zero "$exit_cmd")"; require_pane "$xp" "exit-zero"
+  exit_ready "$xp" || exit 1
+  "$ROOST" save >/dev/null 2>"$work/exit-save.err" || { cat "$work/exit-save.err" >&2; exit 1; }
+  exit_end "$xp" 0
+  assert_eq "$(exit_fields "$xp")" '"exited"|0|null' "roost spawn reports a successful exit"
+  shape_dir="$(find "$ROOST_SHAPE_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  end=$((SECONDS + 7))
+  while [ "$SECONDS" -lt "$end" ]; do
+    [ -f "$shape_dir/closed/$boot/died.${xp#%}" ] &&
+      [ -n "$(grep -Fx "id $p1" "$shape_dir/shape" 2>/dev/null)" ] &&
+      ! grep -Fxq "id $xp" "$shape_dir/shape" && break
+    sleep 0.05
+  done
+  shape_result=0
+  [ -f "$shape_dir/closed/$boot/died.${xp#%}" ] &&
+    grep -Fxq "id $p1" "$shape_dir/shape" 2>/dev/null &&
+    ! grep -Fxq "id $xp" "$shape_dir/shape" || shape_result=1
+  assert_true "$shape_result" "the death note names the reaped pane and the newest shape keeps only its surviving twin"
+  export ROOST_SHAPE_DIR=""
+  tmux -S "$s" set-environment -g ROOST_SHAPE_DIR ""
+
+  xp="$(exit_split)"; require_pane "$xp" "exit-three"
+  exit_ready "$xp" || exit 1
+  exit_end "$xp" 3
+  assert_eq "$(exit_fields "$xp")" '"exited"|3|null' "roost split reports non-zero status"
+
+  xp="$(exit_split)"; require_pane "$xp" "exit-term"
+  exit_ready "$xp" || exit 1
+  exit_end "$xp" TERM
+  assert_eq "$(exit_fields "$xp")" '"exited"|null|"TERM"' "signal exits report a signal name and no status"
+
+  # In a burst, reaping one window can unset the default target of another
+  # pane-died hook already in the queue. The hook must use its own %N.
+  xpa="$(as_pane "$p1" "$ROOST" spawn burst-zero "$exit_cmd")"; require_pane "$xpa" "burst-zero"
+  xpb="$(as_pane "$p1" "$ROOST" spawn burst-three "$exit_cmd")"; require_pane "$xpb" "burst-three"
+  xpc="$(as_pane "$p1" "$ROOST" spawn burst-term "$exit_cmd")"; require_pane "$xpc" "burst-term"
+  exit_ready "$xpa" && exit_ready "$xpb" && exit_ready "$xpc" || exit 1
+  tmux -S "$s" send-keys -t "$xpa" 0 Enter \; \
+    send-keys -t "$xpb" 3 Enter \; send-keys -t "$xpc" TERM Enter
+  assert_eq "$(exit_fields "$xpa")
+$(exit_fields "$xpb")
+$(exit_fields "$xpc")" '"exited"|0|null
+"exited"|3|null
+"exited"|null|"TERM"' "simultaneous window exits each report their own status or signal once"
+
+  xp="$(exit_split)"; require_pane "$xp" "explicit kill"
+  exit_ready "$xp" || exit 1
+  assert_eq "$(tmux -S "$s" display -p -t "$xp" '#{@roost-reap}:#{remain-on-exit}:#{remain-on-exit-format}')" '1:on:' "roost marks and arms the command before it runs"
+  tmux -S "$s" kill-pane -t "$xp"
+  assert_eq "$(exit_fields "$xp")" '"kill-pane"|null|null' "explicit kill of a marked pane has no exit evidence"
+
+  xp="$(exit_split)"; require_pane "$xp" "failed remain-on-exit"
+  exit_ready "$xp" || exit 1
+  "$ROOST" events --reconcile "$s" "$boot" "$xp" --reaped x3:
+  [ ! -e "$EVDIR/why/$boot.${xp#%}.exit" ]; assert_true $? "exit evidence for a live pane is refused"
+  # In-place resume takes ownership of remain-on-exit even on an existing
+  # pane started by roost. Its non-zero exit must remain available to revive.
+  tmux -S "$s" set-option -p -t "$xp" remain-on-exit failed
+  exit_end "$xp" 3
+  exit_dead "$xp"; assert_true $? "a failed resume is still held dead"
+  tmux -S "$s" respawn-pane -k -t "$xp" "$exit_cmd"
+  exit_ready "$xp" || exit 1
+  tmux -S "$s" kill-pane -t "$xp"
+  assert_eq "$(exit_fields "$xp")" '"kill-pane"|null|null' "killing a respawned program in the same pane has no stale exit evidence"
+
+  tmux -S "$s" set-option -gw remain-on-exit on
+  xp="$(exit_split)"; require_pane "$xp" "inherited remain-on-exit"
+  exit_ready "$xp" || exit 1
+  exit_end "$xp" 3
+  exit_dead "$xp"; assert_true $? "a roost command inherits the user's remain-on-exit setting"
+  tmux -S "$s" kill-pane -t "$xp"
+  tmux -S "$s" set-option -gw remain-on-exit off
+
+  # Simulate a binary upgrade against old hooks. Disable the reap capability
+  # and slot after the supported cases so an old server still uses pane-exited.
+  tmux -S "$s" set-option -gu @roost-reap-supported
+  tmux -S "$s" set-hook -gu 'pane-died[98]'
+  assert_native_exit "$(exit_split)" 3 "tmux $tmux_version with old hooks"
+  tmux -S "$s" source-file "$HERE/tmux/roost.conf"
+else
+  assert_eq "$(tmux -S "$s" show-options -gqv @roost-reap-supported)" "" \
+    "tmux $tmux_version (before 3.6): runs the native exit cases"
+  assert_native_exit "$(as_pane "$p1" "$ROOST" spawn exit-zero "$exit_cmd")" 0 "tmux $tmux_version spawn exit 0"
+  assert_native_exit "$(exit_split)" 3 "tmux $tmux_version split exit 3"
+  assert_native_exit "$(exit_split)" TERM "tmux $tmux_version split TERM"
+fi
+export XDG_STATE_HOME="$saved_state"
+
+xp="$(tmux -S "$s" split-window -d -t "$p1" -P -F '#{pane_id}' "$exit_cmd")"; require_pane "$xp" "plain split"
+exit_ready "$xp" || exit 1
+tmux -S "$s" set-option -p -t "$xp" remain-on-exit on
+exit_end "$xp" 3
+exit_dead "$xp"; assert_true $? "a user's plain split with remain-on-exit on keeps its dead pane"
+tmux -S "$s" kill-pane -t "$xp"
+assert_eq "$(exit_fields "$xp")" '"kill-pane"|null|null' "removing an unmarked dead pane reports the explicit kill"
 
 # --- 8. --follow prints new lines, sleeps, and ends with its server ---------------
 

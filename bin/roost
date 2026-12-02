@@ -768,6 +768,7 @@ resolve_tmux_targets() {
   local verb="$1" options="$2" OPTIND=1 opt OPTARG i word
   shift 2
   ROOST_TMUX_ARGS=("$@")
+  ROOST_TMUX_CMD_START=$#
   while getopts ":$options" opt; do
     case "$opt" in
       t)
@@ -778,9 +779,10 @@ resolve_tmux_targets() {
         else
           case "$OPTARG" in %*) (resolve_was "$verb" "$OPTARG") || return 1 ;; esac
         fi ;;
-      '?'|':') break ;;
+      '?'|':') return 0 ;;
     esac
   done
+  ROOST_TMUX_CMD_START=$((OPTIND - 1))
   return 0
 }
 
@@ -986,6 +988,28 @@ roost_placement_create() {
   roost_target_tmux "$@" || rc=$?
   if [ "$rc" = 2 ]; then roost_target_lost "$verb"; fi
   return "$rc"
+}
+
+# Choose the launcher only after the running server advertises its reap hook.
+# The launcher marks its own pane before exec, so even an immediate exit is
+# observable. Keep native tmux flags in front of the command on unwired servers.
+roost_placement_command() {
+  local wired=0 reap="" start="$ROOST_TMUX_CMD_START"
+  [ -n "${ROOST_TMUX_ARGS[0]+set}" ] || return 0
+  pane_cmd_wired && wired=1
+  if [ "$(roost_target_tmux show-options -gqv @roost-reap-supported 2>/dev/null || true)" = 1 ]; then
+    reap=1
+  fi
+  if [ "$wired" = 1 ]; then
+    if [ -n "$reap" ]; then
+      ROOST_TMUX_ARGS=(-e ROOST_PANE_REAP=wired "$ROOST_HOME/scripts/roost-pane-shell" "${ROOST_TMUX_ARGS[@]}")
+    else
+      ROOST_TMUX_ARGS=("$ROOST_HOME/scripts/roost-pane-shell" "${ROOST_TMUX_ARGS[@]}")
+    fi
+  elif [ -n "$reap" ] && [ "$start" -lt "${#ROOST_TMUX_ARGS[@]}" ]; then
+    ROOST_TMUX_ARGS=(-e ROOST_PANE_REAP=plain "${ROOST_TMUX_ARGS[@]:0:start}"
+      "$ROOST_HOME/scripts/roost-pane-shell" "${ROOST_TMUX_ARGS[@]:start}")
+  fi
 }
 
 roost_placement_option() {
@@ -1743,10 +1767,10 @@ case "${1:-up}" in
     # are flags: every word after NAME is handled exactly as it always was,
     # and so is any other NAME, one that begins with a dash included
     # (docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md §4.1).
-    # With none of them, this arm is byte for byte what it was -- the same
-    # stdout, stderr and exit, and the same new-window argument list --
-    # which tests/test-spawn-worktree.sh compares; sp_flags is what keeps the
-    # two paths apart below.
+    # With none of them, this arm keeps the same stdout, stderr and exit,
+    # and the same new-window argument list on a server with the old hooks,
+    # which tests/test-spawn-worktree.sh compares. sp_flags keeps the worktree
+    # and plain paths apart below.
     shift
     sp_flags=0 sp_wt=0 sp_exact=0 sp_json=0 sp_base="" sp_base_given=0 sp_cwd=""
     while [ "$#" -gt 0 ]; do
@@ -1836,9 +1860,9 @@ case "${1:-up}" in
     # as, for a person and for restore's report, never run by restore.
     # Redacted at save, not here.
     launch="$*"
-    set -- ${ROOST_TMUX_ARGS[@]+"${ROOST_TMUX_ARGS[@]}"}
     sp_cmd=0; [ "$#" -eq 0 ] || sp_cmd=1
-    if [ "$#" -gt 0 ] && pane_cmd_wired; then set -- "$ROOST_HOME/scripts/roost-pane-shell" "$@"; fi
+    roost_placement_command
+    set -- ${ROOST_TMUX_ARGS[@]+"${ROOST_TMUX_ARGS[@]}"}
     if [ "$sp_flags" = 0 ]; then
       new="$(roost_placement_create spawn new-window -d -P -F '#{pane_id}' -t "=$sess:" -n "$name" -c "$PWD" "$@")"
     else
@@ -1942,8 +1966,8 @@ case "${1:-up}" in
     # given at the same line in `spawn`.
     # The `launch` hint, as in `spawn`: the command as handed, before the wrap.
     launch="$*"
+    roost_placement_command
     set -- ${ROOST_TMUX_ARGS[@]+"${ROOST_TMUX_ARGS[@]}"}
-    if [ "$#" -gt 0 ] && pane_cmd_wired; then set -- "$ROOST_HOME/scripts/roost-pane-shell" "$@"; fi
     new="$(roost_placement_create split split-window $dir -d -P -F '#{pane_id}' -t "$from" -c "$PWD" "$@")"
     roost_pane_id_ensure t "$new" "" "${RW_STABLE_BOOT:-}" || true
     # A label that survives what the process calls itself: #{pane_current_command}
@@ -6506,12 +6530,13 @@ EOF
     #
     # The removal hooks add the evidence of WHY a pane closed (#340): `--kill
     # HOOK --ids-before X --ids-after X --exited X`, each list behind an `x`
-    # (see WHY IT CLOSED in scripts/lib/roost-events.sh). PANE stays where it
-    # was, so a hook from an older roost.conf still works. A flag this roost
-    # does not know is skipped, one word at a time, so a hook from a newer
-    # roost.conf never stops it.
+    # (see WHY IT CLOSED in scripts/lib/roost-events.sh). The reap hook
+    # supplies --reaped with its snapshot of the dead pane's exit formats.
+    # PANE stays where it was, so a hook from an older roost.conf still
+    # works. A flag this roost does not know is skipped, one word at a time,
+    # so a hook from a newer roost.conf never stops it.
     if [ "${2:-}" = "--reconcile" ]; then
-      rc_sock="${3:-}" rc_boot="${4:-}" rc_pane="" rc_kind="" rc_before="" rc_after="" rc_exited=""
+      rc_sock="${3:-}" rc_boot="${4:-}" rc_pane="" rc_kind="" rc_before="" rc_after="" rc_exited="" rc_reaped=""
       # events, --reconcile, SOCKET and BOOT; fewer when the call was short.
       shift $(( $# < 4 ? $# : 4 ))
       case "${1:-}" in %*) rc_pane="$1"; shift ;; esac
@@ -6521,11 +6546,12 @@ EOF
           --ids-before) rc_before="${2:-}" ;;
           --ids-after) rc_after="${2:-}" ;;
           --exited) rc_exited="${2:-}" ;;
+          --reaped) rc_reaped="${2:-}" ;;
           *) shift; continue ;;
         esac
         if [ "$#" -ge 2 ]; then shift 2; else shift; fi
       done
-      roost_events_reconcile "$rc_sock" "$rc_boot" "$rc_pane" "$rc_kind" "$rc_before" "$rc_after" "$rc_exited" >/dev/null 2>&1 || true
+      roost_events_reconcile "$rc_sock" "$rc_boot" "$rc_pane" "$rc_kind" "$rc_before" "$rc_after" "$rc_exited" "$rc_reaped" >/dev/null 2>&1 || true
       exit 0
     fi
     ev_usage() { echo "usage: roost events [--since CURSOR] [--follow] [--pane ID]" >&2; exit 1; }
