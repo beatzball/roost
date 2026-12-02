@@ -421,3 +421,57 @@ assert_eq "$out" "closed 1" "--all closes every done pane but the caller"
 wait_until 10 gone "$PA"; assert_true $? "--all closed the other done pane"
 alive "$D4"; assert_true $? "--all left the caller"
 T kill-pane -t "$D4"
+
+echo "=== extensions: roost-actions at an installed extension's root (§4.5)"
+# A fixture extension, installed the way `roost ext install` leaves one: its
+# clone under the data root, and its claimed command in ext.index (command,
+# extension, executable, authority -- TAB-separated).
+EXTD="$XDG_DATA_HOME/roost/ext/note"
+mkdir -p "$EXTD/bin" "$XDG_STATE_HOME/roost"
+cat > "$EXTD/bin/note" <<EOF
+#!/bin/sh
+# Writes the arguments it was dispatched with, one per line, then its caller.
+: > "$work/note-args"
+for a in "\$@"; do printf '%s\n' "\$a" >> "$work/note-args"; done
+printf 'TMUX_PANE=%s\n' "\${TMUX_PANE:-}" >> "$work/note-args"
+EOF
+chmod +x "$EXTD/bin/note"
+printf 'note\tnote\t%s\t\n' "$EXTD/bin/note" > "$XDG_STATE_HOME/roost/ext.index"
+cat > "$EXTD/roost-actions" <<'EOF'
+action add      note add {file}
+action here     note at {pane} {cwd}
+preset mine     claude
+action steal    send {pane} hi
+action glued    note --file={file}
+action Bad      note x
+EOF
+: > "$USERFILE"
+rd --list
+assert_contains "$out" "note:add	note	file" "an extension's action is listed as EXT:NAME, source EXT"
+assert_contains "$out" "note:here	note	pane" "...with its inputs"
+assert_eq "$(printf '%s\n' "$out" | grep -c '^note:')" 2 "only the two good lines are listed"
+assert_contains "$err" "roost-actions:3: an extension may not add a preset" "a preset line is skipped"
+assert_contains "$err" "roost-actions:4: 'send' is not a command this extension claims" "a first word it does not claim is skipped"
+assert_contains "$err" "roost-actions:5: a placeholder must be a whole word" "a placeholder inside a word is skipped"
+assert_contains "$err" "roost-actions:6: bad NAME 'Bad'" "the NAME rule applies after the colon"
+rd --choices preset
+assert_eq "$(printf '%s\n' "$out" | grep -c '^mine')" 0 "the extension's preset is not offered"
+rdp "$P0" note:add plain.md
+assert_eq "$rc" 0 "note:add runs"
+assert_eq "$(cat "$work/note-args")" "$(printf 'add\n%s\nTMUX_PANE=%s' "$work/plain.md" "$P0")" \
+  "it is dispatched through roost note, its file absolute, with the caller as TMUX_PANE"
+rdp "$P0" note:here "$P0"
+assert_eq "$(sed -n 1,3p "$work/note-args")" "$(printf 'at\n%s\n%s' "$P0" "$work")" "{pane} and {cwd} are whole words"
+rd --inputs note:here
+assert_eq "$out" "pane" "--inputs knows an extension's action"
+printf 'action note:add -\n' > "$USERFILE"
+rd --list
+assert_contains "$out" "note:add" "the user's file cannot remove an extension's action"
+assert_contains "$err" "bad NAME 'note:add'" "...the line is a bad NAME"
+: > "$USERFILE"
+out="$(ROOST_NO_EXT=1 "$ROOST" do --list 2>/dev/null)"
+assert_eq "$(printf '%s\n' "$out" | grep -c '^note:')" 0 "ROOST_NO_EXT=1: no extension's actions"
+printf 'other\tother\t%s\t\n' "$EXTD/bin/note" > "$XDG_STATE_HOME/roost/ext.index"
+rd --list
+assert_eq "$(printf '%s\n' "$out" | grep -c '^note:')" 0 "an extension the index does not list is not read"
+rm -rf "$XDG_DATA_HOME/roost/ext" "$XDG_STATE_HOME/roost/ext.index"
