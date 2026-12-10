@@ -2,7 +2,7 @@
 
 ## Decisions for the user
 
-1. **Build the local queue and paste store first (recommended).** Ship them as Part 0 so two panes can exercise delivery, receipts and paste retention before any transport exists. The alternative is to build them inside Part 3 and test the same behavior through SSH from day one.
+1. **Build the local queue and paste store first (decided by the owner on 2026-12-10).** Ship them as Part 0 so two panes can exercise delivery, receipts and paste retention before any transport exists. The alternative was to build them inside Part 3 and test the same behavior through SSH from day one.
 2. **Keep a per-peer ledger with a sender filter (recommended).** Keep unresolved items until explicitly forgotten and completed items for 30 days. This lets a coordinator recover its work and lets a person see the whole link. The alternative is a separate ledger per sending pane, with the same retention.
 3. **Use process exit to finish non-agent work (recommended).** A watcher that stays up stays running. The alternative is an explicit finish signal for work that completes while its process stays alive.
 4. **Choose the mode when opening the link (recommended).** Reopen to change it. The alternative is live renegotiation, which needs a rule for in-flight requests and queued deliveries.
@@ -11,6 +11,8 @@
 7. **Record declined and failed as outcomes of completed (recommended).** The alternative is to add two queue states and count them separately in every view.
 8. **Allow one optional reply note on an existing item in receive-only (recommended).** It travels as a receipt attachment that the sender opens explicitly. The alternative is to allow only state receipts and the completion result.
 9. **Allow a human mailbox (recommended).** A person reads and acts on items explicitly. The alternative is pane recipients only.
+
+Decisions 2–9 remain open. Part 0 assumes the recommendations for 7 (completion outcomes), 8 (one reply note) and 9 (a human mailbox).
 
 **Size** Build. **Oracle** Instrumented. A fake SSH executable carries real roost invocations between two isolated tmux servers and asserts delivery, transport failure, receipt replay, cache recovery and paste integrity. Test the local stores on one server first. Collect real SSH and terminal checks in one final pass.
 
