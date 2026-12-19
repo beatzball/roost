@@ -42,6 +42,8 @@
 #   roost do [--list [--json]] | --inputs ACTION [PICK...] | --choices KIND [--pane TGT]
 #                            list the actions (NAME, SOURCE, INPUTS); the next input kind ACTION needs after PICK..., nothing when complete; the candidates for one input kind, VALUE<TAB>LABEL, best first
 #   roost whoami [--json]    print this pane's stable roost ID
+#   roost targets [--neru] [--client NAME]
+#                            print where the other tabs and panes are in the client that has focus, one per line, in cells: COL ROW COLS ROWS KIND ID TITLE, tab-separated. Exit 1 when no roost client has focus. --neru is a filter for a keyboard click tool: it reads `neru query hints --json` and puts them in, on screen coordinates; with nothing to add, the list goes through as it came. Needs python3 for --neru
 #   roost ssh HOST [ARGS]    run roost on a remote host (agents there, driven here)
 #   roost send [--force | --agent-only TOKEN] [--json] [--when-idle] [--from LABEL] TGT TEXT
 #   roost send --agent-token ID  print a token for the live agent in ID. Pass it to --agent-only with the same ID to guard the paste and submit. Exit 7 means the guard refused before input was delivered, and 8 means delivery may already have started.
@@ -1761,6 +1763,44 @@ case "${1:-up}" in
       exit 0
     fi
     printf '%s\n' "${ROOST_PANE_ID:-$me}"
+    ;;
+  targets)
+    # Where the tabs and the other panes are in the client that has focus, for a
+    # tool that puts letters on what can be clicked (#378).
+    #
+    #   targets            a line each, in cells: COL ROW COLS ROWS KIND ID TITLE
+    #   targets --neru     a filter over `neru query hints --json`
+    #   --client NAME      that client, not the one with focus
+    #
+    # Exit status: 0 printed; 1 no roost client has focus; 2 usage. As a filter
+    # it is always 0, and what it cannot add to goes through as it came: one
+    # hotkey serves the whole terminal, roost in it or not.
+    . "$ROOST_HOME/scripts/lib/roost-targets.sh"
+    shift
+    tg_neru=0 RT_CLIENT=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --neru) tg_neru=1 ;;
+        --client) need_arg "${2:-}" "usage: roost targets [--neru] [--client NAME]"; RT_CLIENT="$2"; shift ;;
+        *) echo "usage: roost targets [--neru] [--client NAME]" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    tg_why=""
+    if [ -z "$RT_CLIENT" ] && ! roost_targets_client; then tg_why="no roost client has focus"
+    elif ! roost_targets_load; then tg_why="no client '$RT_CLIENT'"
+    fi
+    if [ "$tg_neru" = 0 ]; then
+      [ -z "$tg_why" ] || { echo "roost targets: $tg_why" >&2; exit 1; }
+      roost_targets_tabs
+      roost_targets_panes
+      exit 0
+    fi
+    [ -n "$tg_why" ] || command -v python3 >/dev/null 2>&1 || tg_why="python3 is not on PATH"
+    [ -z "$tg_why" ] || { echo "roost targets: nothing added: $tg_why" >&2; exec cat; }
+    ROOST_TARGETS="$(roost_targets_tabs; roost_targets_panes)"
+    export ROOST_TARGETS
+    exec python3 "$ROOST_HOME/scripts/roost-targets.py" "$RT_COLS" "$RT_ROWS" "$RT_PX" "$RT_PY"
     ;;
   spawn)
     # roost's own flags (#40) go BEFORE NAME, and only these five spellings
@@ -7351,6 +7391,6 @@ EOF
         fi
       fi
     fi
-    echo "usage: roost [up|session NAME|new NAME [SESSION]|spawn NAME [CMD]|split [-h|-v] [-t P] [-n NAME] [CMD]|view [-n NAME] CMD...|whoami|ssh HOST|send [--force] TGT TEXT|read [-r|--render] TGT [N]|screen TGT [N]|reply TEXT|wait-done TGT [T]|state STATE|hooks|doctor|validate|ext|install|upgrade|update|init|settings|status|kill [SESSION]|--version|help]" >&2; exit 2
+    echo "usage: roost [up|session NAME|new NAME [SESSION]|spawn NAME [CMD]|split [-h|-v] [-t P] [-n NAME] [CMD]|view [-n NAME] CMD...|whoami|targets [--neru]|ssh HOST|send [--force] TGT TEXT|read [-r|--render] TGT [N]|screen TGT [N]|reply TEXT|wait-done TGT [T]|state STATE|hooks|doctor|validate|ext|install|upgrade|update|init|settings|status|kill [SESSION]|--version|help]" >&2; exit 2
     ;;
 esac

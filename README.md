@@ -286,8 +286,8 @@ for the forms people can pass.
 
 ```
 bin/roost                   # launcher / CLI (up, session, new, spawn, split, view,
-                            #   whoami, ssh, send, read, screen, reply, wait-done,
-                            #   state, hooks, doctor, validate, ext, wiring, install,
+                            #   whoami, targets, ssh, send, read, screen, reply,
+                            #   wait-done, state, hooks, doctor, validate, ext, wiring, install,
                             #   update, init, settings, status, kill). Its `*)` fallback
                             #   is the extension dispatcher — see "The extension seam"
 tmux/roost.conf             # the isolated agent-view config
@@ -363,6 +363,12 @@ scripts/lib/roost-ext.sh    # the extension seam's helpers: XDG paths, manifest
                             #   fork-free ext.index lookup bin/roost dispatches on
 scripts/lib/roost-fzf.sh    # what the installed fzf can do (live, basic, none),
                             #   asked by both popups and by doctor
+scripts/lib/roost-targets.sh # where each tab and pane is drawn, for `roost
+                            #   targets` (#378). tmux has no format for a tab's
+                            #   place, so it repeats tmux's own arithmetic; its
+                            #   test presses the real mouse to hold it to that
+scripts/roost-targets.py    # the `--neru` filter: cells to screen points, put
+                            #   into the list `neru query hints --json` prints
 scripts/lib/roost-opencode.sh # which opencode is on PATH, 1.x or 2.x -- asked by
                             #   doctor and by wiring, which must not set
                             #   OPENCODE_CONFIG_DIR for 2.x (#154)
