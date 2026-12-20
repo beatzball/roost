@@ -326,6 +326,7 @@ roost_ext_core_commands() {
     init \
     settings \
     whoami \
+    targets \
     spawn \
     split \
     view \

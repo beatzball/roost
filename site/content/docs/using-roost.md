@@ -100,3 +100,24 @@ Set `NO_COLOR` to turn the colours off. The reload, the preview and the two keys
 - **The result.** The popup closes and the status line says what happened ("spawned p-k7q-2x9-z in window opus-builder", "closed 3, refused 1"), or the first line of the error.
 
 Every action is also a plain command, `roost do`, so an agent or a script can run the same thing without the popup, and your own actions and presets go in a file — see [Driving a Fleet](/docs/driving-a-fleet#run-an-action-roost-do). The omnibar needs fzf; without it, `prefix o` says so.
+
+## Go to a tab by typing a letter
+
+On macOS, [neru](https://github.com/y3owk1n/neru) puts a letter on each thing in the front app you can click, and clicks the one you type. A terminal is one big text area to it, so it does not find roost's tabs. `roost targets` tells it where they are.
+
+With neru set up, put this in `~/.config/neru/config.toml`, with your terminal's bundle ID (`com.mitchellh.ghostty` is Ghostty) and the hotkey you use for hints, then run `neru config reload`:
+
+```toml
+[[app_configs]]
+bundle_id = "com.mitchellh.ghostty"
+hotkeys = { "Cmd+Shift+Space" = "exec neru query hints --json | roost targets --neru | neru hints --targets - --action left_click" }
+```
+
+In that terminal, the hotkey now also letters the other tabs and the other panes of the window on screen. In a terminal window without roost it does what it did before.
+
+- It needs the terminal to say how big a cell is and when it has focus. Ghostty does.
+- It needs `python3` on your `PATH`. Without it you get neru's own letters.
+- A press in a pane goes on to the program in it, if that program uses the mouse, like any click.
+- With the tabs centred or on the right (`status-justify`), or with a command of your own in a full bar, roost cannot know where the tabs are. It leaves them out and says why.
+
+`roost targets` alone prints the same places for any other tool, one per line, tab-separated, counted in cells from the top left of the terminal: column, row, columns, rows, `tab` or `pane`, the tmux id, and the name.

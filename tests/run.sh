@@ -50,6 +50,9 @@ shard_weight() {
     # Added for the asking state (#345), timed once on the dev Mac, not off
     # a CI log: 29 s.
     test-asking.sh) echo 29 ;;
+    # Added for `roost targets` (#378), timed once on the dev Mac, not off a CI
+    # log: 47 s, most of it the pause between two mouse presses.
+    test-targets.sh) echo 47 ;;
     # Added 2026-10-24 for the turn-over steps 1 to 3 (#95, #97), each timed
     # once on the dev Mac, not off a CI log: 20.3 s, 12.5 s and (fix loop 1)
     # 28.6 s (after the rebase added the send checks).

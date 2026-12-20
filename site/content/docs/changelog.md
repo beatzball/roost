@@ -16,6 +16,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `roost targets` prints where the other tabs and panes are in the client
+  that has focus, so that a tool that puts letters on what can be clicked can
+  put them there too (#378). `--neru` is a filter for
+  [neru](https://github.com/y3owk1n/neru) on macOS: it adds them to neru's own
+  list. Using roost has the hotkey to bind.
+
 ## [0.20.0]
 
 A board can now tell a crash from a normal end, and a dead agent from a
