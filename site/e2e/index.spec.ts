@@ -115,7 +115,10 @@ test('headings, code and chrome are Fira Mono; prose is not', async ({ page }) =
   await page.goto('/');
   // The status line is .site-title plus nav; h3 is a fix heading; .lede is the
   // hero paragraph, the prose control on this page.
-  for (const sel of ['.site-title', 'nav a', 'h1', 'h2', 'h3', 'kbd', 'code']) {
+  // Name the nav: litro puts its hidden skip links in a <nav> of their own, first
+  // on the page, and those are not part of the chrome.
+  const mainNav = 'nav[aria-label="Main navigation"] a';
+  for (const sel of ['.site-title', mainNav, 'h1', 'h2', 'h3', 'kbd', 'code']) {
     await expectFont(sel, 'Fira Mono', `home ${sel}`);
   }
   await expectFont('.lede', 'ui-sans-serif', 'home prose');

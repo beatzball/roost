@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
-import litroContentPlugin from '@beatzball/litro/vite';
+import litroContentPlugin, { litroEntryPlugin } from '@beatzball/litro/vite';
 
 export default defineConfig({
-  plugins: [litroContentPlugin()],
+  plugins: [litroContentPlugin(), litroEntryPlugin()],
   base: process.env.LITRO_BASE_PATH ? `${process.env.LITRO_BASE_PATH}/_litro/` : '/_litro/',
   resolve: {
     // No 'source' condition here. An installed package's TypeScript is never
