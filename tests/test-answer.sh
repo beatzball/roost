@@ -439,10 +439,10 @@ assert_eq "$(keys o)" "" "no key reached a dialog of kind other"
 T set -p -t "$o" @roost-dialog "$fp claude permission 0 00000000"
 ans --expect "$fp" "$o" --option 1; assert_eq "$rc" 8 "--option on a permission prompt: exit 8"
 assert_eq "$err" "roost answer: this is a permission prompt. Use --approve or --deny" "...saying what to use"
-# A codex dialog: measured, but held back until #145.
+# A public fingerprint alone cannot prove that the shim owns the prompt.
 T set -p -t "$o" @roost-dialog "$fp codex permission 0 00000000"
-ans --expect "$fp" "$o" --approve; assert_eq "$rc" 8 "a codex dialog: exit 8 in this cut (#145)"
-assert_eq "$err" "roost answer: no measured keys for this codex dialog. Answer at the pane" "...in the words of §9"
+ans --expect "$fp" "$o" --approve
+assert_eq "$rc" 6 "codex without a private request refuses even with a valid fingerprint"
 assert_eq "$(keys o)" "" "no key reached the pane in any refusal"
 T kill-window -t "$o"
 

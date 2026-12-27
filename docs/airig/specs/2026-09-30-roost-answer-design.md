@@ -953,3 +953,38 @@ Most likely first.
 - It does not fix F1 (#145) or F2.
 - It does not show the dialog to anyone. That is #93.
 - It does not make `answer` safe against an agent that wants to call it.
+
+## M11 — Codex command approval, 2026-12-27 (#389)
+
+Codex CLI 0.171.0, a throwaway tmux socket, a scratch project and trusted
+hooks, against a loopback Responses fixture (`tests/live/answer-codex.sh`).
+The fixture asks for one escalated `exec_command`. PermissionRequest names
+`Bash` and supplies the full command and justification in
+`tool_input.command` and `tool_input.description`, with session and turn IDs.
+The main call had no agent_id. The hook's parent PID matched the TUI that
+the shim exec'd. Two simultaneous isolated TUIs each published their own
+fingerprint. Approving one left the other record and screen in place.
+
+At 80×24 and 200×50 the local box ended at “Press enter to confirm or esc
+to cancel”. Above it were the title “Would you like to run the following
+command?”, Environment: local, Reason, the command after `$ `, then the
+one-time, standing and decline rows in order. A three-line command kept
+its line breaks with two spaces of indentation. A 115-character command
+wrapped at 80 columns and the standing choice pushed the decline row out
+of view. At 200 columns the same command fit. Compare every command line,
+including shell whitespace. Refuse a partial view, extra choices or quoted
+text followed by the composer. A capture alone cannot confirm closure.
+
+One `y` executed the marker and PostToolUse moved the pane to working,
+then Stop to done. Escape left the marker absent, showed the composer and
+fired Interrupt, leaving idle with the interrupted outcome. Neither key
+needed Enter. The second row (`p`) grants future permission.
+
+The managed daemon could not install in the scratch home. Two unshimmed
+clients connected to one explicit loopback app-server instead. Both showed
+the command. Their hooks named the server's pane, leaving the clients
+without a request. A plain blocked report must invalidate a previous
+request there, even if the command is identical. The shim marks only a
+local interactive launch with its exec PID. Require that parent and the
+main session again when reading the kept input. File, network, MCP and
+question prompts have no measured command box.

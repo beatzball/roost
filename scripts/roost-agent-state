@@ -220,6 +220,14 @@ sock="$ROOST_SELF_SOCK"
 # server orders admissions. A hook can block on EOF indefinitely, and the
 # permissions API gives us no monotonic counter to sort by on its return.
 # A failed admission can still badge the pane, but cannot name a request.
+# A plain block is an unknown request. Use the empty permission path
+# to revoke the old writer and inventory in the same stamp. Claude's
+# second notification identifies an existing prompt and keeps its token.
+dialog_unowned=0
+if [ "$state" = blocked ] && [ "$notification_hook" = 0 ] && [ "$permission_request_hook" = 0 ]; then
+  permission_request_hook=1
+  dialog_unowned=1
+fi
 current_writer="" dialog_writer=""
 if [ "$permission_request_hook" = 1 ]; then
   dialog_writer="$$-$RANDOM-$RANDOM"
@@ -1439,10 +1447,15 @@ transcript=""
 blocked_on=""
 dialog=""
 dialog_harness="${ROOST_DIALOG_HARNESS:-claude}"
+[ "$dialog_unowned" = 1 ] && dialog_harness=""
 case "$dialog_harness" in claude|codex) ;; *) dialog_harness="" ;; esac
 if { [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ]; } \
-   && [ "$state" = "blocked" ] && [ ! -t 0 ]; then
-  payload="$(cat 2>/dev/null || true)"
+   && [ "$state" = "blocked" ] && { [ "$dialog_unowned" = 1 ] || [ ! -t 0 ]; }; then
+  if [ "$dialog_unowned" = 1 ]; then
+    payload=""
+  else
+    payload="$(cat 2>/dev/null || true)"
+  fi
   # An earlier reader can wake after a replacement or after the
   # replacement finished. Its request can still be open. Admission
   # membership allows the file to join the set, while only the current
@@ -1453,7 +1466,8 @@ if { [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ]; } \
   # Publish by fingerprint. The request exists before tmux can name it,
   # and a losing duplicate can discard only its own file (#387).
   request_dir=""
-  if [ "$permission_request_hook" = 1 ] && [ -n "$dialog_harness" ] && command -v python3 >/dev/null 2>&1; then
+  if [ "$permission_request_hook" = 1 ] && { [ -n "$dialog_harness" ] || [ "$dialog_unowned" = 1 ]; } &&
+     command -v python3 >/dev/null 2>&1; then
     . "$SELF_DIR/lib/roost-record.sh"
     roost_record_root
     if [ -n "$ROOST_RECORD_ROOT" ]; then
@@ -1552,6 +1566,10 @@ actor = sub if isinstance(sub, str) else ""
 key = canon
 if name == "AskUserQuestion" and isinstance(inp, dict) and "questions" in inp:
     key = json.dumps(inp["questions"], sort_keys=True)
+# Identical commands in two turns still need two admissions. A repeated
+# hook from the same turn and session retains the original fingerprint.
+if harness == "codex":
+    key = json.dumps([d.get("session_id"), d.get("turn_id"), key])
 role = hashlib.sha256((actor + "\0" + key).encode("ascii")).hexdigest()
 sys.stdout.write("%s %d %s %s %s\n" % (kind, opts, digest, fp, role))
 # Reuse this parse. Only the directory is passed on argv. Keep the input
@@ -1565,6 +1583,8 @@ if directory and name_ok and isinstance(inp, dict) and harness in ("claude", "co
         request = dict(schema=1, command="dialog", fingerprint=fp, digest=digest,
                        harness=harness, kind=kind, tool_name=name, tool_input=inp,
                        complete=not form, _subagent=bool(actor), _cwd=d.get("cwd"))
+        if harness == "codex":
+            request["_local"] = os.environ.get("ROOST_CODEX_LOCAL") == "1" and sub is None
         # Ownership is for the lifecycle hooks only. Keep bounded digests
         # in the private copy and strip them again before public output.
         for attr, owner in (("_actor", actor), ("_session", d.get("session_id"))):
@@ -1965,8 +1985,10 @@ roost_stamp_blocked() {
       wr+=(if-shell -F -t "$TMUX_PANE" "#{&&:$owns,$replace}" \
             "set-option -p -t $TMUX_PANE @roost-dialog '$dialog'$keep ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce" "")
     else
+      # Clearing admissions makes $owns false. Clear the writer in that
+      # same branch, or readers see a hook still publishing indefinitely.
       wr+=(if-shell -F -t "$TMUX_PANE" "$owns" \
-            "set-option -pu -t $TMUX_PANE @roost-dialog-admissions ; set-option -pu -t $TMUX_PANE @roost-dialogs ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce" "")
+            "set-option -pu -t $TMUX_PANE @roost-dialog-writer ; set-option -pu -t $TMUX_PANE @roost-dialog-admissions ; set-option -pu -t $TMUX_PANE @roost-dialogs ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce" "")
     fi
     if [ -n "${keep:-}" ]; then
       # Two real hooks can arrive milliseconds apart (M10). An earlier
@@ -2017,7 +2039,7 @@ roost_stamp_blocked() {
     if [ "${current_writer:-}" != "writer $dialog_writer" ]; then
       wr=("${wr[@]:0:$after_membership}")
     fi
-    wr=(display-message -p -t "$TMUX_PANE" 'old #{@roost-dialog}' ';'
+    wr=(display-message -p -t "$TMUX_PANE" 'old #{@roost-dialog}~#{@roost-dialogs}' ';'
         "${wr[@]}" ';' display-message -p -t "$TMUX_PANE" 'live #{@roost-dialog}~#{@roost-dialogs}')
   fi
   if [ "$notify_defer" = 1 ]; then
@@ -2031,7 +2053,9 @@ roost_stamp_blocked() {
       STAMP_ENTRY="${STAMP_ENTRY#*$'\n'}"
       live="${STAMP_ENTRY%%$'\n'*}"; live="${live#live }"
       STAMP_ENTRY="${STAMP_ENTRY#*$'\n'}"
-      if [ -n "${request_dir:-}" ]; then
+      if [ "$dialog_unowned" = 1 ] && [ "$live" = "~" ] && [ -n "${request_dir:-}" ]; then
+        roost_record_dialog_cleared "$TMUX_PANE" "$request_boot ${old#*~}"
+      elif [ -n "${request_dir:-}" ]; then
         # A stale writer sees the same record on both sides. Retire
         # only our candidate in that case. Never unlink the winning file.
         case "$live" in

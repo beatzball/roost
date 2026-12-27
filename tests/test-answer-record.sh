@@ -195,7 +195,7 @@ assert_eq "$(pstate)|$(pdialog)" "|" "a decline cleared from the transcript remo
 
 # --- 4. codex ---------------------------------------------------------------
 reset
-printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest
+printf '%s' "$CODEX_PR" | env ROOST_CODEX_TUI="$$" TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest
 assert_eq "$(pstate)" blocked "codex: PermissionRequest badges blocked"
 assert_eq "$(tailw | cut -d' ' -f1-3)" "codex permission 0" "codex: its command approval records a codex permission dialog"
 assert_eq "$(opt @roost-blocked-on)" "Bash: mkdir cxdir-a1" "codex: ...and what it is about (the description was Claude's only)"
@@ -208,12 +208,12 @@ cat > "$sdir/bin/app-server" <<EOF
 "$CODEX" "\$@"
 EOF
 chmod +x "$sdir/bin/app-server"
-reset
+# Leave the previous request up. An unowned block must revoke it.
 printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" "$sdir/bin/app-server" PermissionRequest
 assert_eq "$(pstate)|$(pdialog)|$(opt @roost-blocked-on)" "blocked||" "codex under its shared app-server: badged, with no record and no description"
 reset
-printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" bash -c '"$0" PermissionRequest' "$CODEX"
-assert_eq "$(tailw | cut -d' ' -f1-2)" "codex permission" "(control) the same payload through an ordinary parent does record it"
+printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" bash -c 'export ROOST_CODEX_TUI=$$; "$0" PermissionRequest; :' "$CODEX"
+assert_eq "$(tailw | cut -d' ' -f1-2)" "codex permission" "(control) the same payload through the shim parent does record it"
 # A harness name the hook does not know records nothing.
 reset
 env ROOST_DIALOG_HARNESS=opencode TMUX="$s,0,0" TMUX_PANE="$pane" "$HOOK" blocked --permission-request-hook <<< "$BASH_PR"

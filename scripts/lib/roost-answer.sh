@@ -142,18 +142,17 @@ roost_answer_dialog_json() {
 # standing permission on the dialogs measured; Enter follows the cursor, which
 # a human may have moved; Tab amends. None of them has a row, and none ever may.
 #
-# NOT IN THIS CUT, by ruling: codex. Its command approval was measured on
-# 0.157.1 (M3: `y` approves with no Enter, Escape declines and fires
-# Interrupt), but on that version a second codex pane's hooks can stamp the
-# FIRST pane (F1, #145), so the pane that reads blocked may not be the pane
-# showing the dialog. The marker check would refuse that case, and refusing is
-# not a fix. So codex has no row until #145 is understood, and every codex
-# dialog is exit 8. The same for opencode, copilot and pi, whose dialogs were
-# never measured.
+# M3 measured the keys but held them back because of the shared
+# app-server (#145). M11 adds a positive shim check and a full box reader.
+# opencode, copilot and pi still have no measured rows.
 roost_answer_keys() {
   local h="$1" k="$2" a="$3" n="${4:-}" opts="${5:-0}"
   ROOST_ANSWER_KEY="" ROOST_ANSWER_MARK1="" ROOST_ANSWER_MARK2="" ROOST_ANSWER_REFUSAL=""
   case "$h/$k/$a" in
+    # M11, Codex 0.171.0. These keys act immediately, irrespective of
+    # the selected row. The standing grant is p.
+    codex/permission/approve) ROOST_ANSWER_KEY=y ;;
+    codex/permission/deny) ROOST_ANSWER_KEY=Escape ;;
     # Claude Code 2.1.283, M1: `1` approves with NO Enter (3 runs), and wins
     # over a cursor moved to "No" (once). The first option is "Yes" on every
     # shape measured: Bash with three options, Bash with `&` with two, Write.
@@ -170,7 +169,7 @@ roost_answer_keys() {
     # first one option 2 is "Yes, and always allow".
     claude/permission/deny)
       ROOST_ANSWER_KEY=Escape ;;
-    claude/permission/option)
+    claude/permission/option|codex/permission/option)
       ROOST_ANSWER_REFUSAL="this is a permission prompt. Use --approve or --deny"
       return 1 ;;
     # Claude Code 2.1.283, M2: on ONE single-select question the digit N picks
@@ -215,6 +214,11 @@ roost_answer_keys() {
   #   question    "Enter to select"  Claude Code 2.1.283 (M2), the footer
   #                                  "Enter to select · ↑/↓ to navigate · Esc
   #                                  to cancel"
+  if [ "$h" = codex ]; then
+    ROOST_ANSWER_MARK1="Press enter to confirm or esc to cancel"
+    ROOST_ANSWER_MARK2="Would you like to run the following command?"
+    return 0
+  fi
   ROOST_ANSWER_MARK1="Esc to cancel"
   case "$k" in
     question) ROOST_ANSWER_MARK2="Enter to select" ;;
@@ -286,6 +290,12 @@ roost_answer_send() {
     # Require the same single member at dispatch.
     cond="#{&&:#{==:#{@roost-dialogs},$answer_open},$cond}"
   fi
+  if [ "${ROOST_DIALOG_HARNESS:-}" = codex ]; then
+    # Recheck the owner inside the key branch too. Only an identifier
+    # from the identity hook may enter a format string.
+    case "${codex_session:-}" in ''|*[!a-zA-Z0-9_-]*) return 1 ;; esac
+    cond="#{&&:#{==:#{@roost-session},$codex_session},$cond}"
+  fi
   if [ -n "${RW_STABLE_ID:-}" ]; then
     cond="$(roost_target_condition "$cond")"
     # These replies travel with the branch. In particular the pane may
@@ -319,7 +329,12 @@ roost_dialog_read() {
   else
     screen="$(roost_target_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
   fi
-  printf '%s\n' "$screen" | python3 -B "$ROOST_HOME/scripts/lib/roost-dialog.py" \
+  local session="${7:-}"
+  case "$3" in
+    *" codex "*)
+      [ -n "$session" ] || session="$(roost_target_tmux display-message -p -t "$1" '#{@roost-session}' 2>/dev/null)" || return 1 ;;
+  esac
+  printf '%s\n' "$screen" | ROOST_DIALOG_SESSION="$session" python3 -B "$ROOST_HOME/scripts/lib/roost-dialog.py" \
     "$2" "$3" "$4" "${5:-json}" 2>/dev/null
 }
 
@@ -329,6 +344,13 @@ roost_dialog_read() {
 roost_answer_visible() {
   local pane="$1" newest="$2" requests="$3" fp="$4" got screen
   legacy_screen=0
+  answer_reason=""
+  # Neither missing private input nor the Claude compatibility reader
+  # can establish which TUI owns a Codex request.
+  if [ "$ROOST_DIALOG_HARNESS" = codex ] && { [ -z "$requests" ] || [ -z "$answer_dir" ]; }; then
+    answer_reason=',"reason":"unknown_pane"'
+    return 1
+  fi
   if [ -z "$requests" ] && [ ! -f "${answer_dir:-}/dialog.$fp" ]; then
     roost_answer_legacy_marked "$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
     return
@@ -336,7 +358,17 @@ roost_answer_visible() {
   [ -n "$answer_dir" ] || return 1
   [ -z "$(roost_target_tmux display-message -p -t "$pane" '#{@roost-dialog-admissions}#{@roost-dialog-writer}' 2>/dev/null)" ] || return 1
   screen="$(roost_target_tmux capture-pane -p -t "$pane" 2>/dev/null)" || return 1
-  got="$(roost_dialog_read "$pane" "$answer_dir" "$newest" "$requests" fingerprint "$screen")" || return 1
+  codex_session=""
+  if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
+    codex_session="$(roost_target_tmux display-message -p -t "$pane" '#{@roost-session}' 2>/dev/null)" || return 1
+    [ -n "$codex_session" ] || { answer_reason=',"reason":"unknown_pane"'; return 1; }
+  fi
+  got="$(roost_dialog_read "$pane" "$answer_dir" "$newest" "$requests" fingerprint "$screen" "$codex_session")" || {
+    case "$got" in
+      unknown_pane|multiple_requests|subagent|screen_mismatch|incomplete|unsupported_prompt) answer_reason=",\"reason\":\"$got\"" ;;
+    esac
+    return 1
+  }
   if [ "$got" = legacy ]; then
     # The compatibility reader needs the same markers on both sides
     # of the send. Select it only after the main-agent and inventory

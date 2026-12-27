@@ -1052,8 +1052,16 @@ It sends one key, measured for that dialog, and never retries:
 |---|---|---|---|---|
 | Claude Code | permission prompt for `Bash`, `Write` or `Edit` | `1` | refused | Escape |
 | Claude Code | one question, one choice, two to four options | refused | the digit `N` | Escape |
+| Codex | local command approval | `y` (once) | refused | Escape |
 
-Everything else is refused, and nothing is sent: any other Claude dialog (a `WebFetch`, an MCP tool, a plan, a multi-select, two questions, a subagent's dialog), an MCP form, every codex, opencode, copilot and pi dialog, and `--text`. `--option N` takes only the options the agent gave. Claude's own "Type something." and "Chat about this" rows are refused.
+**Start Codex through roost's shim.** The shared app-server can report
+another pane's command. A pane that skipped the shim takes no key.
+Run `roost dialog --json %3` to read the whole command before approving it.
+If the command, reason or choices are clipped or wrapped beyond recognition,
+enlarge the pane or answer there. Escape interrupts the turn. Answer file edits,
+network access, MCP prompts and questions at the pane.
+
+Everything else is refused, and nothing is sent: any other Claude dialog (a `WebFetch`, an MCP tool, a plan, a multi-select, two questions, a subagent's dialog), an MCP form, every opencode, copilot and pi dialog, and `--text`. `--option N` takes only the options the agent gave. Claude's own "Type something." and "Chat about this" rows are refused.
 
 **An MCP form is refused by name.** When an MCP server asks you to fill in a form or confirm something, Claude's `Elicitation` hook records it: `dialog.kind` is `elicitation`, and `roost answer` exits `8` with *this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane*. A form's buttons have no numbers, and Enter submits whichever one is selected, which is **Accept** when the form opens. So answer it at the pane. On a Claude whose settings lack the `Elicitation` hook, the form is badged only by its `Notification`: `dialog` is `null`, and `roost answer` refuses it as a dialog it cannot name.
 
@@ -1061,7 +1069,9 @@ Before it sends, it checks that the pane reads blocked, that the dialog is the o
 
 A tool can keep running after approval. Claude's input prompt above the
 `esc to interrupt` line can confirm that the box closed. A clipped or
-unchanged question leaves the answer unconfirmed.
+unchanged question leaves the answer unconfirmed. Codex must show its
+composer again and report the outcome through a hook. A decline ends
+the turn with `idle` and an interruption record.
 
 On older Claude Code versions with `Esc to cancel` on the last line,
 `answer` can use the original marker check for one main request. Read
@@ -1304,7 +1314,9 @@ Roost needs exactly one open request from the main agent. If Claude
 names another agent or shows a position such as “1 of 2”, handle the
 request at the pane. If requests overlap, exit 6 carries
 `"reason":"multiple_requests"`. A lone child gives `"reason":"subagent"`.
-Both responses omit the tool input.
+Codex returns `unknown_pane` when roost cannot verify the TUI and its session,
+or `screen_mismatch` when the full command box does not match the hook.
+Each refusal omits the tool input.
 Roost checks the visible Bash command, Edit or Write file name, or
 single-choice question and options. Widen a clipped pane and read again.
 

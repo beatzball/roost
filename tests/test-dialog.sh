@@ -184,7 +184,81 @@ gone "transcript recovery removes the declined request"
 reset
 printf '%s' '{"tool_name":"Bash","tool_input":{"command":"mkdir build"}}' |
   env TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest
-unknown "unmeasured Codex prompt"
+refused() {
+  local got reason="$1"
+  got="$(dialog)"
+  assert_eq "$?" 6 "$2"
+  assert_contains "$got" "\"reason\":\"$reason\"" "machine-readable $reason"
+  case "$got" in *tool_input*) assert_true 1 "no input on refusal" ;; *) assert_true 0 "no input on refusal" ;; esac
+}
+codex_refused() {
+  local got reason="$1"
+  refused "$@"
+  got="$("$ROOST" answer --json "$pane" --deny 2>/dev/null)"
+  assert_contains "$got" '"delivery":"none"' "denial sends no key on $reason"
+  assert_contains "$got" "\"reason\":\"$reason\"" "answer also names $reason"
+}
+codex_refused unknown_pane "an unowned Codex prompt yields no command"
+reset
+tmux -S "$s" set -pt "$pane" @roost-session main
+cx='{"session_id":"main","tool_name":"Bash","tool_input":{"command":"echo one\necho two","description":"Run this probe?"}}'
+codex_request() {
+  env ROOST_CODEX_TUI="$$" TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest <<< "$1"
+}
+codex_request '{"session_id":"main","tool_name":"Edit","tool_input":{"file_path":"sample"}}'
+codex_refused unsupported_prompt "a Codex file edit stays at the pane"
+reset
+python3 -c 'import json; print(json.dumps({"session_id":"main","tool_name":"Bash","tool_input":{"command":"x"*270000}}))' > "$sdir/too-big"
+env ROOST_CODEX_TUI="$$" TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest < "$sdir/too-big"
+codex_refused incomplete "an oversized Codex command cannot be shown in full"
+reset
+codex_request "$cx"
+paint <<'SCREEN'
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: Run this probe?
+
+  $ echo one
+  echo two
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `echo one` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+SCREEN
+cp "$sdir/visible" "$sdir/codex-box"
+dialog > "$sdir/cx"
+assert_eq "$?" 0 "a shim's complete command matches"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["complete"] and d["tool_input"]["command"]=="echo one\necho two" and "_local" not in d' "$sdir/cx"
+assert_true $? "the entire multiline command, without the private pane check"
+sed 's/echo two/echo too/' "$sdir/codex-box" | paint
+codex_refused screen_mismatch "same first line, different command"
+sed '/^  3\./d' "$sdir/codex-box" | paint
+codex_refused screen_mismatch "clipped choices"
+{ cat "$sdir/codex-box"; echo '› Ask Codex to do anything'; } | paint
+codex_refused screen_mismatch "a quoted prompt above the composer"
+paint < "$sdir/codex-box"
+codex_request '{"session_id":"main","turn_id":"next","tool_name":"Bash","tool_input":{"command":"echo one\necho two","description":"Run this probe?"}}'
+codex_refused multiple_requests "even an identical command in another turn"
+reset
+codex_request "$cx"
+codex_request "${cx/echo two/echo too}"
+codex_refused multiple_requests "another open Codex request"
+reset
+codex_request '{"session_id":"main","agent_id":"child","tool_name":"Bash","tool_input":{"command":"echo one\necho two","description":"Run this probe?"}}'
+codex_refused subagent "a child command in the same TUI"
+reset
+codex_request "$cx"
+tmux -S "$s" set -pt "$pane" @roost-session sibling
+codex_refused unknown_pane "a different session cannot claim this request"
+file="$(request)"
+hook blocked </dev/null
+gone "unknown block removes the old private request"
+assert_eq "$(pdialog)|$(opt @roost-dialogs)" "|" "plain blocked revokes both fingerprint and inventory"
 reset
 python3 -c 'import json; print(json.dumps({"tool_name":"Write","tool_input":{"content":"y"*270000,"file_path":"/tmp/test"}}))' | hook blocked --permission-request-hook
 unknown "an omitted input cannot identify the visible file"
@@ -201,13 +275,7 @@ pr "$main"
 pr "$child"
 pr "$third"
 bash_box "mkdir child"
-refused() {
-  local got reason="$1"
-  got="$(dialog)"
-  assert_eq "$?" 6 "$2"
-  assert_contains "$got" "\"reason\":\"$reason\"" "machine-readable $reason"
-  case "$got" in *tool_input*) assert_true 1 "no input on refusal" ;; *) assert_true 0 "no input on refusal" ;; esac
-}
+
 refused multiple_requests "a third hook cannot authorize the visible child"
 paint <<'SCREEN'
 Document quotes Do you want to proceed? tab to amend · esc to cancel

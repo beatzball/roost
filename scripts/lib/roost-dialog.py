@@ -1,4 +1,4 @@
-"""Identify the one kept request consistent with the visible Claude box (M10).
+"""Identify the one kept request consistent with the visible Claude or Codex box (M10/M11).
 
 Only the terminal capture travels on stdin. The pane options and arguments
 contain identifiers, never a tool input. Do not print diagnostics: even a
@@ -174,7 +174,7 @@ def read(directory, record):
 
 
 def refuse(reason, mode):
-    if mode == "json":
+    if mode in ("json", "fingerprint"):
         print(reason)
     return 6
 
@@ -213,6 +213,39 @@ def ended(directory, scope, members):
     return 0
 
 
+def codex_command(rows, request):
+    """M11. Compare the exact rendering, including shell whitespace."""
+    if request["tool_name"] != "Bash" or request["kind"] != "permission":
+        return False
+    inp = request["tool_input"]
+    command = inp["command"]
+    reason = inp.get("description")
+    if not isinstance(command, str) or not command or not isinstance(reason, str) or not reason:
+        return False
+    if any(not line or not line.isprintable() for line in command.split("\n") + [reason]):
+        return False
+    # A model can quote the entire box in its output. Codex draws the
+    # approval at the bottom, replacing the composer and status line.
+    title = "  Would you like to run the following command?"
+    if rows.count(title) != 1:
+        return False
+    box = rows[rows.index(title):]
+    prefix = [title, "", "  Environment: local", "", "  Reason: " + reason, ""]
+    lines = command.split("\n")
+    prefix += ["  $ " + lines[0]] + ["  " + line for line in lines[1:]]
+    prefix += ["", "", "› 1. Yes, proceed (y)"]
+    if box[:len(prefix)] != prefix:
+        return False
+    # The standing grant can wrap. It repeats a prefix, never proof of
+    # the command. A clipped row or an extra choice is not this layout.
+    choices = box[len(prefix):-3]
+    return (bool(choices) and choices[0].startswith("  2. Yes, and don't ask again for commands that start with `")
+            and all(row.startswith("     ") for row in choices[1:])
+            and choices[-1].endswith("` (p)")
+            and box[-3:] == ["  3. No, and tell Codex what to do differently (esc)", "",
+                             "  Press enter to confirm or esc to cancel"])
+
+
 def main(directory, latest, records, mode="json"):
     if mode == "ended":
         return ended(directory, latest, records)
@@ -229,9 +262,26 @@ def main(directory, latest, records, mode="json"):
     # these measured key maps. Older unknown kinds cannot prove ownership.
     if request.get("_subagent"):
         return refuse("subagent", mode)
+    if request["harness"] == "codex":
+        if not request["complete"]:
+            return refuse("incomplete", mode)
+        if request["kind"] != "permission":
+            return refuse("unsupported_prompt", mode)
     if request["kind"] not in ("permission", "question") or not request["complete"]:
         return 6
     rows = sys.stdin.buffer.read().decode("utf-8").rstrip().split("\n")
+    if request["harness"] == "codex":
+        session = os.environ.get("ROOST_DIALOG_SESSION", "")
+        if (not records or not request.get("_local") or not session
+                or request.get("_session") != hashlib.sha256(session.encode()).hexdigest()):
+            return refuse("unknown_pane", mode)
+        if mode == "closed":
+            # Interrupt and PostToolUse supply the outcome. Neither a
+            # different command nor a missing footer proves closure.
+            return 6
+        if not codex_command(rows, request):
+            return refuse("screen_mismatch", mode)
+        return emit(request, mode)
     if mode == "closed":
         # The input line sits between two rules. A cropped choices list,
         # an empty pane and a redraw do not prove the key landed.
@@ -260,6 +310,11 @@ def main(directory, latest, records, mode="json"):
         return 6 if same else 0
     if not same:
         return 6
+    return emit(request, mode)
+
+
+def emit(request, mode):
+    request.pop("_local", None)
     request.pop("_cwd", None)
     request.pop("_subagent", None)
     request.pop("_session", None)

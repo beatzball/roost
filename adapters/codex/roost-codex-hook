@@ -332,17 +332,18 @@ export ROOST_NOTIFY_DEFER=1
 # whichever codex pane started first, and a dialog record on a pane whose
 # screen does not show that dialog is worse than none. The badge is still sent
 # that same wrong way, flagless, exactly as it was before this change
-# (docs/known-gaps.md, #145). One `ps` per dialog, which is rare next to a tool
-# call.
+# (docs/known-gaps.md, #145). The PID check below also works when ps is unavailable.
 #
 # The payload is read only under the guards the Stop read uses: not a tty, and
 # inside tmux. Otherwise the sink is called flagless, as before.
+# The shared server can inherit the first client's pane. Even ps can
+# fail here. Only the process the shim exec'd can own an answerable box.
+# A skipped shim gets only a badge, even if the command text matches.
 dialog_payload=0
-if [ "$event" = "PermissionRequest" ] && [ ! -t 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
-  case "$(ps -o command= -p "$PPID" 2>/dev/null || true)" in
-    *app-server*) ;;
-    *) payload="$(cat 2>/dev/null || true)"; dialog_payload=1 ;;
-  esac
+if [ "$event" = "PermissionRequest" ] && [ ! -t 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] &&
+   [ "${ROOST_CODEX_TUI:-}" = "$PPID" ]; then
+  payload="$(cat 2>/dev/null || true)"
+  dialog_payload=1
 fi
 
 # Interrupt: `idle --interrupted` with stdin from /dev/null, which is not a
@@ -351,7 +352,7 @@ if [ "$interrupt" = 1 ]; then
   ROOST_AGENT_NAME=codex "$sink" idle --interrupted < /dev/null || true
 elif [ "$dialog_payload" = 1 ]; then
   printf '%s' "$payload" \
-    | ROOST_AGENT_NAME=codex ROOST_DIALOG_HARNESS=codex "$sink" blocked --permission-request-hook || true
+    | ROOST_CODEX_LOCAL=1 ROOST_AGENT_NAME=codex ROOST_DIALOG_HARNESS=codex "$sink" blocked --permission-request-hook || true
 elif [ "$stop_hook" = 1 ] && [ ! -t 0 ]; then
   printf '%s' "$payload" \
     | ROOST_AGENT_NAME=codex ROOST_ERROR_REASON="$reason" "$sink" "$state" --stop-hook || true

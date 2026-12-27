@@ -18,6 +18,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `roost answer` can approve a Codex command once or decline it (#389).
+  `roost dialog --json` checks the full command in the pane against the
+  hook request. Both require a Codex TUI started through roost's shim.
+
 - `roost dialog --json TGT` reads the full request behind a blocked pane,
   including question options. When several requests are open or a subagent
   owns the prompt, it reports the reason and `answer` refuses to send.
