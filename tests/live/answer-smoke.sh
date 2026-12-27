@@ -151,7 +151,7 @@ OBS
 import json, sys, shlex
 p, obs = sys.argv[1:]
 d = json.load(open(p))
-for name in ("PermissionRequest","PostToolUse"):
+for name in ("PermissionRequest","PostToolUse","SubagentStop"):
     for rule in d["hooks"].get(name, []):
         for h in rule["hooks"]:
             h["command"] = obs + " " + shlex.quote(h["command"])
@@ -231,7 +231,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if order and "Async agent launched" in t:
                     if order == "serial":
                         break
-                    time.sleep(1.2 if order == "child" else 0.05)
+                    time.sleep(7 if order == "stop" else 1.2 if order == "child" else 0.05)
                     m = re.match(r"(MAIN)-(.*)", "MAIN-" + order)
                     break
                 if order == "third" and any(b.get("input", {}).get("command") == "mkdir probe-main"
@@ -243,15 +243,18 @@ class H(http.server.BaseHTTPRequestHandler):
                 say("RESULT " + " ".join(t.split())[:400])
                 blocks, what = [{"type": "text", "text": "SMOKE DONE"}], "final"
                 break
-            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
+            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
             if found:
-                m = re.match(r"(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
+                m = re.match(r"(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
                 break
         if m:
             # tests/live/dialog-overlap.sh. Delay the fake response to
             # either agent, never its hook. The probe checks the actual
             # hook order and refuses a trial in which they did not overlap.
-            if m.group(1) == "PAIR" or (m.group(1) == "CHILD" and order == "serial"):
+            if m.group(1) == "SLOW":
+                blocks = [tool("Bash", {"command":"sleep 12 && mkdir slow-finished"})]
+                stop, what = "tool_use", "slow"
+            elif m.group(1) == "PAIR" or (m.group(1) == "CHILD" and order == "serial"):
                 blocks = [tool("Bash", {"command":"mkdir probe-" + x}) for x in ("first","second")]
                 stop, what = "tool_use", "pair"
             elif m.group(1) == "TEAM":

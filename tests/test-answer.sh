@@ -59,6 +59,19 @@ opt() { T show-options -pqv -t "$1" "$2"; }
 fpof() { local d; d="$(opt "$1" @roost-dialog)"; printf '%s' "${d%% *}"; }
 keys() { cat "$work/keys.$1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 
+# tmux returning from send-keys proves that it queued the byte. The
+# raw-mode fixture still has to read it and append its hex line on a
+# separate process. Wait up to two seconds only for positive controls.
+# Read the entire log so that an accidental second byte still fails.
+delivered_keys() {
+  local tries=40
+  while [ "$tries" -gt 0 ] && [ ! -s "$work/keys.$1" ]; do
+    sleep 0.05
+    tries=$((tries - 1))
+  done
+  keys "$1"
+}
+
 # mkpayloads TAG -> $work/bash.TAG, write.TAG, fetch.TAG and ask.TAG: PermissionRequest
 # payloads in the shape tests/test-answer-record.sh pins, each naming the
 # transcript its dialog pane writes to.
@@ -73,6 +86,7 @@ def pr(tool, inp):
          "permission_mode": "default", "hook_event_name": "PermissionRequest",
          "tool_name": tool, "tool_input": inp, "permission_suggestions": []})
 open(w + "/bash." + name, "w").write(pr("Bash", {"command": "mkdir build-" + name, "description": "x"}))
+open(w + "/edit." + name, "w").write(pr("Edit", {"file_path": "/tmp/roost-test/" + name, "old_string":"old", "new_string":"new"}))
 open(w + "/write." + name, "w").write(pr("Write", {"file_path": "/tmp/roost-fixture/" + name, "content": "x"}))
 open(w + "/fetch." + name, "w").write(pr("WebFetch", {"url": "https://example.com/" + name, "prompt": "x"}))
 opts = [{"label": l, "description": l} for l in ("Red", "Green", "Blue")]
@@ -90,8 +104,19 @@ LOG="$work/keys.\$TAG"; TR="$work/tr.\$TAG.jsonl"
 : > "\$LOG"; : > "\$TR"
 draw() {
   printf '\033[2J\033[H'
-  if [ "\$TAG" = nar ] || [ "\$TAG" = legacy ]; then
+  if [ "\$TAG" = classic-ask ] || [ "\$TAG" = previous-ask ]; then
+    printf ' ☐ Color\nWhich color do you want?\n❯ 1. Red\n  2. Green\n  3. Blue\n  4. Type something.\n  5. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel'
+  elif [ "\$TAG" = nar ] || [ "\$TAG" = legacy ]; then
     printf ' Bash command\n\n   mkdir build-%s\n\n Do you want to proceed?\n > 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend' "\$TAG"
+  elif [ "\$MODE" = classic ] || [ "\$MODE" = fixed ] || [ "\$MODE" = olddeny ]; then
+    case "\$TAG" in
+      numbered) printf ' Bash command                 1 of 2\n' ;;
+      named) printf ' Bash command · from the general-purpose agent\n' ;;
+      classic-write|previous-write) printf ' Create file\n build-%s.txt\n' "\$TAG" ;;
+      classic-edit|previous-edit)  printf ' Edit file\n build-%s.txt\n' "\$TAG" ;;
+      *) printf ' Bash command\n Run shell command\n' ;;
+    esac
+    printf '\n mkdir build-%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel · Tab to amend' "\$TAG"
   elif [ "\$DRAW" = question ]; then
     # The measured M10 single-select box, including option descriptions.
     printf '%s\n' '────────────────────────────────────────────────────────────────────'
@@ -139,6 +164,11 @@ while :; do
   case "\$MODE" in
     state)   gone; "$HOOK" working </dev/null ;;
     screen)  gone ;;
+    bare)    gone; printf '  esc to interrupt' ;;
+    busy)    gone; printf '  ⏸ manual mode on · esc to interrupt · ← for agents' ;;
+    fixed)   : ;;
+    olddeny) gone; decline ;;
+    classic) gone; printf '\r\n Do you want to proceed? tab to amend · esc to cancel' ;;
     quote)   gone; printf ' Do you want to proceed? tab to amend · esc to cancel' ;;
     clipped) gone; printf '  4. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel' ;;
     next)    "$HOOK" blocked --permission-request-hook < "$work/write.\$TAG" ;;
@@ -200,7 +230,7 @@ ans --expect "$fp" "$p" --text hello; assert_eq "$rc" 8 "--text: exit 8"
 assert_contains "$err" "--text is not supported yet. Answer at the pane" "...and says so"
 ans --expect "$fp" --expect "$fp" "$p" --approve; assert_eq "$rc" 1 "a repeated flag is not consumed: exit 1"
 ans --expect "$fp" "$p" --approve; assert_eq "$rc,$out" "10," "(control) the same call, well-formed, does send (to a pane that never confirms)"
-assert_eq "$(keys u)" "31" "...exactly one key, the digit 1"
+assert_eq "$(delivered_keys u)" "31" "...exactly one key, the digit 1"
 T kill-pane -t "$p"
 
 # --- 2. the target ------------------------------------------------------------
@@ -221,7 +251,7 @@ ans --expect "$fp" main:dlg-w1.1 --approve
 assert_eq "$rc|$(keys w1)" "6|" "an explicit idle pane cannot approve its blocked neighbour"
 ans --expect "$fp" main:dlg-w1 --approve
 assert_eq "$rc,$out" "0,$w1 approve $fp" "a window target answers the one blocked pane in it"
-assert_eq "$(keys w1)" "31" "...with one key"
+assert_eq "$(delivered_keys w1)" "31" "...with one key"
 # Two blocked panes in one window: refused, naming both.
 w2="$(open_dialog none w2)"
 w3="$(open_dialog none w3 bash "$w2")"
@@ -257,7 +287,7 @@ assert_eq "$rc" 9 "a pane with only an identity record counts as an agent's pane
 # A pane id that is not on THIS server is not this server's pane.
 out="$(env TMUX="/tmp/other-server,1,0" TMUX_PANE="$agent" "$ROOST" answer --expect "$fp" "$c" --deny </dev/null 2>"$work/err")"; rc=$?
 assert_eq "$rc" 10 "\$TMUX naming another server: not an agent's pane here, so it goes on (and this pane never confirms)"
-assert_eq "$(keys c)" "1b" "...one Escape"
+assert_eq "$(delivered_keys c)" "1b" "...one Escape"
 T kill-window -t "$c"
 c="$(open_dialog state c2)"; fp="$(fpof "$c")"
 from_pane "$agent" --force --expect "$fp" "$c" --approve
@@ -274,6 +304,7 @@ wrong="$(open_dialog none mismatch)"
 TMUX="$s,0,0" TMUX_PANE="$wrong" "$HOOK" blocked --permission-request-hook < "$work/bash.w1"
 ans --json --expect "$(fpof "$wrong")" "$wrong" --approve
 assert_contains "$out" '"delivery":"none"' "a valid fingerprint with a sibling command is refused"
+sleep 0.1
 assert_eq "$(keys mismatch)" "" "a command mismatch never receives a key"
 T kill-window -t "$wrong"
 
@@ -296,14 +327,64 @@ for fixture in joined switched queue; do
   assert_eq "$?" 6 "$fixture: the reader declines the unsafe prompt"
   ans --json --expect "$actual" "$target" --approve
   assert_contains "$out" '"delivery":"none"' "$fixture: a matching command cannot authorize a sibling"
+  sleep 0.1  # Fixed observation window for a refusal, never wait for a key.
   assert_eq "$(keys "$fixture")" "" "$fixture: no byte reached the pane"
   T kill-window -t "$target"
 done
+# A measured M1/M2 box with an open file gets the older key path
+# only in answer. dialog still has no measured input comparison for it.
+for kind in bash write edit ask; do
+  tag="classic-$kind"
+  old="$(open_dialog classic "$tag" "$kind")"
+  token="$(fpof "$old")"
+  "$ROOST" dialog --json "$old" > "$work/check" 2>/dev/null
+  assert_eq "$?" 6 "$kind: the unmeasured older box stays local to the reader"
+  if [ "$kind" = ask ]; then
+    ans --expect "$token" "$old" --option 2
+    assert_eq "$rc|$(delivered_keys "$tag")" "0|32" "M2 with a kept request: answer and confirm by markers"
+  else
+    ans --expect "$token" "$old" --approve
+    assert_eq "$rc|$(delivered_keys "$tag")" "0|31" "M1 $kind with a kept request: answer and confirm by markers"
+  fi
+  T kill-window -t "$old"
+done
+for kind in bash write edit ask; do
+  tag="previous-$kind"
+  old="$(open_dialog olddeny "$tag" "$kind")"
+  ans --expect "$(fpof "$old")" "$old" --deny
+  assert_eq "$rc|$(delivered_keys "$tag")" "0|1b" "M1/M2: the older $kind box accepts a single Escape"
+  T kill-window -t "$old"
+done
+for fixture in numbered named; do
+  other="$(open_dialog fixed "$fixture")"
+  ans --json --expect "$(fpof "$other")" "$other" --approve
+  sleep 0.1
+  assert_eq "$rc|$(keys "$fixture")" "6|" "$fixture: older markers cannot select an agent or queued member"
+  T kill-window -t "$other"
+done
+
+frozen="$(open_dialog fixed fixed)"
+token="$(fpof "$frozen")"
+ans --expect "$token" "$frozen" --approve
+assert_eq "$rc|$(delivered_keys fixed)" "10|31" "M1: a kept legacy box still present proves no delivery outcome"
+T kill-window -t "$frozen"
+plain="$(open_dialog bare plain)"
+token="$(fpof "$plain")"
+ans --expect "$token" "$plain" --approve
+assert_eq "$rc|$(delivered_keys plain)" "0|31" "a bare running footer also confirms screen closure"
+T kill-window -t "$plain"
+running="$(open_dialog busy running)"
+token="$(fpof "$running")"
+ans --json --expect "$token" "$running" --approve
+assert_eq "$rc|$(delivered_keys running)" "0|31" "the running footer below the input confirms approval"
+assert_eq "$(opt "$running" @roost-dialogs)" "" "a tool with the running footer has left the inventory"
+T kill-window -t "$running"
+
 for mode in none clipped; do
   target="$(open_dialog "$mode" "still-$mode" ask)"
   actual="$(fpof "$target")"
   ans --json --expect "$actual" "$target" --option 2
-  assert_eq "$rc|$(keys "still-$mode")" "10|32" "a $mode question after the key gives no confirmation"
+  assert_eq "$rc|$(delivered_keys "still-$mode")" "10|32" "a $mode question after the key gives no confirmation"
   [ -f "$(find "$ROOST_RECORD_DIR" -name "dialog.$actual" | head -1)" ]
   assert_true $? "the $mode question remains on disk"
   T kill-window -t "$target"
@@ -316,7 +397,7 @@ actual="$(fpof "$legacy")"
 T set -pu -t "$legacy" @roost-dialogs
 rm -f "$ROOST_RECORD_DIR/$(T display -p '#{start_time}-#{pid}')/${legacy#%}/dialog.$actual"
 ans --expect "$actual" "$legacy" --approve
-assert_eq "$rc|$(keys legacy)" "0|31" "legacy confirmation ignores lowercase markers in later prose"
+assert_eq "$rc|$(delivered_keys legacy)" "0|31" "legacy confirmation ignores lowercase markers in later prose"
 T kill-window -t "$legacy"
 
 # --- 4. the guards, each with an empty key log --------------------------------
@@ -379,7 +460,7 @@ assert_eq "$(opt "$a" @agent_state)" "blocked" "(the pane still reads blocked, a
 ans --expect "$fp" "$a" --approve; assert_eq "$rc" 6 "a second answer to the same dialog: exit 6"
 assert_prefix "$err" "roost answer: this dialog was already answered (approve, " "...saying what and when"
 ans "$a" --deny; assert_eq "$rc" 6 "...and a deny of it too"
-assert_eq "$(keys a)" "31" "exactly one key in all"
+assert_eq "$(delivered_keys a)" "31" "exactly one key in all"
 jdialog="$(XDG_STATE_HOME="$work/state" "$ROOST" status --json | python3 -c 'import json,sys
 d = json.load(sys.stdin)
 p = [x for x in d["panes"] if x["id"] == sys.argv[1]][0]
@@ -391,19 +472,19 @@ T kill-window -t "$a"
 b="$(open_dialog state b)"; fp="$(fpof "$b")"
 ans --expect "$fp" "$b" --approve
 assert_eq "$rc,$out" "0,$b approve $fp" "approve: confirmed"
-assert_eq "$(keys b)" "31" "...by one key, the digit 1"
+assert_eq "$(delivered_keys b)" "31" "...by one key, the digit 1"
 assert_eq "$(opt "$b" @agent_state)" "working" "...and the pane moved on"
 n="$(open_dialog next n)"; fp="$(fpof "$n")"
 ans --expect "$fp" "$n" --approve
 assert_eq "$rc,$out" "0,$n approve $fp" "approve that opens the next dialog at once: confirmed"
 [ "$(fpof "$n")" != "$fp" ]; assert_true $? "...and the pane carries a new fingerprint"
 ans --expect "$fp" "$n" --approve; assert_eq "$rc" 7 "the OLD fingerprint on the next dialog: exit 7"
-assert_eq "$(keys n)" "31" "...and no second key"
+assert_eq "$(delivered_keys n)" "31" "...and no second key"
 dn="$(open_dialog decline dn)"; fp="$(fpof "$dn")"
 ans "$dn" --deny
 assert_eq "$rc,$out" "0,$dn deny $fp" "deny with no --expect: confirmed from the transcript"
 assert_eq "$err" "roost answer: denying '$dn': Bash: mkdir build-dn" "...after saying, on stderr, what it denied"
-assert_eq "$(keys dn)" "1b" "...by one Escape, never a digit"
+assert_eq "$(delivered_keys dn)" "1b" "...by one Escape, never a digit"
 assert_eq "$(opt "$dn" @agent_state)|$(opt "$dn" @roost-dialog)" "|" "...and the badge and record were cleared, as send would"
 late="$(open_dialog late late)"; fp="$(fpof "$late")"
 ans --expect "$fp" "$late" --approve
@@ -417,10 +498,10 @@ t1="$(date +%s)"
 assert_eq "$rc,$out" "10," "a key that nothing confirms: exit 10"
 assert_eq "$err" "roost answer: the key was sent to '$none', and nothing confirmed it inside 1 s
 roost answer: it was sent once and will not be resent. Do NOT answer again. Look: roost screen $none" "...in the words of §6, and that it will not be resent"
-assert_eq "$(keys none)" "31" "...and exactly one key went in: there is no retry"
+assert_eq "$(delivered_keys none)" "31" "...and exactly one key went in: there is no retry"
 [ $((t1 - t0)) -le 3 ]; assert_true $? "...inside the bound (took $((t1 - t0)) s with a 1 s bound)"
 ans --expect "$fp" "$none" --approve; assert_eq "$rc" 6 "and a second try is refused as already answered"
-assert_eq "$(keys none)" "31" "...so a second key cannot go in"
+assert_eq "$(delivered_keys none)" "31" "...so a second key cannot go in"
 
 # A pane so narrow that the marker lines wrap (the design's §12.6). The
 # control proves they really are split on screen; the answer still lands,
@@ -446,14 +527,14 @@ ans --expect "$fp" "$v" --approve
 assert_eq "$rc,$out" "10," "a pane that exits after its dialog went: exit 10, not a screen proof"
 assert_contains "$err" "the pane is gone or dead, so nothing can confirm it" "...saying the pane is gone"
 assert_contains "$err" "it was sent once and will not be resent" "...and that the key will not be resent"
-assert_eq "$(keys v)" "31" "...with exactly one key in its log"
+assert_eq "$(delivered_keys v)" "31" "...with exactly one key in its log"
 vs="$(open_dialog vanish vs)"; boot="$(T display -p '#{start_time}-#{pid}')"
 stable_id=p-000-100-8
 T set -p -t "$vs" @roost-id "$stable_id"
 ans "$stable_id" --deny
 assert_eq "$rc,$out" '10,' 'stable answer preserves exit 10 when the pane exits after receiving the key'
 assert_contains "$err" 'Do NOT answer again' 'stable answer reports that the key was sent'
-assert_eq "$(keys vs)" 1b 'the departed dialog received precisely one Escape'
+assert_eq "$(delivered_keys vs)" 1b 'the departed dialog received precisely one Escape'
 assert_contains "$(cat "$ROOST_RECORD_DIR/$boot/${vs#%}/answers" 2>/dev/null)" ' confirmed=none ' 'the original pane keeps the answer record'
 # The same, with remain-on-exit on (a user's roost.conf can set it): the dead
 # pane stays, with its id, its blocked badge and a screen with no marker, so
@@ -464,7 +545,7 @@ ans --expect "$fp" "$vd" --approve
 T set -g remain-on-exit off
 assert_eq "$rc,$out" "10," "a dead pane that tmux keeps, after its dialog went: exit 10, not a screen proof"
 assert_contains "$err" "the pane is gone or dead, so nothing can confirm it" "...saying the pane is dead"
-assert_eq "$(keys vd)" "31" "...with exactly one key in its log"
+assert_eq "$(delivered_keys vd)" "31" "...with exactly one key in its log"
 rec="$(find "$ROOST_RECORD_DIR" -name answers -path "*/${vd#%}/answers" 2>/dev/null | head -1)"
 assert_contains "$(cat "$rec" 2>/dev/null)" " confirmed=none " "...and the record says confirmed=none, not screen"
 T kill-pane -t "$vd" 2>/dev/null
@@ -475,7 +556,7 @@ w="$(open_dialog slow w)"; fp="$(fpof "$w")"
 ans --expect "$fp" "$w" --approve
 assert_eq "$rc,$out" "10," "a marker that leaves after the bound has ended: exit 10, not a screen proof"
 assert_contains "$err" "nothing confirmed it inside 1 s" "...saying nothing confirmed it inside the bound"
-assert_eq "$(keys w)" "31" "...with exactly one key in its log"
+assert_eq "$(delivered_keys w)" "31" "...with exactly one key in its log"
 T kill-window -t "$w"
 # A hold that STARTS inside the bound runs to its end past it (the M6 shape:
 # the dialog goes, the pane stays blocked). A slow runner needs this: there,
@@ -491,7 +572,7 @@ ans --expect "$fp" "$m6" --approve
 assert_eq "$rc,$out" "0,$m6 approve $fp" "a screen hold that starts inside the bound and ends past it: exit 0"
 rec="$(find "$ROOST_RECORD_DIR" -name answers -path "*/${m6#%}/answers" 2>/dev/null | head -1)"
 assert_contains "$(cat "$rec" 2>/dev/null)" " confirmed=screen " "...confirmed by the screen"
-assert_eq "$(keys m6)" "31" "...with one key"
+assert_eq "$(delivered_keys m6)" "31" "...with one key"
 T kill-window -t "$m6"
 
 # --- 6b. a question (--option N, step 3) --------------------------------------
@@ -505,11 +586,11 @@ ans --expect "$fp" "$q" --option 0; assert_eq "$rc" 8 "--option 0: exit 8"
 assert_eq "$(keys q)" "" "no key reached the question in any refusal"
 ans --expect "$fp" "$q" --option 02
 assert_eq "$rc,$out" "0,$q option 2 $fp" "--option 2 (written 02): confirmed, and printed as 'option 2'"
-assert_eq "$(keys q)" "32" "...by one key, the digit 2"
+assert_eq "$(delivered_keys q)" "32" "...by one key, the digit 2"
 qd="$(open_dialog decline qd ask)"; fp="$(fpof "$qd")"
 ans "$qd" --deny
 assert_eq "$rc,$out" "0,$qd deny $fp" "deny on a question: confirmed from the transcript"
-assert_eq "$(keys qd)" "1b" "...by one Escape"
+assert_eq "$(delivered_keys qd)" "1b" "...by one Escape"
 qs="$(open_dialog none qs ask)"; fp="$(fpof "$qs")"
 T set -p -t "$qs" @roost-dialog "$fp claude permission 0 00000000"
 ans --expect "$fp" "$qs" --approve; assert_eq "$rc" 6 "a permission record over a question's screen: the marker refuses it (exit 6)"
@@ -569,7 +650,7 @@ for dest in stable bare; do
       T set -p -t "$lost" @roost-id "$tgt"
     fi
     PATH="$work/ack:$PATH" ACK_EXIT="$code" ans --json --expect "$(fpof "$lost")" "$tgt" --approve
-    assert_eq "$(keys "$name")" "31" "control: $dest client exit $code actually sent one key"
+    assert_eq "$(delivered_keys "$name")" "31" "control: $dest client exit $code actually sent one key"
     assert_contains "$out" '"delivery":"maybe"' "$dest client exit $code loses its acknowledgement"
     assert_contains "$err" "may have been sent" "stderr warns against retry"
     T set -pu -t "$lost" @roost-id
@@ -592,7 +673,7 @@ while [ "$i" -lt 100 ] && ! LC_ALL=C LANG=C tmux -S "$cs" capture-pane -p -t "$c
 cfp="$(LC_ALL=C LANG=C tmux -S "$cs" show-options -pqv -t "$cp_" @roost-dialog)"; cfp="${cfp%% *}"
 out="$(env -u TMUX -u TMUX_PANE LC_ALL=C LANG=C ROOST_SOCKET="$cs" "$ROOST" answer --expect "$cfp" "$cp_" --approve </dev/null 2>"$work/err")"; rc=$?
 assert_eq "$rc,$out" "0,$cp_ approve $cfp" "a C-locale server and client: a well-formed --approve answers"
-assert_eq "$(keys cl)" "31" "...with one key"
+assert_eq "$(delivered_keys cl)" "31" "...with one key"
 tmux -S "$cs" kill-server 2>/dev/null
 
 # --- 7. the one-command send refuses a dialog that moved (§3.1 step 9) --------
@@ -625,9 +706,9 @@ roost_answer_send "$r" "$fp" 1 "$fp 1790000003 approve program" "1.4"; src=$?
 assert_eq "$src|$(keys r)" "1|" "a pane that left blocked after the read: refused at the send"
 T set -p -t "$r" @agent_state blocked
 roost_answer_send "$r" "$fp" 1 "$fp 1790000004 approve program" "1.5"; src=$?
-assert_eq "$src|$(keys r)|$(opt "$r" @roost-answered)" "0|31|$fp 1790000004 approve program" "(control) all four hold: one key, and the record"
+assert_eq "$src|$(delivered_keys r)|$(opt "$r" @roost-answered)" "0|31|$fp 1790000004 approve program" "(control) all four hold: one key, and the record"
 roost_answer_send "$r" "$fp" 1 "$fp 1790000004 approve program" "1.6"; src=$?
-assert_eq "$src|$(keys r)" "1|31" "the same value again from a second caller: its own nonce tells it nothing was sent"
+assert_eq "$src|$(delivered_keys r)" "1|31" "the same value again from a second caller: its own nonce tells it nothing was sent"
 
 # --- 8. the record ------------------------------------------------------------
 rec="$(find "$ROOST_RECORD_DIR" -name answers -path "*/${b#%}/answers" 2>/dev/null | head -1)"
@@ -686,7 +767,7 @@ kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 # The same lock, now a dead holder's: taken over, the key sent, the lock gone.
 ans --expect "$fp" "$l1" --approve
 assert_eq "$rc,$out" "0,$l1 approve $fp" "a dead holder's lock is taken over and the dialog answered"
-assert_eq "$(keys l1)" "31" "...with one key"
+assert_eq "$(delivered_keys l1)" "31" "...with one key"
 [ ! -d "$(lockdir "$l1")" ]; assert_true $? "...and the lock is dropped afterwards"
 # Held through the confirm wait: on a dialog that never confirms, the lock is
 # there mid-wait and gone once the call has exited 10. The bound is raised to
@@ -703,7 +784,7 @@ assert_eq "$(cat "$work/l2.rc")" 10 "...the call ran out its bound as before (ex
 # Asserted AFTER the call has exited, not when the lock first appears: the
 # lock is taken BEFORE the key, so at that first instant the key may not be
 # in yet (a macOS runner caught the first version of this line racing it).
-assert_eq "$(keys l2)" "31" "...and the key went in under the lock"
+assert_eq "$(delivered_keys l2)" "31" "...and the key went in under the lock"
 [ ! -d "$(lockdir "$l2")" ]; assert_true $? "...and the lock is gone once it has exited"
 T set -g @roost-answer-timeout 1
 # The dialog can go WHILE the call waits for the lock: a person approves a
@@ -723,7 +804,7 @@ kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 wait "$waiter" 2>/dev/null
 assert_eq "$(cat "$work/l3.rc")" 7 "a dialog that went while the call waited for the lock: exit 7"
 assert_contains "$(cat "$work/l3.err")" "no longer on its screen" "...saying so"
-assert_eq "$(keys l3)" "31" "...and only the person's key reached the pane: no Escape"
+assert_eq "$(delivered_keys l3)" "31" "...and only the person's key reached the pane: no Escape"
 [ ! -d "$(lockdir "$l3")" ]; assert_true $? "...and the lock it took over is dropped"
 T set -gu @roost-send-lock-timeout
 

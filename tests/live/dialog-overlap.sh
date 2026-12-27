@@ -186,6 +186,81 @@ BOX
       X kill-window -t "$PANE"
     done
   }
+  slow_approval() {
+    local badge id rc j
+    start delayed
+    : > "$D/order"
+    ask "$PANE" "ROOST-SMOKE-SLOW-one"
+    wait_screen "$PANE" '^ +sleep 12 && mkdir slow-finished *$' 25 || die "missing slow approval"
+    sleep 1
+    badge="$(X display-message -p -t "$PANE" '#{@roost-dialog}')"
+    id="${badge%% *}"
+    A --json --expect "$id" "$PANE" --approve >"$D/result" 2>"$D/reason"
+    rc=$?
+    screen "$PANE" | tail -9
+    grep -q '"confirmed":"screen"' "$D/result" || cat "$D/reason"
+    if [ "$rc" = 0 ] && grep -q '"confirmed":"screen"' "$D/result" &&
+       [ -z "$(X display-message -p -t "$PANE" '#{@roost-dialogs}')" ] &&
+       [ -z "$(find "$ROOST_RECORD_DIR" -name "dialog.$id" -print -quit)" ] &&
+       ! grep -q PostToolUse "$D/order" && [ ! -e "$PROJ/slow-finished" ]; then
+      ok "slow approval retired before the command finished"
+    else
+      no "slow approval exit $rc while the command is running"
+    fi
+    for i in {1..180}; do
+      [ -d "$PROJ/slow-finished" ] && break
+      sleep 0.1
+    done
+    [ -d "$PROJ/slow-finished" ] && ok "slow tool completed" || no "missing slow directory"
+    X kill-window -t "$PANE"
+    rmdir "$PROJ/slow-finished"
+  }
+
+  # No tool result follows a local Escape here. Only the event trace,
+  # rather than the API delay, establishes that the stop happened first.
+  stopped_child() {
+    local name=stopped badge id i
+    start "$name"
+    : > "$D/order"
+    ask "$PANE" "ROOST-SMOKE-TEAM-stop"
+    wait_screen "$PANE" "^ +mkdir probe-child *$" 25 || die "missing child"
+    sleep 1
+    visible child || die "child moved"
+    badge="$(X display-message -p -t "$PANE" '#{@roost-dialog}')"
+    id="${badge%% *}"
+    X send-keys -t "$PANE" Escape
+    wait_screen "$PANE" "^ +mkdir probe-main *$" 30 || { dump "$PANE"; die "missing next main"; }
+    for i in {1..100}; do
+      grep -q 'SubagentStop' "$D/order" && break
+      sleep 0.1
+    done
+    grep -q SubagentStop "$D/order" && ok "real child emitted SubagentStop" || no "missing child stop"
+    grep -E 'PermissionRequest|SubagentStop' "$D/order"
+    awk '/PermissionRequest child/{a=NR} /SubagentStop child/{b=NR} /PermissionRequest main/{c=NR}
+         END { exit !(a && a < b && b < c) }' "$D/order" || die "the child must stop before the main request"
+    sleep 1
+    if X display-message -p -t "$PANE" '#{@roost-dialogs}' | grep -q "$id" ||
+       [ -n "$(find "$ROOST_RECORD_DIR" -name "dialog.$id" -print -quit)" ]; then
+      no "stopped child is still open"
+    else
+      ok "stopped child retired its record and private file"
+    fi
+    check_command "$PANE" "$name" main
+    badge="$(X display-message -p -t "$PANE" '#{@roost-dialog}')"
+    if visible main && A --json --expect "${badge%% *}" "$PANE" --approve >"$D/result" 2>"$D/error"; then
+      for i in {1..100}; do
+        [ -d "$PROJ/probe-main" ] && break
+        sleep 0.1
+      done
+      if rmdir "$PROJ/probe-main"; then ok "main took its own public approval after the child stopped"; else no "missing main result"; fi
+    else
+      no "a stopped child blocked the public approval"
+    fi
+    [ ! -d "$PROJ/probe-child" ] && ok "denied child ran nothing" || no "child ran"
+    X kill-window -t "$PANE"
+  }
+  slow_approval
+  stopped_child
   boxes
   verify triple third TEAM main child third
   verify paired first PAIR first second

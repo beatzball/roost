@@ -195,7 +195,7 @@ assert_contains "$(pdialog)" " claude permission " "storage failure still record
 unknown "storage failure leaves the request unknown"
 reset
 main='{"tool_name":"Bash","tool_input":{"command":"mkdir main"}}'
-child='{"tool_name":"Bash","agent_id":"agent-x","tool_input":{"command":"mkdir child"}}'
+child='{"tool_name":"Bash","agent_id":"agentx1","tool_input":{"command":"mkdir child"}}'
 third='{"tool_name":"Bash","tool_input":{"command":"mkdir third"}}'
 pr "$main"
 pr "$child"
@@ -217,6 +217,54 @@ reset
 pr "$child"
 bash_box "mkdir child"
 refused subagent "a lone child has no board approval"
+child_file="$(request)"
+pr '{"tool_name":"Bash","agent_id":"agentx1","tool_input":{"command":"mkdir another"}}'
+other_file="$(request)"
+pr '{"tool_name":"Bash","agent_id":"agenty1","tool_input":{"command":"mkdir other"}}'
+sibling_file="$(request)"
+pr "$main"
+main_file="$(request)"
+hook --subagent-hook stop <<< '{"agent_type":"worker","agent_id":"agentx"}'
+refused multiple_requests "an unrelated stop cannot unblock the pane"
+owner="$(pdialog)"
+tmux -S "$s" set -p -t "$pane" @roost-answered "${owner%% *} 1234567890 approve program"
+bash_box "mkdir main"
+hook --subagent-hook stop <<< '{"agent_type":"worker","agent_id":"agentx1"}'
+[ ! -e "$child_file" ] && [ ! -e "$other_file" ]
+assert_true $? "one stop retires both requests and private files of that child"
+[ -f "$sibling_file" ] && [ -f "$main_file" ]
+assert_true $? "the other child and main keep their private files"
+assert_contains "$(opt @roost-answered)" "${owner%% *}" "a child stop keeps the main receipt"
+tmux -S "$s" set -pu -t "$pane" @roost-answered
+refused multiple_requests "another child still waits beside the main request"
+hook --subagent-hook stop <<< '{"agent_type":"worker","agent_id":"agenty1"}'
+dialog > "$sdir/next"
+assert_eq "$?" 0 "the remaining main request becomes readable immediately"
+[ ! -e "$sibling_file" ] && [ -f "$main_file" ]
+assert_true $? "the second stop retires only the second child"
+reset
+pr "$child"
+file="$(request)"
+hook error --stop-failure-hook <<< '{"agent_id":"agentx1","error":"api_error"}'
+gone "a child StopFailure also retires its only request"
+assert_eq "$(opt @roost-dialogs)" "" "no stopped child is left as the last member"
+pr '{"tool_name":"Bash","session_id":"new-session","tool_input":{"command":"mkdir new"}}'
+file="$(request)"
+hook --session-end-hook <<< '{"session_id":"previous-session","reason":"other"}'
+[ -f "$file" ]; assert_true $? "a stale SessionEnd keeps the current permission"
+hook --session-end-hook <<< '{"session_id":"new-session","agent_id":"agentx","reason":"other"}'
+[ -e "$file" ]; assert_true $? "a child sharing the session cannot end the parent"
+bash_box "mkdir new"
+dialog > "$sdir/board"
+assert_eq "$?" 0 "the owner can still see the active request after a stale end"
+python3 - "$sdir/board" <<'OWNER'
+import json, sys
+with open(sys.argv[1]) as raw:
+    assert not {"_actor", "_session", "_subagent"}.intersection(json.load(raw))
+OWNER
+assert_true $? "owner labels are private"
+hook --session-end-hook <<< '{"session_id":"new-session","reason":"prompt_input_exit"}'
+gone "SessionEnd retires a permission from the matching Claude session"
 reset
 pr "$main"
 pr '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?"}]}}'

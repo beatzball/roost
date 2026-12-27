@@ -4819,7 +4819,7 @@ EOF
         esac
         case "$cdrec" in "$published_fp "*) ;; ?*) confirmed=dialog; break ;; esac
         closed=0
-        if [ "$kept" = 1 ]; then
+        if [ "$kept" = 1 ] && [ "$legacy_screen" = 0 ]; then
           # A blank capture or an unrecognized footer cannot confirm a
           # question. Require a different measured box or the input prompt.
           if roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed >/dev/null; then closed=1; fi

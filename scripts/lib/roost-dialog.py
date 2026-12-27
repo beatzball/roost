@@ -4,6 +4,7 @@ Only the terminal capture travels on stdin. The pane options and arguments
 contain identifiers, never a tool input. Do not print diagnostics: even a
 decoder's exception can reproduce a line of the request.
 """
+import hashlib
 import json
 import os
 import re
@@ -99,12 +100,25 @@ def question(rows):
     return ("AskUserQuestion", rows[1][8:], text, opts[:-1])
 
 
+def running_or_idle(rows):
+    """M6: an input prompt with either no footer or the running hint."""
+    if rows and re.fullmatch(
+        r"  (?:⏸ manual mode on · )?esc to interrupt(?: · ← for agents)?", rows[-1]
+    ):
+        rows = rows[:-1]
+    return (len(rows) >= 3 and rows[-2].startswith(("❯\xa0", "❯ "))
+            and rule(rows[-3], "─") and rule(rows[-1], "─"))
+
+
 def visible(rows):
     # A missing header, a partially redrawn pane and copy mode give no
     # evidence. Accept only the final box, never an earlier prompt above it.
     # At 200 columns the transcript sidebar can open partway through
     # the turn. Its vertical divider follows every row of the active box.
-    start = max(i for i, row in enumerate(rows) if rule(row.split("│", 1)[0], "─"))
+    start = next((i for i in range(len(rows)-1, -1, -1)
+                  if rule(rows[i].split("│", 1)[0], "─")), None)
+    if start is None:
+        return
     width = len(rows[start].split("│", 1)[0])
     if rows[start][width:]:
         if not all(row[width:width+1] == "│" for row in rows[start:]):
@@ -165,7 +179,43 @@ def refuse(reason, mode):
     return 6
 
 
+def ended(directory, scope, members):
+    """Return just the tokens owned by the actor that definitely ended."""
+    event = json.load(sys.stdin)
+    if scope == "session":
+        if event.get("agent_id"):
+            return 6
+        field, owner = "_session", event.get("session_id")
+    elif scope == "agent":
+        field, owner = "_actor", event.get("agent_id")
+    else:
+        return 6
+    if not isinstance(owner, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", owner):
+        return 6
+    owner = hashlib.sha256(owner.encode("ascii")).hexdigest()
+    # A settings source may supply the same stop twice. Tokens are pane
+    # private and random. The hook removes only these keys in one CAS.
+    tokens = []
+    for entry in members.split("|"):
+        if not entry:
+            continue
+        public, _ = entry.rsplit(" ", 1)
+        try:
+            request = read(directory, public)
+        except (OSError, ValueError, KeyError, TypeError):
+            # One missing record should not strand a different, proven
+            # member. Leave the unreadable one alone for a lifecycle clear.
+            continue
+        if request["harness"] == "claude" and request.get(field) == owner:
+            tokens.append(request["fingerprint"])
+    if tokens:
+        print("|" + "|".join(tokens) + "|")
+    return 0
+
+
 def main(directory, latest, records, mode="json"):
+    if mode == "ended":
+        return ended(directory, latest, records)
     # The pane is not an address for an individual agent. A local key
     # can advance Claude's queue without any change to the hook records.
     if records and (records.count("|") != 1 or not records.endswith("|")):
@@ -186,12 +236,22 @@ def main(directory, latest, records, mode="json"):
         # The input line sits between two rules. A cropped choices list,
         # an empty pane and a redraw do not prove the key landed.
         # A clipped box can be drawn below a previous input line.
-        # Require the lower rule to be the final nonblank row.
-        if (len(rows) >= 3 and rows[-2].startswith(("❯\xa0", "❯ "))
-                and rule(rows[-3], "─") and rule(rows[-1], "─")):
+        # Only the measured running hint may follow the bottom rule.
+        if running_or_idle(rows):
             return 0
     box = visible(rows)
     if not box:
+        # M1/M2 predate this reader. Only answer knows their key maps.
+        # Old marker words in the transcript must never rescue a cropped
+        # current prompt or a sibling whose title lacks a full top rule.
+        if mode == "fingerprint" and rows:
+            footer = rows[-1].strip()
+            if (footer in ("Esc to cancel · Tab to amend",
+                           "Enter to select · ↑/↓ to navigate · Esc to cancel")
+                    and not any(" · from the " in row or re.search(r"\b\d+ of \d+\b", row)
+                                for row in rows)):
+                print("legacy")
+                return 0
         return 6
     if box[0] in ("subagent", "multiple_requests"):
         return refuse(box[0], mode)
@@ -202,6 +262,8 @@ def main(directory, latest, records, mode="json"):
         return 6
     request.pop("_cwd", None)
     request.pop("_subagent", None)
+    request.pop("_session", None)
+    request.pop("_actor", None)
     print(request["fingerprint"] if mode == "fingerprint" else json.dumps(request, separators=(",", ":")))
     return 0
 

@@ -915,11 +915,13 @@ roost_record_dialog_cleared() {
 }
 
 # PostToolUse is proof about one tool, not every permission on this pane.
+# The ending hooks instead carry a pipe-delimited set of exact tokens.
+# They may prune more than one row without dropping a live sibling.
 # Return 0 to keep blocked while another tool owns a request. Only fixed
 # words, numbers and hex checked below can reach the tmux command string.
 roost_record_tool_finished() {
   local sock="$1" pane="$2" snapshot="$3" tag="$4" row scan kept="" found="" last="" readback cond
-  local before="${snapshot#* }"
+  local before="${snapshot#* }" retired=""
   . "${BASH_SOURCE[0]%/*}/roost-answer.sh"
   scan="$before"
   while [ -n "$scan" ]; do
@@ -928,8 +930,9 @@ roost_record_tool_finished() {
     scan="${scan#*|}"
     roost_answer_dialog_parse "${row% *}" || return 0
     [[ "${row##* }" != *[!0123456789abcdef]* ]] || return 0
-    if [ "${row##* }" = "$tag" ] || [ "${row%% *}" = "$tag" ]; then
+    if [ "${row##* }" = "$tag" ] || [ "${row%% *}" = "$tag" ] || [[ "$tag" = *"|${row%% *}|"* ]]; then
       found="${row% *}"
+      retired="$retired$found|"
     else
       kept="$kept$row|"
       last="${row% *}"
@@ -938,7 +941,7 @@ roost_record_tool_finished() {
   [ -n "$found" ] || return 0
   # One remaining result follows the regular clear path. A concurrent
   # permission stamp invalidates this snapshot and keeps its own record.
-  if [ -z "$kept" ]; then
+  if [ -z "$kept" ] && [[ "$tag" != '|'* ]]; then
     # A delivered key can be confirmed before PostToolUse. Keep the
     # answered stamp and last token for retry protection, but retire its
     # membership before unlinking. The result hook still clears the badge.
@@ -950,8 +953,28 @@ roost_record_tool_finished() {
     return 0
   fi
   cond="#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-dialogs},$before}}"
+  # An ending can own the final row or several rows. Never expose a
+  # half-pruned inventory to the board. Unlink only after the exact
+  # inventory changed in the server and never clear another actor's badge.
+  local publish clear=""
+  if [ -n "$kept" ]; then
+    publish="set-option -p -t $pane @roost-dialogs '$kept' ; set-option -p -t $pane @roost-dialog '$last'"
+  else
+    publish="set-option -pu -t $pane @roost-dialogs ; set-option -pu -t $pane @roost-dialog"
+  fi
+  # An actor can stop after a sibling already received its one key. That
+  # receipt belongs to the sibling and still prevents a duplicate delivery.
+  if [ -z "$kept" ] || [[ "$tag" != '|'* ]]; then
+    clear=" ; set-option -pu -t $pane @roost-answered"
+  fi
   readback="$(tmux -S "$sock" if-shell -F -t "$pane" "$cond" \
-    "set-option -p -t $pane @roost-dialogs '$kept' ; set-option -p -t $pane @roost-dialog '$last' ; set-option -pu -t $pane @roost-answered ; display-message -p retired" "" 2>/dev/null || true)"
-  [ "$readback" != retired ] || roost_record_drop_dialog "${snapshot%% *}" "$pane" "$found"
+    "$publish$clear ; display-message -p retired" "" 2>/dev/null || true)"
+  if [ "$readback" = retired ]; then
+    roost_record_dialog_cleared "$pane" "${snapshot%% *} $retired"
+  elif [[ "$tag" = '|'* ]]; then
+    # A sibling can arrive or finish between the stop and the CAS.
+    # The hook retries only the original tokens on the new snapshot.
+    return 2
+  fi
   return 0
 }

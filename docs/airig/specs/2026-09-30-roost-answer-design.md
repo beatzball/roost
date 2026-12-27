@@ -378,6 +378,30 @@ rules or a different measured box does. A completed question carries the
 selected answers and annotations in addition to its original questions.
 Only the original questions and actor identify that result.
 
+#### Slow command and denied child, 2026-12-27, Claude Code 2.1.358
+
+With the private Messages server in `tests/live/dialog-overlap.sh`, I
+approved a 12-second Bash command. The input cursor was between two solid
+rules. Below the second rule Claude printed
+`⏸ manual mode on · esc to interrupt · ← for agents`. The first run
+timed out at 3 seconds even though the tool later created the directory.
+The reader accepts the running hint only below that complete input frame.
+A clipped question can leave the same frame in the scrollback above it.
+
+In a second window I pressed Escape on the background agent's permission.
+The observed order was child PermissionRequest, SubagentStop, main
+PermissionRequest. There was no child tool result. The main request
+appeared about five seconds after the stop. Before the fix the child token
+survived at that point. After the fix only the main token remained and
+`answer` approved its directory. The child directory never appeared.
+A StopFailure carrying the child's ID and a SessionEnd carrying the
+owning session ID also retire the corresponding open records.
+
+For kept requests M1 and M2 admit the old marker check in `answer` only.
+Use the same sample for layout, ownership and markers. After the key, the
+same pair of markers still visible gives no proof. An identified current
+box takes precedence even if the transcript quotes the older footers.
+
 ### Found on the way, outside this issue
 
 - **F1. On codex 0.157.1, a second codex pane badged the first pane**

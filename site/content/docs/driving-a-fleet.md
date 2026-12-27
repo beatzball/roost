@@ -823,8 +823,12 @@ The short description in the badge and the answer history have their own lifetim
 
 Roost deletes a request after it confirms an answer, sees the dialog end,
 or closes the pane. A second request or an unreadable screen keeps the
-first request private and available for the next check. Escape can fire no hook. In that
-case deletion waits until roost reads the decline in Claude’s transcript or
+first request private and available for the next check. A child stop or
+failure removes that child's pending requests. When Claude reports the
+session ended, roost removes requests from that session. The private files
+use hashes of the hook IDs for these checks.
+
+Escape can fire no hook. In that case deletion waits until roost reads the decline in Claude’s transcript or
 the next hook clears the dialog. A crash or missed close can leave a file
 behind. `roost forget TGT` deletes the pane’s record, including its request.
 Setting `ROOST_RECORD_DIR` to the empty string disables this storage.
@@ -1054,6 +1058,16 @@ Everything else is refused, and nothing is sent: any other Claude dialog (a `Web
 **An MCP form is refused by name.** When an MCP server asks you to fill in a form or confirm something, Claude's `Elicitation` hook records it: `dialog.kind` is `elicitation`, and `roost answer` exits `8` with *this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane*. A form's buttons have no numbers, and Enter submits whichever one is selected, which is **Accept** when the form opens. So answer it at the pane. On a Claude whose settings lack the `Elicitation` hook, the form is badged only by its `Notification`: `dialog` is `null`, and `roost answer` refuses it as a dialog it cannot name.
 
 Before it sends, it checks that the pane reads blocked, that the dialog is the one you named and not already answered, that the dialog is on the pane's screen, and that the pane is not in copy mode. It checks the visible request again under the pane lock and checks the badge and request set in the tmux command that sends the key. A local key can still change the screen in the brief interval between the last capture and delivery. Afterwards it waits up to 3 seconds to see the answer land: the agent goes back to work, a new dialog opens, Claude's transcript records the decline, or the dialog leaves the screen. `@roost-answer-timeout` changes the wait (1 to 30 seconds).
+
+A tool can keep running after approval. Claude's input prompt above the
+`esc to interrupt` line can confirm that the box closed. A clipped or
+unchanged question leaves the answer unconfirmed.
+
+On older Claude Code versions with `Esc to cancel` on the last line,
+`answer` can use the original marker check for one main request. Read
+the request at the pane and use the fingerprint from `status --json`.
+`dialog --json` still exits 6 on those layouts. A measured box with
+different input, an agent name or a queue position still refuses a key.
 
 ### It is a person's command
 

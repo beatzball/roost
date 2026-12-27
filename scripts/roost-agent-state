@@ -320,6 +320,32 @@ report_admit() {
   esac
 }
 
+# A denied permission need never produce a tool result. An agent ending
+# is proof about its own outstanding requests, even when its Start was
+# missed or the count overflowed. The stable snapshot and private ownership
+# fields are independent of the counting options and of the pane badge.
+end_dialogs_for() {
+  local roster retired tries boot
+  roster="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" \
+    '#{start_time}-#{pid} #{@roost-dialogs}' 2>/dev/null || true)"
+  [ -n "${roster#* }" ] && [ "$roster" != "${roster#* }" ] || return 0
+  . "$SELF_DIR/lib/roost-record.sh"
+  roost_record_root
+  roost_record_pane_dir "${roster%% *}" "$TMUX_PANE" || return 0
+  retired="$(printf '%s' "$2" | python3 -B "$SELF_DIR/lib/roost-dialog.py" \
+    "$ROOST_RECORD_PANE_DIR" "$1" "${roster#* }" ended 2>/dev/null)" || return 0
+  [ -n "$retired" ] || return 0
+  boot="${roster%% *}"
+  for tries in 1 2 3; do
+    roost_record_tool_finished "$sock" "$TMUX_PANE" "$roster" "$retired" && return 0
+    [ "$?" = 2 ] || return 0
+    roster="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" \
+      '#{start_time}-#{pid} #{@roost-dialogs}' 2>/dev/null || true)"
+    [ "${roster%% *}" = "$boot" ] || return 0
+  done
+  return 0
+}
+
 # A Claude SUBAGENT started or stopped (Phase 0 lane D of the fleet board).
 # Keep the count and the ids on the pane, in @roost-subagents and
 # @roost-subagent-ids, and EXIT: nothing below this block runs. Every branch
@@ -422,6 +448,7 @@ if isinstance(t, str) and t and isinstance(a, str) and 0 < len(a) <= 64 and all(
   fi
   case "$sid" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789]*) exit 0 ;; esac
   [ "${#sid}" -le 64 ] || exit 0
+  if [ "$op" = stop ]; then end_dialogs_for agent "$payload"; fi
   # One read, for the two decisions tmux cannot make in a format: how many ids
   # are listed (the cap), and whether the count is above that (the overflow
   # rule for a stop). Unset options read as empty, so a pane that has never
@@ -591,6 +618,14 @@ if [ "${1:-}" = "--session-end-hook" ]; then
   se_state="${cur%%|*}"; cur="${cur#*|}"
   se_since="${cur%%|*}"; cur="${cur#*|}"
   se_bg="${cur%%|*}"; se_own="${cur#*|}"
+  # A blocked main tool can also be interrupted by exiting Claude.
+  # Match only the session stamped on the request. Keep the held-turn
+  # protocol and badge untouched, including on an old process reporting late.
+  if [ "$se_state" = blocked ]; then
+    report_admit "$se_ppid" died
+    end_dialogs_for session "$payload"
+    exit 0
+  fi
   [ "$se_state" = working ] || exit 0
   case "$se_since" in ''|*[!0123456789]*) exit 0 ;; esac
   # Held for THIS stamp, with a count the hook wrote (digits, or `?`): the
@@ -1309,7 +1344,10 @@ sys.stdout.write("kind:" + (e if ok else ""))' 2>/dev/null || true)"
       else "" end' 2>/dev/null || true)"
   fi
   case "$kind" in
-    subagent) exit 0 ;;
+    subagent)
+      # A child can leave on StopFailure without the ordinary stop.
+      end_dialogs_for agent "$payload"
+      exit 0 ;;
     kind:*) kind="${kind#kind:}" ;;
     *) kind="" ;;
   esac
@@ -1527,6 +1565,11 @@ if directory and name_ok and isinstance(inp, dict) and harness in ("claude", "co
         request = dict(schema=1, command="dialog", fingerprint=fp, digest=digest,
                        harness=harness, kind=kind, tool_name=name, tool_input=inp,
                        complete=not form, _subagent=bool(actor), _cwd=d.get("cwd"))
+        # Ownership is for the lifecycle hooks only. Keep bounded digests
+        # in the private copy and strip them again before public output.
+        for attr, owner in (("_actor", actor), ("_session", d.get("session_id"))):
+            if isinstance(owner, str) and 0 < len(owner) <= 64:
+                request[attr] = hashlib.sha256(owner.encode("utf-8", "replace")).hexdigest()
         data = json.dumps(request, separators=(",", ":"))
         if len(data) + 1 > 262144:
             request.update(complete=False, tool_input=None)

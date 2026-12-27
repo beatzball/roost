@@ -312,7 +312,13 @@ roost_answer_send() {
 # including a second sample under the lock. The capture travels on stdin.
 roost_dialog_read() {
   local screen
-  screen="$(roost_target_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
+  # Check the legacy markers on the SAME sample as the owner, counter
+  # and measured-box checks. A second capture could describe a sibling.
+  if [ "${5:-json}" = fingerprint ]; then
+    screen="$6"
+  else
+    screen="$(roost_target_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
+  fi
   printf '%s\n' "$screen" | python3 -B "$ROOST_HOME/scripts/lib/roost-dialog.py" \
     "$2" "$3" "$4" "${5:-json}" 2>/dev/null
 }
@@ -321,14 +327,24 @@ roost_dialog_read() {
 # request reader. A missing member of a published set, on the other hand,
 # means we cannot rule out a second match.
 roost_answer_visible() {
-  local pane="$1" newest="$2" requests="$3" fp="$4" got
+  local pane="$1" newest="$2" requests="$3" fp="$4" got screen
+  legacy_screen=0
   if [ -z "$requests" ] && [ ! -f "${answer_dir:-}/dialog.$fp" ]; then
     roost_answer_legacy_marked "$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
     return
   fi
   [ -n "$answer_dir" ] || return 1
   [ -z "$(roost_target_tmux display-message -p -t "$pane" '#{@roost-dialog-admissions}#{@roost-dialog-writer}' 2>/dev/null)" ] || return 1
-  got="$(roost_dialog_read "$pane" "$answer_dir" "$newest" "$requests" fingerprint)" || return 1
+  screen="$(roost_target_tmux capture-pane -p -t "$pane" 2>/dev/null)" || return 1
+  got="$(roost_dialog_read "$pane" "$answer_dir" "$newest" "$requests" fingerprint "$screen")" || return 1
+  if [ "$got" = legacy ]; then
+    # The compatibility reader needs the same markers on both sides
+    # of the send. Select it only after the main-agent and inventory
+    # checks and only on the older footer, never on a measured mismatch.
+    legacy_screen=1
+    roost_answer_legacy_marked "$screen"
+    return
+  fi
   [ "${got%% *}" = "$fp" ]
 }
 

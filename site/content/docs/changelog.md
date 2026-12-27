@@ -33,6 +33,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `roost answer` confirms a slow approval when Claude returns to the
+  input line with a running footer. It also accepts the earlier Claude
+  markers for one main request. A stopped child releases its private
+  requests so the next main request can be answered (#387).
+
 - When several roost command panes exit at the same moment, each one now
   closes and gets its closed line in `roost events`. tmux could lose one of
   the exits, which left a dead, blank pane on screen and no line (#374).
