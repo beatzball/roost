@@ -9,6 +9,20 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `roost send --expect-session ID` checks the foreground agent before each
+  paste and key, including jobs under a shell. `--expect-turn N` checks the
+  recorded turn that ended, now exposed as `ended_turn` in `roost events`.
+  Session sends wait for an empty Claude Code, Codex or Pi editor and
+  require the pasted text at the cursor before Enter and an empty editor
+  afterwards. Tmux checks the cursor and pane size at Enter, so a question
+  that moves focus can stop the key. Codex accepts linked drafts and
+  recognizes an empty editor below links in the conversation.
+  LF and TAB travel inside one paste, including in recognized empty Claude
+  Code and Codex editors on tmux 3.4 through 3.6. Claude Code expands a
+  leading tab to four spaces. `--input-wait S`
+  bounds a draft wait. Either new session or input flag opts `--json` into
+  delivery reporting on success and failure (#386).
+
 - `roost dialog --json TGT` reads the full request behind a blocked pane,
   including question options. When several requests are open or a subagent
   owns the prompt, it reports the reason and `answer` refuses to send.

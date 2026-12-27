@@ -249,6 +249,11 @@ cat > "$work/shim/tmux" <<'SH'
 if [ "$1" = -S ] && [ "$2" = "$ROOST_TEST_SOCK" ] && [ "${3:-}" = if-shell ]; then
   case "${7:-}" in
     *"${AFTER_ACTION:-paste-buffer}"*)
+      if [ -n "${REFUSE_AND_MOVE:-}" ]; then
+        "$REAL_TMUX" -S "$2" set-option -pu -t "$5" @roost-id
+        echo refused
+        exit 0
+      fi
       if [ -n "${AFTER_DISPATCH:-}" ]; then
         "$REAL_TMUX" "$@" || exit $?
         exec /bin/bash -c "$AFTER_DISPATCH"
@@ -353,6 +358,15 @@ assert_eq "$rc" 8 'losing the stable ID just after dispatch preserves guarded ex
 wait_for screen_has "$p" 'Ask Codex'
 assert_eq "$(key_hex "$work/moving-id.keys")" "$(paste_hex 'guarded words')15" 'the original editor gets its paste and cleanup, without Enter'
 assert_file_absent "$work/moving-id" 'no prompt was submitted after the ID moved'
+
+# A known refusal on Enter and loss of the stable name leave the original
+# agent live. A cleanup C-u here could erase a draft under the new name.
+launch refusal ''
+moving_id="$(TMUX_PANE="$p" "$ROOST" whoami)" || exit 1
+confirmed="$(token "$moving_id")" || exit 1
+AFTER_ACTION=' Enter ;' REFUSE_AND_MOVE=1 PATH="$work/shim:$PATH" send_rc --agent-only "$confirmed" "$moving_id" inert
+assert_eq "$rc" 8 'a refused Enter and a lost stable ID are uncertain after paste'
+assert_eq "$(key_hex "$work/refusal.keys")" "$(paste_hex inert)" 'no C-u when a refusal also loses the stable ID'
 
 launch ordinary '' none
 T set-option -g @roost-send-enter-delay 0.1
