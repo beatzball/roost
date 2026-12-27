@@ -7,7 +7,19 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d /tmp/amx.XXXXXX)"
 s="$work/roost"
 T() { tmux -S "$s" "$@"; }
-trap 'T kill-server 2>/dev/null || true; rm -rf "$work"' EXIT
+# The hooks' background jobs can outlive the server and still append to the
+# log while rm empties the directory, so try again, and never let a leftover
+# directory fail a test that passed.
+cleanup() {
+  local i
+  T kill-server 2>/dev/null || true
+  for i in 1 2 3 4 5; do
+    rm -rf "$work" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  return 0
+}
+trap cleanup EXIT
 mkdir "$work/bin"
 cat > "$work/bin/roost" <<'SH'
 #!/bin/sh
@@ -45,7 +57,8 @@ while [ "$SECONDS" -lt "$end" ]; do
   sleep 0.05
 done
 T list-panes -a -F '#{pane_id}' > "$work/live"
-python3 - "$work" <<'PY'
+rc=0
+python3 - "$work" <<'PY' || rc=$?
 import collections
 import pathlib
 import sys
@@ -71,4 +84,4 @@ print(f"{sum(actual.values())} reconciles, {len(live)-1} panes left behind")
 assert live == ["%0"] and actual == expected, (live, expected - actual, actual - expected)
 assert saved == collections.Counter(row.split()[0] for row in expected), saved
 PY
-assert_eq "$?" 0 "burst exits reap every pane once with its own evidence and no kill difference"
+assert_eq "$rc" 0 "burst exits reap every pane once with its own evidence and no kill difference"
