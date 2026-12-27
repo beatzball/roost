@@ -58,7 +58,7 @@ fi
       [ "${#file}" = 50 ] && words="BLANK LEAD HEREDOC DESC $words"
     fi
     if [ -n "${SMOKE_WIDTH:-}" ]; then
-      words="TABSTART TABMID TRAIL SPACES ENDLF CRLF SOFT RUN"
+      words="TABSTART TABMID TRAIL SPACES ENDLF CRLF SOFT RUN URL PATHWORD TABWRAP EMOJI WIDE GAP SINGLE"
     fi
     case "$size" in
       80x24|80x30|100x20|120x32|200x50) ;;
@@ -255,7 +255,7 @@ if d["complete"] and d["tool_input"]["command"] == "mkdir probe-" + sys.argv[1]:
   # Reproduce M10 on each version, then exercise the public key path.
   boxes() {
     local word expect choice rc i size
-    echo "alpha" > "$PROJ/$file"
+    echo "alpha" > "$PROJ/answer-smoke-edit.txt"
     for word in LINES OVER BORDER BASH WRAP LONG EDIT WRITE ASK; do
       start "$word"
       if [ "$word" = EDIT ] || [ "$word" = OVER ]; then

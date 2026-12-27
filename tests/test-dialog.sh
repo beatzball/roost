@@ -97,6 +97,26 @@ for key, rows in shapes.items():
         assert not matches(visible(rows[:blank] + [" │"] + rows[blank:]), request), key
         inp["command"] = inp["command"].replace("\n", " ")
         assert not matches(visible(rows), request), key
+# Both copies of a wrapped filename must match, including punctuation.
+# Use an absolute hook path as in the live matrix, with a relative display.
+rows = shapes["80x24-WRITE-90"]
+name = "0" * 86 + ".txt"
+request = {"tool_name": "Write", "harness": "claude", "_cwd": "/tmp/project",
+           "tool_input": {"file_path": "/tmp/project/" + name}}
+assert matches(visible(rows), request)
+prompt = next(i for i, row in enumerate(rows) if row.startswith(" Do you want to create "))
+three = rows[:prompt+1] + [rows[prompt+1][:-5], " .txt?"] + rows[prompt+2:]
+assert not visible(three)
+assert not visible(rows[:2] + [" Warning", " Check the file"] + rows[4:])
+# If the terminal lost a space at the break, even two identical screen
+# copies cannot prove the path supplied by the hook.
+split = len(rows[prompt]) - len(" Do you want to create ")
+request["tool_input"]["file_path"] = name[:split] + " " + name[split:]
+assert not matches(visible(rows), request)
+request["tool_input"]["file_path"] = name + "?"
+punctuated = [row.replace(".txt", ".txt?") for row in rows]
+assert matches(visible(punctuated), request) and not matches(visible(rows), request)
+
 # Equal row counts and non-space characters can still hide a different
 # shell program. A soft wrap cannot replace a logical newline.
 rows = shapes["80x24-BLANK-50"]
@@ -110,7 +130,8 @@ for changed in ("mkdir applemkdir berry", "mkdir apple\nmkdir berry",
 with open(root + "/tests/live/claude-whitespace.json", encoding="utf-8") as captured:
     whitespace = json.load(captured)
 for size in ("80x24", "120x32"):
-    for word in ("TABSTART", "TABMID", "TRAIL", "SPACES", "ENDLF", "CRLF", "SOFT", "RUN"):
+    for word in ("TABSTART", "TABMID", "TRAIL", "SPACES", "ENDLF", "CRLF", "SOFT", "RUN",
+                 "URL", "PATHWORD", "TABWRAP", "EMOJI", "WIDE", "GAP", "SINGLE"):
         key = size + "-" + word
         sample = whitespace[key]
         if word == "CRLF":
@@ -122,15 +143,21 @@ for size in ("80x24", "120x32"):
         request["tool_input"]["command"] = command
         assert matches(visible(rows), request), key
         for i, row in enumerate(rows):
-            if row.startswith(" │"):
+            if row.startswith(" │") or row.startswith(" mkdir"):
                 assert not matches(visible(rows[:i] + rows[i+1:]), request), (key, i)
                 assert not matches(visible(rows[:i] + [" │"] + rows[i:]), request), (key, i)
                 assert not matches(visible(rows[:i] + [row + "x"] + rows[i+1:]), request), (key, i)
         # A tab has a measured stop. Neither a different indent nor an
         # extra space within a command can be explained by capture-pane.
-        if word in ("TABSTART", "TABMID", "SOFT", "RUN"):
-            altered = [row.replace("  ", " ", 1) if row.startswith(" │ ") else row for row in rows]
+        if word in ("TABSTART", "TABMID", "SOFT", "RUN", "TABWRAP", "EMOJI", "WIDE", "GAP", "SINGLE"):
+            altered = [row.replace("  ", " ", 1) if row.startswith((" │ ", " mkdir")) else row for row in rows]
             assert altered != rows and not matches(visible(altered), request), key
+        if word == "GAP":
+            # The first row has exactly two free cells. Only two spaces
+            # can have disappeared there, even with the same visible words.
+            for count in (3, 4, 6):
+                request["tool_input"]["command"] = command.replace("     ", " " * count)
+                assert not matches(visible(rows), request), (key, count)
         if word in ("SOFT", "RUN"):
             request["tool_input"]["command"] = command.replace(" berry", "berry")
             assert not matches(visible(rows), request), key

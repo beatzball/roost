@@ -1146,6 +1146,8 @@ design (§12) and none was seen; the first two cannot be reproduced on demand.
   M14 covers a filename split across two header rows and a question split
   across two rows. Longer questions, clipped names, missing command rows
   and wrapped Bash descriptions that cannot be matched in full are refused.
+  Claude can supply its own label on a single row without a gutter, so
+  roost skips that comparison and reports the Bash description from the hook.
   See M14 in `docs/airig/specs/2026-09-30-roost-answer-design.md` (#411, #412).
 
 ### On tmux 3.4 a C-locale client reads a tab as `_`

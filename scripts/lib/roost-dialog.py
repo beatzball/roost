@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import zlib
 
 
@@ -44,7 +45,15 @@ def bordered(rows):
         return [row[3:] for row in rows]
 
 
-def command_matches(command, rows):
+def columns(text):
+    # M14. Both 🍎 and 茶 used two cells before a tab. Python's
+    # expandtabs counts both as one character.
+    if text.isascii():
+        return len(text)
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+def command_matches(command, rows, width):
     # Every explicit LF needs another screen row. A soft wrap may split
     # one logical line across several rows, even in the middle of a word.
     # Never let a spare or missing blank row stand in for a wrap.
@@ -52,8 +61,13 @@ def command_matches(command, rows):
     for line in command.split("\n"):
         # M14. Claude expands tabs at eight-column stops from the start
         # of the command text. tmux drops final spaces, including a whole
-        # line of them. Soft wraps carry the spaces onto the next row.
-        remaining = line.expandtabs(8).rstrip(" ")
+        # line of them. Tab stops continue across soft wraps.
+        fields = line.split("\t")
+        # Each tab ends on a multiple of eight, so only the field since
+        # the previous tab contributes to the next stop.
+        for i in range(len(fields) - 1):
+            fields[i] += " " * (8 - columns(fields[i]) % 8)
+        remaining = "".join(fields).rstrip(" ")
         part = next(parts, None)
         if part is None:
             return False
@@ -61,6 +75,11 @@ def command_matches(command, rows):
             if not part or not remaining.startswith(part):
                 return False
             remaining = remaining[len(part):]
+            # A run can straddle the break. tmux loses exactly the
+            # spaces that filled this row. Require the rest on the next.
+            free = width - columns(part)
+            if free > 0 and remaining.startswith(" " * (free + 1)):
+                remaining = remaining[free:]
             part = next(parts, None)
     return next(parts, None) is None
 
@@ -111,12 +130,13 @@ def permission(rows):
         if len(body) == 1 and body[0].startswith(" "):
             command = [body[0][1:]]
         else:
-            # Claude wraps before the space and carries that space to the
-            # next line. Only remove the border here. Preserve the original
+            # Claude can wrap before a space and carry it to the next
+            # line. Only remove the border here. Preserve the original
             # shell whitespace in the private request and public JSON.
             command = bordered(body)
         if command and any(command) and not command[0].startswith("(value cannot be shown in full"):
-            return ("Bash", command, description)
+            # Three gutter cells and one right margin in the measured box.
+            return ("Bash", command, description, len(rows[top]) - 4)
         return
     # The filename has a gutter when it wraps. The question wraps without
     # one, either before the name or inside it. Require both copies in full.
@@ -203,7 +223,7 @@ def matches(box, request):
         description = box[2]
         if description is not None and " ".join(description) != inp.get("description"):
             return False
-        return command_matches(inp["command"], value)
+        return command_matches(inp["command"], value, box[3])
     if tool in ("Write", "Edit"):
         path = inp["file_path"]
         if path == value:
