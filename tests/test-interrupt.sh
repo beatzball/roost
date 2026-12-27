@@ -166,6 +166,7 @@ cat > "$work/shim/tmux" <<'SH2'
 case "$*" in
   *"send-keys -t $INTERRUPT_PANE Escape"*)
     case "${CHANGE:-}" in
+      shared) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_OTHER" @roost-session session ;;
       sync) "$INTERRUPT_TMUX" "$1" "$2" set-window-option -t "$INTERRUPT_PANE" synchronize-panes on ;;
       prompt) echo '{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}' >> "$INTERRUPT_LOG" ;;
       badge) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @agent_state idle ;;
@@ -184,13 +185,28 @@ export INTERRUPT_TTY="$tty" INTERRUPT_LOG="$tr"
 sibling="$(T split-window -hdP -F '#{pane_id}' -t "$p" "stty raw -echo; exec cat > '$work/sibling'")"
 T resize-window -t "$p" -x 401
 T resize-pane -t "$p" -x 200
+export INTERRUPT_OTHER="$sibling"
+T set -p -t "$sibling" @roost-harness claude
+T set -p -t "$sibling" @roost-agent-process "$(T show-options -pqv -t "$p" @roost-agent-process)"
+T set -p -t "$sibling" @roost-session session
+inspect true "same ID on another harness"
+T set -p -t "$sibling" @roost-harness codex
+inspect false shared
+assert_contains "$snapshot" '"reason":"shared_session"' "poll explains ambiguous session"
+refuse shared
+assert_contains "$out" '"reason":"shared_session"' "stop explains ambiguous session"
+T set -pu -t "$sibling" @roost-session
 T set-window-option -t "$p" synchronize-panes on
 inspect false synchronized
 refuse synchronized
 T set-window-option -t "$p" synchronize-panes off
-for change in sync prompt; do
+for change in sync shared prompt; do
   PATH="$work/shim:$PATH" CHANGE="$change" refuse "last gate $change"
   T set-window-option -t "$p" synchronize-panes off
+  if [ "$change" = shared ]; then
+    assert_contains "$out" '"reason":"shared_session"' "late second claim has its own reason"
+  fi
+  T set -pu -t "$sibling" @roost-session
 done
 cp "$work/start" "$tr"
 assert_eq "$(cat "$work/sibling")" "" "no broadcast to the sibling"

@@ -1118,10 +1118,13 @@ Claude supplies `promptId` and Codex supplies `turn_id`. A steering message
 that keeps the same ID joins the work Stop cancels, while a new ID makes
 the old Stop action stale.
 
-Roost sends one Escape to the foreground prompt you named. It can be
-thinking, streaming text or running tools. Roost checks the active editor
-even when the status line is hidden. It refuses a draft, a visible queue,
-a menu, an open question or approval, copy mode and synchronized panes.
+Roost checks the session and prompt ID again just before sending Escape.
+It refuses with `shared_session` if two live panes on this tmux server
+report the same harness session. The prompt can be thinking, streaming text
+or running tools. Roost checks the active editor even when Codex hides its
+status line. Claude must show `esc to interrupt`. Roost refuses a draft,
+a visible queue, a menu, an open question or approval, copy mode and
+synchronized panes.
 It also needs a readable local transcript, a verified foreground session
 and a running prompt with a native ID. If roost cannot verify the prompt,
 `--check` returns `ready: false` and `prompt: null`. Work that continues
@@ -1129,8 +1132,10 @@ only in the background has no foreground prompt to stop.
 
 A queue can appear after the last check, in which case Escape can stop a
 new turn: Claude runs the queued message and Codex puts it in the editor.
-Roost counts only an interruption recorded for the requested prompt as
-success and reports any other interrupted turn as unproved.
+Only a matching interruption record confirms success. Exit 4 means Escape
+went out without that confirmation. `turn_changed` means the reader saw a
+different prompt ID. `unproved` means the reader could not establish a
+matching stop before the deadline. Inspect the pane before taking another action.
 
 ## Answer a dialog from anywhere: `roost answer`
 
@@ -1461,7 +1466,7 @@ See [dialog privacy](#privacy-of-an-open-dialog) for retention.
 | 0 | `sent` | The harness recorded an interruption for the requested turn. |
 | 1, 2 | `none` | Check the arguments or target. |
 | 3 | `none` | Roost refused before sending a key. `queued` means a prompt is waiting in the harness. |
-| 4 | `sent` | Escape went out. Roost could not verify this turn stopped. |
+| 4 | `sent` | `turn_changed` means the prompt ID changed. `unproved` means a matching stop could not be verified. |
 | 5 | `maybe` | The acknowledgement or output was lost. |
 
 Check the pane after any uncertain result, including missing JSON.

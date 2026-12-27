@@ -73,11 +73,29 @@ roost_interrupt() {
   session_json="\"$expect_session\""
   harness="$GUARD_HARNESS"
   case "$harness" in claude|codex) ;; *) interrupt_result 3 none unsupported ;; esac
+  # Resumed clients can append to one native log. Even a verified
+  # foreground process cannot tell which pane admitted its last prompt.
+  # The session and harness are validated by the process guard above.
+  # Scan this server again in the same command queue as Escape, including
+  # panes in other sessions. Reject an empty scan or a missing target too.
+  local owner unique
+  owner="#{==:#{@roost-harness}/#{@roost-session},$harness/$expect_session}"
+  owner="#{&&:#{==:#{pane_dead},0},$owner}"
+  # display-message treats a literal %N as a time escape. Compare the
+  # validated numeric suffix in both formats so they evaluate identically.
+  unique="#{S:#{W:#{P:#{?#{m/r:^.${pane#%}$,#{pane_id}},a,#{?$owner,x,}}}}}"
+  unique="#{m/r:^a+$,$unique}"
+  case "$(t display-message -pt "$pane" "$unique")" in
+    1) ;;
+    0) interrupt_result 3 none shared_session ;;
+    *) interrupt_result 3 none changed ;;
+  esac
   # A dialog resume can change the badge clock while the same prompt
   # runs. Only the native transcript can distinguish it from a successor.
   badge="$(t show-options -pqv -t "$pane" @agent_since)" || interrupt_result 3 none badge
   [[ "$badge" =~ ^[0-9]+$ ]] || interrupt_result 3 none badge
   guard="#{==:#{@agent_state}/#{@agent_since},working/$badge}"
+  guard="#{&&:$guard,$unique}"
   for opt in roost-ended roost-ended-turn roost-dialog roost-dialogs roost-dialog-admissions roost-dialog-writer roost-background roost-blocked-on roost-stop-swallowed; do
     guard="#{&&:$guard,#{==:#{@$opt},}}"
   done
@@ -112,6 +130,12 @@ roost_interrupt() {
   roost_send_guard_action "$guard_token" "$pane" \
     "$action" \
     "$RW_STABLE_ID" "$RW_STABLE_BOOT" "$expect_session" "" 0 "$proof" "$guard" "$check" || rc=$?
+  if [ "$rc" = 7 ] || [ "$rc" = 12 ]; then
+    if [ "$(t display-message -pt "$pane" "$unique")" = 0 ]; then
+      interrupt_result 3 none shared_session
+    fi
+    interrupt_result 3 none changed
+  fi
   if [ "$inspect" = 1 ]; then
     [ "$rc" = 0 ] || interrupt_result 3 none changed
     prompt_json="\"$key\""
@@ -119,7 +143,6 @@ roost_interrupt() {
   fi
   case "$rc" in
     0) ;;
-    7|12) interrupt_result 3 none changed ;;
     8) interrupt_result 4 sent agent_changed ;;
     *) interrupt_result 5 maybe lost_ack ;;
   esac

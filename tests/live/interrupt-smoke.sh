@@ -46,6 +46,21 @@ class Local(BaseHTTPRequestHandler):
         prompts = re.findall(r"ROOST-HOLD-([a-zA-Z0-9-]+)", str(history))
         test = prompts[-1] if prompts and request.get("tools") else "ready"
         row = test.split("-")[0]
+        if (home / "manual.pending").exists() and len(history) > 1:
+            (home / "summary.waiting").touch()
+            for _ in range(200):
+                if (home / "summary.release").exists():
+                    break
+                time.sleep(.1)
+            test = row = "ready"
+        # A large synthetic usage report after the first tool forces automatic
+        # compaction. Let the summary finish, then hold the model continuation.
+        if (home / "auto.pending").exists():
+            if "resume-held-request" not in str(history) or not request.get("tools"):
+                test = row = "ready"
+            else:
+                test = (home / "auto.pending").read_text()
+                row = "continuation"
         # Hold B before the failure or tool request until the caller has
         # obtained its ID through the same read-only interface as a board.
         if row in ("error", "dialog"):
@@ -76,14 +91,16 @@ class Local(BaseHTTPRequestHandler):
         if claude:
             emit("message_start", message=dict(id="msg_" + str(time.time_ns()), type="message", role="assistant",
                  model="claude-haiku-4-5", content=[], stop_reason=None, stop_sequence=None,
-                 usage=dict(input_tokens=1, output_tokens=1)))
+                 usage=dict(input_tokens=999000 if row == "automatic" else 1, output_tokens=1)))
         else:
             emit("response.created", response=dict(id="resp_smoke", status="in_progress"))
         first = not any("tool_result" in str(item) or "function_call_output" in str(item) for item in history)
-        if first and row in ("dialog","shell","parallel","between","after","background","edit","task"):
+        if first and row in ("automatic","dialog","shell","parallel","between","after","background","edit","task"):
             for i in range(2 if row == "parallel" else 1):
                 key = "call_" + str(i)
                 cmd = "sleep 20" if row in ("shell","parallel","background") else "sleep 0.1"
+                if row == "automatic":
+                    cmd = "sleep 5"
                 if row == "dialog":
                     cmd = "printf approved > /tmp/roost-approval-" + home.name
                 if row == "edit":
@@ -101,16 +118,21 @@ class Local(BaseHTTPRequestHandler):
                     emit("response.output_item.done",item=dict(type="function_call",name="exec_command",
                          call_id=key,arguments=json.dumps(dict(cmd=cmd,yield_time_ms=100 if row=="background" else 30000))))
             if claude:
-                emit("message_delta",delta=dict(stop_reason="tool_use",stop_sequence=None),usage=dict(output_tokens=1))
+                usage = dict(output_tokens=1)
+                if row == "automatic":
+                    usage["input_tokens"] = 999000
+                    (home / "auto.pending").write_text(test)
+                emit("message_delta",delta=dict(stop_reason="tool_use",stop_sequence=None),usage=usage)
                 emit("message_stop")
             else:
                 emit("response.completed",response=dict(id="resp_smoke",status="completed",output=[]))
             mark("tool")
             return
-        if row not in ("thinking","between"):
+        if row not in ("thinking","between","cancel"):
             if claude:
                 emit("content_block_start", index=0, content_block=dict(type="text", text=""))
-                emit("content_block_delta", index=0, delta=dict(type="text_delta", text="still here"))
+                text = "resume-held-request" if (home / "auto.pending").exists() and row == "ready" else "still here"
+                emit("content_block_delta", index=0, delta=dict(type="text_delta", text=text))
             else:
                 emit("response.output_item.added",output_index=0,
                      item=dict(type="message",role="assistant",id="msg_1",content=[]))
@@ -229,6 +251,7 @@ submit() {
   local text="ROOST-HOLD-$test"
   case "$row" in
     title) text="$text please review the tests and explain what each result tells us about a long running command in this project" ;;
+    skill) text="/fixture $text" ;;
     link) text="$text describe https://example.org" ;;
   esac
   T send-keys -lt "$p" "$text"
@@ -257,13 +280,25 @@ assert d["ready"] and d["session"] == sys.argv[1] and d["prompt"]
 print(d["prompt"])' "$sid")" || fail "no running ID: $observation"
 }
 stop() { "$root/bin/roost" interrupt --json --expect-session "$sid" --expect-prompt "$prompt" "${stable:-$p}"; }
+rejected() {
+  local report code=0
+  [[ "$(check)" = *'"ready":false'* ]] || fail "check enabled $1"
+  report="$(stop)" || code=$?
+  [ "$code" = 3 ] && [[ "$report" = *'"delivery":"none"'* ]] || fail "$1 $report"
+  echo "  PASS: $test $1 refused $report"
+}
 run() {
   local h="$1" width="$2" height="$3" mode="$4" theme="$5" row="$6" cmd ready p="" sid tr rc out i
   local test="$row-$h-$mode-$width-$theme" stage=answer prompt stable=""
-  case "$row" in shell|parallel) stage=tool ;; esac
+  case "$row" in shell|parallel|automatic) stage=tool ;; esac
   case "$h" in
     claude)
       cmd="'$claude' --model haiku --permission-mode $mode --setting-sources local --settings '$work/settings.json'"
+      if [ "$row" = skill ]; then
+        mkdir -p "$work/.claude/skills/fixture"
+        printf '%s\n' --- 'name: fixture' 'description: A held model call' --- 'Evaluate this fixture: $ARGUMENTS' > "$work/.claude/skills/fixture/SKILL.md"
+        cmd="${cmd/--setting-sources local/--setting-sources user,project,local}"
+      fi
       ready='❯'
       python3 - "$work/.claude.json" "$theme" <<'PY'
 import json,sys
@@ -279,7 +314,8 @@ PY
       ready='›' ;;
   esac
   start
-  if [[ "$row" = resume || "$row" = compact || "$row" = stale || "$row" = dialog || "$row" = error ]]; then
+  if [[ "$row" = shared || "$row" = cancel || "$row" = finished || "$row" = resume ||
+        "$row" = compact || "$row" = stale || "$row" = dialog || "$row" = error ]]; then
     local next="$test"
     test="warm-$test"
     submit
@@ -337,8 +373,84 @@ PY
       [ "$rc" = 3 ] && [[ "$out" = *'"delivery":"none"'* ]] || fail "stale $out"
       echo "  PASS: $test old ID refused $out" ;;
   esac
+  if [ "$row" = automatic ]; then
+    current
+    # The request can reach the API before Claude flushes the boundary.
+    for ((i=0;i<160;i++)); do
+      [ -f "$work/$test.answer" ] && grep -q '"isCompactSummary":true' "$tr" && break
+      sleep .1
+    done
+    [ -f "$work/$test.answer" ] || fail "no continuation after summary"
+    [ -f "$work/auto.pending" ] && grep -q '"compact_boundary"' "$tr" || fail "no automatic boundary"
+    grep -q '"isCompactSummary":true' "$tr" || fail "no summary"
+    python3 - "$tr" "$prompt" <<'PY' || fail "automatic compact changed the ID"
+import json,sys
+summary = [r for r in map(json.loads, open(sys.argv[1])) if r.get("isCompactSummary")]
+assert summary[-1].get("promptId") == sys.argv[2]
+PY
+    rejected automatic-continuation
+    rm -f "$work/auto.pending"
+    T kill-window -t "$p"
+    return
+  fi
   current
   case "$row" in
+    shared)
+      # One file, two live clients, and a different held request in each.
+      local a="$p" saved="$test" session="$sid" peer
+      cmd="$cmd --resume '$sid'"
+      start
+      test="peer-$test"
+      submit
+      [ "$sid" = "$session" ] || fail "resume changed the session"
+      peer="$p"
+      for p in "$a" "$peer"; do
+        [[ "$(check)" = *'"reason":"shared_session"'* ]] || fail "check accepted competing writer"
+        rc=0
+        out="$(stop)" || rc=$?
+        [ "$rc" = 3 ] && [[ "$out" = *'"reason":"shared_session"'* ]] || fail "shared $out"
+        screen | grep -qi 'esc to interrupt' || fail "request was disturbed"
+      done
+      echo "  PASS: $saved both live writers refused"
+      T kill-window -t "$peer"
+      T kill-window -t "$a"
+      return ;;
+    cancel|finished)
+      T send-keys -t "$p" Escape
+      sleep 1
+      T send-keys -t "$p" C-u
+      sleep .5
+      rejected idle
+      if [ "$row" = cancel ]; then
+        T send-keys -lt "$p" '!sleep 6 && touch local-completed'
+        sleep .35
+        T send-keys -t "$p" Enter
+        sleep 1
+        screen | grep -q 'Running…' || fail "no local command"
+        rejected running-shell
+        for ((i=0;i<80;i++)); do [ ! -e "$work/local-completed" ] || break; sleep .1; done
+        [ -e "$work/local-completed" ] || fail "shell lost its completion"
+        rejected finished-shell
+      fi
+      touch "$work/manual.pending"
+      rm -f "$work/summary.release" "$work/summary.waiting"
+      T send-keys -lt "$p" /compact
+      sleep .4
+      T send-keys -t "$p" Enter
+      for ((i=0;i<120;i++)); do [ ! -f "$work/summary.waiting" ] || break; sleep .1; done
+      [ -f "$work/summary.waiting" ] || fail "summary did not start"
+      rejected compacting
+      touch "$work/summary.release"
+      for ((i=0;i<180;i++)); do
+        grep -q '"compact_boundary"' "$tr" && screen | grep -qi 'Compacted' && break
+        sleep .1
+      done
+      [ "$i" -lt 180 ] || fail "compaction never finished"
+      sleep .5
+      rm -f "$work/manual.pending"
+      rejected compacted
+      T kill-window -t "$p"
+      return ;;
     restore)
       local saved="$work/$h.shape" prior="$sid" old="$prompt"
       . "$root/scripts/lib/roost-pane-id.sh"
@@ -500,6 +612,11 @@ for h in ${HARNESS_LIST:-claude codex}; do
   done
   if [ -z "${CASES:-}" ]; then
     if [ "$h" = claude ]; then
+      run "$h" 120 32 "$primary" "$dark" skill
+      run "$h" 120 32 "$primary" "$dark" automatic
+      run "$h" 120 32 "$primary" "$dark" shared
+      run "$h" 120 32 "$primary" "$dark" cancel
+      run "$h" 120 32 "$primary" "$dark" finished
       run "$h" 120 32 "$primary" "$dark" dialog
       run "$h" 120 32 "$primary" "$dark" error
     fi

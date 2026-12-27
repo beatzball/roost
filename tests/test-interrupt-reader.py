@@ -33,6 +33,29 @@ class Turn(unittest.TestCase):
         self.append("user", uuid="marker", promptId=key, rowSource="harness",
                     message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
 
+    def test_compaction_closes_the_previous_admission(self):
+        for trigger in ("manual", "auto"):
+            self.prompt("B")
+            self.append("system", subtype="compact_boundary", compactMetadata={"trigger": trigger})
+            self.assertNotEqual(self.state()[0], "running")
+            self.append("user", promptId="B" if trigger == "auto" else "summary",
+                        isCompactSummary=True, message={"content": "continuation"})
+            self.assertNotEqual(self.state()[0], "running")
+        self.prompt("C")
+        self.assertEqual(self.state(), ("running", "C"))
+
+    def test_local_result_and_model_skill(self):
+        self.prompt("B")
+        for text in ("<bash-input>sleep 6</bash-input>", "<bash-stdout>done</bash-stdout>",
+                     "<command-name>/compact</command-name>", "<local-command-stdout>done</local-command-stdout>"):
+            self.append("user", rowSource="local", promptId="local", message={"content": text})
+            self.assertNotEqual(self.state()[0], "running")
+        self.append("user", origin={"kind": "human"}, turnOrigin="human", promptId="skill",
+                    message={"content": "<command-name>/fixture</command-name>"})
+        self.append("user", rowSource="local", promptId="skill", isMeta=True,
+                    message={"content": [{"type": "text", "text": "skill body"}]})
+        self.assertEqual(self.state(), ("running", "skill"))
+
     def test_missing_prompt_id_never_uses_uuid_or_predecessor(self):
         self.prompt("B")
         self.append("user", uuid="C", message={"content": "new"})

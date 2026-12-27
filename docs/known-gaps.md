@@ -17,8 +17,20 @@ Keep it short. When an entry is fixed, delete it.
 
 A turn can end or a prompt can enter the queue after the last editor sample,
 so one Escape may reach the next turn: Claude starts the waiting prompt and
-Codex moves it to the draft. A stop in a different turn returns `sent` with
-`turn_changed`, never a receipt for the requested one.
+Codex moves it to the draft. Exit 4 means `sent` without a matching
+receipt. The reader reports `turn_changed` when the observed ID changes and
+`unproved` when it cannot verify a matching interruption.
+
+The shared-session check can see only panes on the target tmux server, so
+a client writing the same transcript on another server can escape detection.
+
+Claude showed `esc to interrupt` in ten successive samples each before text,
+while streaming and during a shell tool at 80×24, 120×32 and 200×50.
+The idle editor lost the hint after a pre-text cancellation. Local shell
+work and manual compaction also showed the hint, so roost checks the
+running command and compaction display as well. Automatic compaction after a
+tool kept the original `promptId` on the summary. The boundary retires that
+ID for Stop until a new foreground submission appears.
 
 Measured 2026-12-27 on detached private tmux servers, with fresh homes,
 a 120 × 32 pane and loopback APIs holding a response open. Each trial sent

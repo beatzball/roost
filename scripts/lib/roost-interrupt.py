@@ -40,7 +40,7 @@ def composer(tmux, pane, harness):
             return "queued"
     # The spinner can vanish during streaming. Anchor to the actual empty
     # editor at the live cursor, then exclude overlays at its boundaries.
-    # No requirement on the contents of the mode or status line.
+    # The mode name and optional status line do not identify a prompt.
     if editor.composer_input(harness, lines, x, y, width) != "empty":
         return "screen"
     if harness == "codex":
@@ -48,8 +48,22 @@ def composer(tmux, pane, harness):
             return "screen"
         if "\x1b[1m›" not in lines[y].decode():
             return "screen"
-    elif not height - 5 <= y <= height - 2:
-        return "screen"
+    else:
+        if not height - 5 <= y <= height - 2:
+            return "screen"
+        # Claude can leave a working badge and no stop row after a manual
+        # pre-text Escape. The active footer distinguishes the idle editor.
+        # Both local commands below also offer Escape. Look only in the
+        # current activity block, bounded by the last submitted prompt.
+        if not any("esc to interrupt" in line.lower() for line in rows[y + 1:]):
+            return "screen"
+        for line in reversed(rows[:y]):
+            if line.startswith("❯ "):
+                if line.startswith(("❯ /compact", "❯ !")):
+                    return "screen"
+                break
+            if re.match(r"^⎿\s+Running…", line) or "Compacting conversation…" in line:
+                return "screen"
     # A modal surface may leave a copy of the editor visible. Only inspect
     # the UI immediately next to the prompt, never arbitrary earlier output.
     modal = re.compile(
@@ -107,7 +121,18 @@ def transcript(path, harness, session):
             else:
                 if row.get("isSidechain") or row.get("sessionId") != session:
                     continue
-                if kind == "user" and not row.get("isMeta"):
+                # Manual and automatic compaction both end the visible
+                # history. An automatic summary can even carry the old ID.
+                # A model-backed skill starts with a human command row and
+                # may then expand into local meta rows. Keep its prompt ID.
+                if kind == "system" and row.get("subtype") == "compact_boundary":
+                    turn, state = "", "ended"
+                    pending.clear()
+                    questions.clear()
+                elif kind == "user" and not row.get("isMeta"):
+                    if row.get("isCompactSummary") or row.get("rowSource") == "local":
+                        turn, state = "", "ended"
+                        continue
                     content = row["message"]["content"]
                     if isinstance(content, str):
                         turn = row.get("promptId") or ""
