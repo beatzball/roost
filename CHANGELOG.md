@@ -15,6 +15,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
   [neru](https://github.com/y3owk1n/neru) on macOS: it adds them to neru's own
   list. Using roost has the hotkey to bind.
 
+### Fixed
+
+- When several roost command panes exit at the same moment, each one now
+  closes and gets its closed line in `roost events`. tmux could lose one of
+  the exits, which left a dead, blank pane on screen and no line (#374).
+- One closed pane no longer gets two closed lines on systems whose `mkdir` is
+  the uutils one, such as Ubuntu 26.04 (#270).
+
 ## [0.20.0]
 
 A board can now tell a crash from a normal end, and a dead agent from a
