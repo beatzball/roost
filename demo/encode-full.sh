@@ -2,14 +2,21 @@
 # Encode the WHOLE flock recording for the two click-to-play blocks.
 #
 #   ./demo/record.sh flock        # a fresh take: demo/flock.mp4
-#   ./demo/encode-full.sh         # write site/public/demo/flock-full.{webm,mp4} and the poster
+#   ./demo/encode-full.sh         # write site/public/demo/flock-full.{webm,mp4}
 #
 # The sibling of cut-hero.sh, and the difference is the whole point: cut-hero.sh
 # picks four moments and stitches them into a fifteen-second autoplaying hero,
 # while this one keeps the take intact for the reader who wants to watch the
 # run happen. Two blocks use these files -- the homepage, below the fold, and
-# the Getting Started page -- and both point at the same three, so shipping
+# the Getting Started page -- and both point at the same two, so shipping
 # both costs one download, not two, and only after a click.
+#
+# No poster of its own. The take ends on the same frame as the hero, so both
+# blocks use the hero's flock-poster.webp, which cut-hero.sh writes. The poster
+# is the LAST frame, and it is not a spoiler to regret: it is the reviewed plan,
+# which is the thing worth clicking for. The first frame was tried and is an
+# almost-empty terminal -- 6 KB of near-black, which reads as a broken image
+# rather than an invitation.
 #
 # Written after the fact: the first copies of these files were encoded by hand
 # in a scratch directory, which left the site carrying three binaries nobody
@@ -36,21 +43,14 @@ ffmpeg -y -loglevel error -i "$SRC" -vf "fps=15,scale=1440:-2" -an \
   -c:v libx264 -crf 28 -preset slow -pix_fmt yuv420p -movflags +faststart \
   "$OUT/flock-full.mp4"
 
-# The poster is the LAST frame, matching the hero, and it is not a spoiler to
-# regret: it is the reviewed plan, which is the thing worth clicking for. The
-# first frame was tried and is an almost-empty terminal -- 6 KB of near-black,
-# which reads as a broken image rather than an invitation.
-ffmpeg -y -loglevel error -sseof -0.5 -i "$OUT/flock-full.mp4" -frames:v 1 -q:v 4 \
-  "$OUT/flock-full-poster.jpg"
-
-for f in "$OUT"/flock-full.webm "$OUT"/flock-full.mp4 "$OUT"/flock-full-poster.jpg; do
+for f in "$OUT"/flock-full.webm "$OUT"/flock-full.mp4; do
   # wc -c, not du: du counts disk blocks and overstated these by up to 16%.
   printf '%-40s %4d KB\n' "$f" "$(( $(wc -c < "$f") / 1024 ))"
 done
 
 # EXPECT `git status` TO SHOW THE WEBM CHANGED, AND ONLY THE WEBM. Re-running
-# this against the same take reproduces flock-full.mp4 and the poster byte for
-# byte -- identical sha256 -- while the WebM comes out the same 867392 bytes
+# this against the same take reproduces flock-full.mp4 byte for byte --
+# identical sha256 -- while the WebM comes out the same 867392 bytes
 # with different bytes inside. libvpx-vp9 with -row-mt is not deterministic
 # across runs; the encode is the same, the file is not. So a dirty WebM after a
 # re-run is the expected result and not a reason to go hunting, and `git

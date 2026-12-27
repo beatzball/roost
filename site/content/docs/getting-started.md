@@ -30,7 +30,7 @@ This is what a session looks like:
   <video
     width="1440"
     height="736"
-    poster="/demo/flock-full-poster.jpg"
+    poster="/demo/flock-poster.webp"
     controls
     muted
     playsinline

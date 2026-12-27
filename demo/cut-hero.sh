@@ -4,17 +4,46 @@
 #   ./demo/record.sh flock          # a fresh take: demo/flock.mp4
 #   ./demo/cut-hero.sh --sheet      # a one-frame-per-second contact sheet, to pick the cuts
 #   ./demo/cut-hero.sh              # write site/public/demo/flock-hero.{webm,mp4} and the poster
+#   ./demo/cut-hero.sh --poster     # only the poster, from the flock-hero.mp4 already there
 #
 # The hero is four cuts of one take, fifteen seconds in all: the switcher with
 # every agent working, codex researching, opencode reviewing, and the reviewed
 # plan opening in preen. Live agents never take the same time twice, so the
 # SEGMENTS below belong to the take they were picked from. After re-recording,
 # make a contact sheet, find the same four moments, and update them.
+#
+# Needs ffmpeg, and cwebp for the poster (brew install webp).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 SRC=demo/flock.mp4
 OUT=site/public/demo
+POSTER="$OUT/flock-poster.webp"
+
+# The poster is the hero's last frame: the reviewed plan. It is what a visitor
+# with reduced motion, or without JavaScript, sees instead of the video. The
+# full recording further down uses the same file, because its take ends on the
+# same frame: one download serves both. Each had its own JPEG until 2026-12-26,
+# and every homepage visit fetched the same picture twice (191 KB each).
+#
+# WebP at quality 75 is 113 KB, and closer to the video frame than the q86 JPEG
+# it replaced. ffmpeg writes the frame as a lossless PNG and cwebp encodes it,
+# because Homebrew's ffmpeg 9 is built without libwebp. Every current browser
+# shows a WebP poster.
+write_poster() {
+  command -v cwebp >/dev/null || { echo "cut-hero: no cwebp -- brew install webp" >&2; exit 1; }
+  local dir
+  dir=$(mktemp -d)
+  ffmpeg -y -loglevel error -sseof -0.5 -i "$OUT/flock-hero.mp4" -frames:v 1 -update 1 "$dir/last.png"
+  cwebp -quiet -q 75 -m 6 -sharp_yuv "$dir/last.png" -o "$POSTER"
+  rm -rf "$dir"
+}
+
+if [ "${1:-}" = --poster ]; then
+  write_poster
+  printf '%-40s %4d KB\n' "$POSTER" "$(( $(wc -c < "$POSTER") / 1024 ))"
+  exit 0
+fi
 
 # start:end, in seconds of $SRC. Picked from the 2026-09-16 take (52s).
 SEGMENTS=(
@@ -54,11 +83,9 @@ ffmpeg -y -loglevel error -i "$SRC" -filter_complex "$graph" -map "[v]" -an \
   -c:v libvpx-vp9 -crf 40 -b:v 0 -row-mt 1 "$OUT/flock-hero.webm"
 ffmpeg -y -loglevel error -i "$SRC" -filter_complex "$graph" -map "[v]" -an \
   -c:v libx264 -crf 28 -preset slow -pix_fmt yuv420p -movflags +faststart "$OUT/flock-hero.mp4"
-# The poster is the last frame: the reviewed plan. It is what a visitor with
-# reduced motion, or without JavaScript, sees instead of the video.
-ffmpeg -y -loglevel error -sseof -0.5 -i "$OUT/flock-hero.mp4" -frames:v 1 -q:v 4 "$OUT/flock-hero-poster.jpg"
+write_poster
 
-for f in "$OUT"/flock-hero.webm "$OUT"/flock-hero.mp4 "$OUT"/flock-hero-poster.jpg; do
+for f in "$OUT"/flock-hero.webm "$OUT"/flock-hero.mp4 "$POSTER"; do
   # wc -c, not du: du counts disk blocks and overstated these by up to 16%.
   printf '%-40s %4d KB\n' "$f" "$(( $(wc -c < "$f") / 1024 ))"
 done

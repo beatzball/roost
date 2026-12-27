@@ -142,7 +142,7 @@ test('hero recording loads nothing up front, stays still under reduced motion, p
 }) => {
   test.setTimeout(120_000);
 
-  for (const path of ['/demo/flock-hero.webm', '/demo/flock-hero.mp4', '/demo/flock-hero-poster.jpg']) {
+  for (const path of ['/demo/flock-hero.webm', '/demo/flock-hero.mp4', '/demo/flock-poster.webp']) {
     expect((await request.get(path)).status(), `Expected 200 for ${path}`).toBe(200);
   }
 
