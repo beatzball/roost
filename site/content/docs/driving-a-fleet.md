@@ -1098,6 +1098,31 @@ would land as a key and keep the agent from being resumed.
 | `14` | the harness is not on `PATH` |
 | `15` | the conversation's directory is gone; it is not resumed anywhere else |
 
+## Stop a running turn with `roost interrupt`
+
+Use the session ID and the running turn number you saw when you decided to
+stop the agent. Take the number from the working event in `roost events` or
+the `turn` that `roost send --json` returned for the prompt it started.
+
+```sh
+roost interrupt --expect-session "$session" --turn "$turn" %3
+```
+
+Roost sends one Escape. The pane must have a live foreground Claude Code
+or Codex session, a working badge, a numbered turn, a readable local
+transcript and a visible empty editor with the interrupt shortcut. A
+queued prompt, a draft, a pending question, a permission request, copy mode
+or background work can all prevent delivery. Codex can hide the shortcut
+while printing an answer. In that case use the pane, as you would for a
+small screen or an unrecognized editor. A working badge alone cannot identify
+the turn. An agent whose hooks never published its session or transcript
+path also needs a person at the pane.
+
+The turn can end between tmux's last check and the key reaching the editor.
+A background completion or a newly queued prompt can start another turn in
+that interval, and Escape can interrupt it. Roost checks which turn the
+harness recorded as interrupted and reports a different turn as unproved.
+
 ## Answer a dialog from anywhere: `roost answer`
 
 **roost never answers a dialog on its own.** No hook, no adapter and no other roost command sends a key into a dialog. `roost answer` does, once, when a person runs it.
@@ -1404,6 +1429,22 @@ missing files, a fingerprint or digest mismatch, a hook with only jq,
 an unfamiliar layout, and overlapping requests.
 Both the hook and the reader need Python 3 for this command.
 See [dialog privacy](#privacy-of-an-open-dialog) for retention.
+
+### `roost interrupt --json --expect-session ID --turn N TGT`
+
+`{"schema":1,"command":"interrupt","delivery":"sent","reason":"stopped"}`
+
+| Exit | Delivery | What the caller knows |
+| --- | --- | --- |
+| 0 | `sent` | The harness recorded an interruption for the requested turn. |
+| 1, 2 | `none` | Check the arguments or target. |
+| 3 | `none` | Roost refused before sending a key. `queued` means a prompt is waiting in the harness. |
+| 4 | `sent` | Escape went out. Roost could not verify this turn stopped. |
+| 5 | `maybe` | The acknowledgement or output was lost. |
+
+Check the pane after any uncertain result, including missing JSON.
+A second call for the same turn cannot send another Escape. Two Escapes
+can open history and divert the next message.
 
 ### `roost answer --json`
 

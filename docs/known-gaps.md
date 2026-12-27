@@ -13,6 +13,38 @@ Keep it short. When an entry is fixed, delete it.
 
 ## Live risks
 
+### One Escape at the end of a turn (#388)
+
+The turn can finish between the last check and Escape, and a background
+completion or a prompt queued in that interval can start the next turn.
+An interrupt record for that new turn gives `sent` with `turn_changed`,
+never proof for the requested turn.
+
+Measured 2026-12-27 on detached private tmux servers, with fresh homes,
+a 120 × 32 pane and loopback APIs holding a response open. Each trial sent
+one Escape unless explicitly marked double. Times below run from just
+before launching the tmux client to the first transcript read with the
+marker, sampled every 10 ms. They are single observations, including file
+flush and scheduling, not timeouts.
+
+| Input at the key | Claude Code 2.1.358 | Codex CLI 0.171.0 |
+| --- | --- | --- |
+| Empty editor, response held open | Interrupt record in 169 ms. Claude wrote a harness user row containing `[Request interrupted by user]`. | Interrupt record in 30 ms. Codex wrote `turn_aborted` with reason `interrupted` and the running turn ID. |
+| While visible text streamed | Escape stopped the stream (the same 169 ms sample). | 33 ms to the abort. With a visible text delta the working indicator disappeared, so the verb refuses that layout. |
+| Ordinary draft while working | Interrupted, draft survived. The interrupt hint had disappeared. | Interrupted, draft survived. The footer offered Tab to queue. |
+| One queued follow-up | Enter showed `Queued` and the up-arrow editor hint. Escape interrupted the first request and the queued one ran. | Tab added queued input rows above the editor. Escape interrupted and moved the queued text into the editor. |
+| Foreground command | Escape during Bash sleep gave the tool-use interruption marker. | The command result said “aborted by user” and the turn record appeared in 33 ms. |
+| Background command plus a live response | Escape left background shells listed. The interrupt record appeared in 121 ms. | Escape left the terminal listed. The interrupt record appeared in 34 ms. |
+| Just finished, empty editor or a plain draft | One Escape left the editor intact. The permissions footer stayed visible. The second key opened rewind at 200, 350 and 500 ms. At 800 ms, 1.2 s, 2 s and 15 s it left the editor in place. | One Escape preserved the draft. In an empty editor the edit-previous-message hint lasted at least 15 seconds. A second Escape even then opened transcript browsing. |
+| Guarded `roost send` immediately after one idle Escape | The fake API received the new message. | The rollout recorded the new message and the fake API received it. |
+
+Both editors kept plain text in these trials. Roost refuses a draft because
+the interrupt shortcut can disappear, and a menu or a queued message can
+change what the same key does. Claude's queue can run before a second
+capture. Codex can keep a dim, empty prompt while a queue waits above it.
+The smoke test holds real streams open and checks each receipt again after
+an upgrade. The screen and the transcript must both be recognizable.
+
 ### `roost save` and `roost restore` (placement only): what the shape rests on (#51, #191)
 
 Live risk, small. Part 1 of persistent sessions ships `save` and a `restore`

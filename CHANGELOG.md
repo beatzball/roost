@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- [`roost interrupt --expect-session ID --turn N TGT`](https://roosting.dev/docs/driving-a-fleet/#stop-a-running-turn-with-roost-interrupt)
+  sends one Escape to a running Claude Code or Codex turn. It refuses queued
+  prompts and reports success only after the harness records that turn's
+  interruption. `--json` reports delivery even when proof is missing (#388).
+
 - `roost send --expect-session ID` checks the foreground agent before each
   paste and key, including jobs under a shell. `--expect-turn N` checks the
   recorded turn that ended, now exposed as `ended_turn` in `roost events`.

@@ -59,6 +59,8 @@
 #                            record this pane's reply, for another agent's `roost read`. TEXT... is read from the command line; `-` (or `--stdin`, or no argument at all) reads the reply from STDIN instead. Use stdin for a reply of more than a few KB, and for any reply built from a file: Linux refuses a single argument of 131072 bytes or more, so the command-line form loses a long reply outright
 #   roost wait-done [--turn N] TGT [T]
 #                            block until TGT (one pane by ID, or every agent pane in a window) is done/idle. --turn N waits until TGT has recorded turn N — the number `roost send` printed — so the wait cannot be satisfied by the PREVIOUS turn's ✅. Give a stable ID or %N. Exit 6 when the turn ended ❓ asking — on a question to you; its reply is there to read, and the answer is a `roost send`
+#   roost interrupt [--json] --expect-session ID --turn N TGT
+#                            send Escape once to a measured running turn and verify the interrupt in its transcript
 #   roost dialog --json TGT   read the current private tool request. Check complete before answering
 #   roost answer [--json] [--force] [--expect FP] TGT --approve|--deny|--option N
 #                            a PERSON'S verb: answer the dialog TGT is blocked on, with one key, once. FP is the dialog's fingerprint from `status --json`; it is required to approve or pick an option, so the key cannot land on a newer dialog. Refuses a caller in an agent's pane unless --force (a guard against an accident, not a lock); a dialog roost has no measured keys for; a pane that shows no dialog. Exit 0 answered and seen to land, 6 nothing to answer, 7 a different dialog, 8 no measured keys, 9 called from an agent's pane, 10 the key was sent and not seen to land: do NOT answer again. roost never answers on its own
@@ -4434,6 +4436,10 @@ JSON
       esac
     fi
     exit 0
+    ;;
+  interrupt)
+    . "$ROOST_HOME/scripts/lib/roost-interrupt.sh"
+    roost_interrupt "${@:2}"
     ;;
   dialog)
     if [ "$#" != 3 ] || [ "$2" != --json ]; then
