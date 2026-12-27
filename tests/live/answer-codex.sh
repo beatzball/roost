@@ -165,8 +165,10 @@ box() {
     bare) flags="-c 'tui.status_line=[]'" ;;
   esac
   printf '%s' "$reason" > reason
-  pane="$(T new-window -P -F '#{pane_id}' -c "$D/proj" "exec '$root/shims/codex' $flags probe")"
+  # Hold startup until the opening geometry is set, even on a fast host.
+  pane="$(T new-window -P -F '#{pane_id}' -c "$D/proj" "tmux -S '$ROOST_SOCKET' wait-for sized && exec '$root/shims/codex' $flags probe")"
   T resize-window -t "$pane" -x "${size%x*}" -y "${size#*x}"
+  T wait-for -S sized
   wait_for "$pane" 'Press enter to confirm'
   if [ "$shape" = selected ]; then
     sleep .4
@@ -202,7 +204,7 @@ box() {
   fi
   echo "PASS: $size $shape $key $cursor -> $loc"
 }
-for size in 80x24 200x50; do
+for size in 80x24 100x20 200x50; do
   for shape in plain explanation long prefix multiline blank heredoc touch selected slow bare; do
     if ! box "$size" "$shape"; then
       echo "FAIL: $size $shape"
