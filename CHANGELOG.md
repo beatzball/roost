@@ -13,6 +13,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `roost dialog --json` checks the full command in the pane against the
   hook request. Both require a Codex TUI started through roost's shim.
 
+- [`roost interrupt --json --check TGT`](https://roosting.dev/docs/driving-a-fleet/#stop-a-running-turn-with-roost-interrupt)
+  reads the running prompt without sending a key. Pass its session and
+  prompt IDs to `roost interrupt --expect-session ID --expect-prompt ID TGT`
+  to send one Escape. Roost refuses a successor, a queue or a synchronized
+  pane. `--json` reports delivery even when proof is missing (#388).
+
 - `roost send --expect-session ID` checks the foreground agent before each
   paste and key, including jobs under a shell. `--expect-turn N` checks the
   recorded turn that ended, now exposed as `ended_turn` in `roost events`.
