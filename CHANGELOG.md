@@ -48,6 +48,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `roost dialog` and `roost answer` read Claude Code commands with blank
+  lines, wrapped Bash descriptions and wrapped filenames in Edit, Create
+  and Overwrite prompts. Both copies of the filename must match (#411, #412).
+
 - `roost send` and `roost answer` no longer stop with "could not make or write
   the send lock" when another sender drops its lock at that moment (#416).
 

@@ -1201,8 +1201,14 @@ design (§12) and none was seen; the first two cannot be reproduced on demand.
   says which it is; run it after every Claude Code upgrade.
 - **A wrapped dialog line.** The screen is read with wrapped lines joined
   (`capture-pane -J`), and the stand-in test checks a pane 10 columns wide,
-  where both marker lines wrap. A real Claude dialog in a narrow pane was not
-  driven.
+  where both marker lines wrap. M13 and M14 drove real Claude Code dialogs
+  at 80 and 100 columns. Below 80 columns the live key map is unmeasured.
+  M14 covers a filename split across two header rows and a question split
+  across two rows. Longer questions, clipped names, missing command rows
+  and wrapped Bash descriptions that cannot be matched in full are refused.
+  Claude can supply its own label on a single row without a gutter, so
+  roost skips that comparison and reports the Bash description from the hook.
+  See M14 in `docs/airig/specs/2026-09-30-roost-answer-design.md` (#411, #412).
 
 ### On tmux 3.4 a C-locale client reads a tab as `_`
 

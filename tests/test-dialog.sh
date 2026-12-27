@@ -40,22 +40,132 @@ assert changed != rows and not matches(visible(changed), request)
 for key in ("80x24-BASH", "80x30-BASH"):
     box = boxes[key]
     prompt = box.index(" Do you want to proceed?")
-    for index in (3, prompt - 1):
+    for index in (3, prompt - 1 if not box[prompt - 1] else prompt):
         # Deleting just one spacer, or adding one to the compact box,
         # produces a hybrid that was never measured.
         altered = box[:index] + (box[index+1:] if not box[index] else [""] + box[index:])
         assert not visible(altered), (key, index)
+    body = next(i for i, row in enumerate(box) if row == " mkdir answer-smoke-a1")
+    assert not visible(box[:body] + box[body+1:]), key
 for key in ("80x24-WRAP", "100x20-WRAP", "80x30-WRAP", "120x32-WRAP", "200x50-WRAP"):
     wrapped = boxes[key]
     assert matches(visible(wrapped), request), key
     for i, row in enumerate(wrapped):
         if row.startswith(" │ "):
             assert not matches(visible(wrapped[:i] + wrapped[i+1:]), request), (key, i)
-assert not matches(visible(rows + ["❯ quoted above"]), request)
+composer = [rows[0], "❯", rows[0], "  ? for shortcuts"]
+assert not visible(rows + composer)
+assert matches(visible(boxes["80x24-BASH"] + rows), request)
+assert visible(rows + boxes["80x24-BASH"]) == visible(boxes["80x24-BASH"])
+assert not matches(visible(rows + boxes["80x24-BASH"]), request)
 assert visible([rows[0], rows[1] + "  1 of 2"] + rows[2:]) == ("multiple_requests",)
 assert visible([rows[0], rows[1] + " · from the helper"] + rows[2:]) == ("subagent",)
+
+# M14. The same command and filename must survive a resize in either direction.
+with open(root + "/tests/live/claude-shapes.json", encoding="utf-8") as captures:
+    shapes = json.load(captures)
+assert len(shapes) == 60
+commands = {"BLANK": "mkdir apple\n\nmkdir berry", "LEAD": "\nmkdir apple",
+            "HEREDOC": "cat > fruit <<'EOF'\napple\n\nberry\nEOF", "DESC": "mkdir apple"}
+for key, rows in shapes.items():
+    _, word, length = key.split("-")[:3]
+    if word in commands:
+        inp = {"command": commands[word]}
+        if word == "DESC":
+            inp["description"] = "Make " + "some " * 17 + "test files"
+        tool = "Bash"
+    else:
+        inp = {"file_path": "0" * (int(length)-4) + ".txt"}
+        tool = "Edit" if word == "EDIT" else "Write"
+    request = {"tool_name": tool, "tool_input": inp, "harness": "claude"}
+    assert matches(visible(rows), request), key
+    for i, row in enumerate(rows):
+        if row.startswith(" │") or "000000" in row:
+            assert not matches(visible(rows[:i] + rows[i+1:]), request), (key, i)
+            changed = rows[:i] + [row + "x"] + rows[i+1:]
+            assert not matches(visible(changed), request), (key, i)
+    if word == "DESC":
+        assert len(inp["description"]) == 100
+        inp["description"] = inp["description"].replace("some ", "", 1)
+        assert not matches(visible(rows), request), key
+    if word not in commands:
+        # Both displayed copies can agree on the same wrong suffix.
+        other = [row.replace(".txt", ".log") for row in rows]
+        assert visible(other) and not matches(visible(other), request), key
+    if word in ("BLANK", "LEAD", "HEREDOC"):
+        blank = rows.index(" │")
+        assert not matches(visible(rows[:blank] + [" │"] + rows[blank:]), request), key
+        inp["command"] = inp["command"].replace("\n", " ")
+        assert not matches(visible(rows), request), key
+# Both copies of a wrapped filename must match, including punctuation.
+# Use an absolute hook path as in the live matrix, with a relative display.
+rows = shapes["80x24-WRITE-90"]
+name = "0" * 86 + ".txt"
+request = {"tool_name": "Write", "harness": "claude", "_cwd": "/tmp/project",
+           "tool_input": {"file_path": "/tmp/project/" + name}}
+assert matches(visible(rows), request)
+prompt = next(i for i, row in enumerate(rows) if row.startswith(" Do you want to create "))
+three = rows[:prompt+1] + [rows[prompt+1][:-5], " .txt?"] + rows[prompt+2:]
+assert not visible(three)
+assert not visible(rows[:2] + [" Warning", " Check the file"] + rows[4:])
+# If the terminal lost a space at the break, even two identical screen
+# copies cannot prove the path supplied by the hook.
+split = len(rows[prompt]) - len(" Do you want to create ")
+request["tool_input"]["file_path"] = name[:split] + " " + name[split:]
+assert not matches(visible(rows), request)
+request["tool_input"]["file_path"] = name + "?"
+punctuated = [row.replace(".txt", ".txt?") for row in rows]
+assert matches(visible(punctuated), request) and not matches(visible(rows), request)
+
+# Equal row counts and non-space characters can still hide a different
+# shell program. A soft wrap cannot replace a logical newline.
+rows = shapes["80x24-BLANK-50"]
+request = {"tool_name": "Bash", "harness": "claude", "tool_input": {}}
+for changed in ("mkdir applemkdir berry", "mkdir apple\nmkdir berry",
+                "mkdir apple\n\nmkdirberry", "mkdir apple\nmkdir\nberry"):
+    request["tool_input"]["command"] = changed
+    assert not matches(visible(rows), request), changed
+
+# The hook sees the original whitespace even where the terminal loses it.
+with open(root + "/tests/live/claude-whitespace.json", encoding="utf-8") as captured:
+    whitespace = json.load(captured)
+for size in ("80x24", "120x32"):
+    for word in ("TABSTART", "TABMID", "TRAIL", "SPACES", "ENDLF", "CRLF", "SOFT", "RUN",
+                 "URL", "PATHWORD", "TABWRAP", "EMOJI", "WIDE", "GAP", "SINGLE"):
+        key = size + "-" + word
+        sample = whitespace[key]
+        if word == "CRLF":
+            # Claude rejected the tool input before the permission hook.
+            assert "InputValidationError" in sample["error"] and "rows" not in sample
+            continue
+        rows = sample["rows"]
+        command = sample["command"]
+        request["tool_input"]["command"] = command
+        assert matches(visible(rows), request), key
+        for i, row in enumerate(rows):
+            if row.startswith(" │") or row.startswith(" mkdir"):
+                assert not matches(visible(rows[:i] + rows[i+1:]), request), (key, i)
+                assert not matches(visible(rows[:i] + [" │"] + rows[i:]), request), (key, i)
+                assert not matches(visible(rows[:i] + [row + "x"] + rows[i+1:]), request), (key, i)
+        # A tab has a measured stop. Neither a different indent nor an
+        # extra space within a command can be explained by capture-pane.
+        if word in ("TABSTART", "TABMID", "SOFT", "RUN", "TABWRAP", "EMOJI", "WIDE", "GAP", "SINGLE"):
+            altered = [row.replace("  ", " ", 1) if row.startswith((" │ ", " mkdir")) else row for row in rows]
+            assert altered != rows and not matches(visible(altered), request), key
+        if word == "GAP":
+            # The first row has exactly two free cells. Only two spaces
+            # can have disappeared there, even with the same visible words.
+            for count in (3, 4, 6):
+                request["tool_input"]["command"] = command.replace("     ", " " * count)
+                assert not matches(visible(rows), request), (key, count)
+        if word in ("SOFT", "RUN"):
+            request["tool_input"]["command"] = command.replace(" berry", "berry")
+            assert not matches(visible(rows), request), key
+        if word == "TRAIL":
+            request["tool_input"]["command"] = command.replace("  \n", "\r\n")
+            assert not matches(visible(rows), request), key
 PY
-assert_true $? "M13: full and compact boxes, clipped rows and foreign titles"
+assert_true $? "M13 and M14: complete permission boxes, blank lines, wraps and resizes"
 
 # Every home a hook or adapter could reach, at a canary nothing may write to
 # (the shape of tests/test-install.sh). Only the test record root is writable by the hook.
