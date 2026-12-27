@@ -25,6 +25,7 @@
 #   user    message.content = [text "[Request interrupted by user for tool use]"]
 #   system  subtype "turn_duration"
 #
+# Claude Code 2.1.358 omits the final system record (#400). Both endings are
 # followed only by records that carry no conversation (see SKIP below).
 #
 # --- the rules, and each is fail-closed --------------------------------------
@@ -41,9 +42,9 @@
 #      clears nothing.
 #   3. The transcript is a readable regular file, and a JSON reader exists.
 #   4. Walking the transcript BACKWARDS from its last line, skipping only the
-#      record types named in SKIP, the first three records are exactly the
-#      three above, in that order, and each has a timestamp no older than
-#      @agent_since. An unknown record type, a line that is not a JSON object,
+#      record types named in SKIP, the newest records must match the sequence
+#      above (with or without the final duration). Each timestamp must be at
+#      least @agent_since. An unknown record type, a line that is not a JSON object,
 #      a missing timestamp or any other record first: cannot tell, stay
 #      blocked.
 #   5. The clear itself is a compare-and-clear: tmux re-checks the state and
@@ -76,7 +77,7 @@
 # --- what can break it -------------------------------------------------------
 #
 # The transcript format is Claude's, not a published contract. If an upgrade
-# changes the three records, rule 4 stops matching and recovery silently stops
+# changes the decline records, rule 4 stops matching and recovery silently stops
 # — fail closed, the pre-#38 behaviour. tests/live/claude-decline-smoke.sh
 # drives a real Claude and fails loudly when that happens; run it after every
 # Claude Code upgrade.
@@ -112,11 +113,12 @@ import sys
 from datetime import datetime, timezone
 
 # Records that carry no conversation. Each was observed in a real transcript
-# AFTER a decline or between its records (Claude Code 2.1.270). Anything not
+# AFTER a decline or between its records (Claude Code 2.1.270 and 2.1.358). Anything not
 # named here is not skipped: an unknown type means "cannot tell".
 SKIP = {
     "last-prompt", "ai-title", "mode", "permission-mode", "atis-latch",
     "bridge-session", "attachment", "file-history-snapshot",
+    "api-request-route", "cost-state",
 }
 INTERRUPT = "[Request interrupted by user for tool use]"
 REJECT = "The user doesn't want to proceed with this tool use."
@@ -165,7 +167,8 @@ def main():
         lines = fh.read().split(b"\n")
     if start > 0:
         lines = lines[1:]      # a seek lands mid-line; that line is not a record
-    want = [is_turn_end, is_interrupt, is_rejection]
+    want = [is_interrupt, is_rejection]
+    allow_duration = True
     for raw in reversed(lines):
         if not raw.strip():
             continue
@@ -175,7 +178,13 @@ def main():
         if rec.get("type") in SKIP:
             continue
         t = stamp(rec)
-        if not want[0](rec) or t is None or t < since:
+        if t is None or t < since:
+            return 1
+        if allow_duration:
+            allow_duration = False
+            if is_turn_end(rec):
+                continue
+        if not want[0](rec):
             return 1
         want.pop(0)
         if not want:
@@ -203,7 +212,8 @@ roost_claude_declined_jq() {
   tail -c "$ROOST_UNBLOCK_TAIL_BYTES" "$1" 2>/dev/null | jq -R -s -e \
     --argjson since "$2" --argjson cut "$cut" '
     def skip: ["last-prompt","ai-title","mode","permission-mode","atis-latch",
-               "bridge-session","attachment","file-history-snapshot"];
+               "bridge-session","attachment","file-history-snapshot",
+               "api-request-route","cost-state"];
     def stamp: try (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null;
     def recent: type == "object" and (stamp | type) == "number" and stamp >= $since;
     [ split("\n") | (if $cut == 1 then .[1:] else . end)[]
@@ -211,16 +221,18 @@ roost_claude_declined_jq() {
       | (try fromjson catch "not json") ]
     | reverse
     | map(select((type == "object" and ((.type | tostring) as $t | skip | index($t))) | not))
-    | .[0:3] as $r
-    | ($r | length) == 3
-      and ($r | all(.[]; recent))
-      and ($r[0].type == "system" and $r[0].subtype == "turn_duration")
-      and ($r[1].type == "user"
-           and $r[1].message.content == [{"type": "text", "text": "[Request interrupted by user for tool use]"}])
-      and ($r[2].type == "user" and $r[2].toolDenialKind == "user-rejected"
-           and ($r[2].message.content | type) == "array"
-           and ($r[2].message.content | length) > 0
-           and ($r[2].message.content | all(.[];
+    | (if (.[0] | type) == "object" and .[0].type == "system"
+          and .[0].subtype == "turn_duration" then 1 else 0 end) as $offset
+    | .[$offset:$offset+2] as $pair
+    | ($offset == 0 or (.[0] | recent))
+      and ($pair | length) == 2
+      and ($pair | all(.[]; recent))
+      and ($pair[0].type == "user"
+           and $pair[0].message.content == [{"type": "text", "text": "[Request interrupted by user for tool use]"}])
+      and ($pair[1].type == "user" and $pair[1].toolDenialKind == "user-rejected"
+           and ($pair[1].message.content | type) == "array"
+           and ($pair[1].message.content | length) > 0
+           and ($pair[1].message.content | all(.[];
                  type == "object" and .type == "tool_result"
                  and (.content | type) == "string"
                  and (.content | startswith("The user doesn'"'"'t want to proceed with this tool use.")))))
@@ -415,8 +427,9 @@ roost_unblock_pane() {
 #                user       message.content = [text "[Request interrupted by user
 #                           for tool use]"]
 #
-# and, unlike the declined dialog above, NO `system turn_duration` after
-# either. The decline's three records on a blocked pane are the reader above;
+# and, unlike the older declined dialog above, NO `system turn_duration` after
+# either. On 2.1.358 the mid-tool pair also ends a decline. The blocked
+# badge selects the decline reader above (including the old three records);
 # these two pairs on a WORKING pane are this one. Same rules, same reasons:
 #
 #   1. The pane reads `working` at PANE scope. A blocked pane is a dialog, and
@@ -476,7 +489,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-# The same SKIP set as the decline reader, for the same reason: a type not
+# The original 2.1.270 SKIP set from the decline reader, for the same reason: a type not
 # named here is not skipped, and an unknown type means "cannot tell".
 SKIP = {
     "last-prompt", "ai-title", "mode", "permission-mode", "atis-latch",
