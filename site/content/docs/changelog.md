@@ -33,6 +33,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On Claude Code 2.1.358, `roost answer --deny` confirms the denial and
+  exits 0. A local No or Escape also clears the blocked badge when roost
+  reads the transcript (#400).
+
 - `roost answer` confirms a slow approval when Claude returns to the
   input line with a running footer. It also accepts the earlier Claude
   markers for one main request. A stopped child releases its private

@@ -14,10 +14,10 @@
 #
 # followed only by untimestamped metadata records. The Notification hook now
 # records that path beside its stamp, and `send`, `read` and `wait-done` read
-# the transcript on demand and clear the badge only when those three records
+# the transcript on demand and clear the badge only when those three records (two on 2.1.358)
 # are the newest conversation records AND are no older than the stamp.
 #
-# THE FIXTURES ARE REAL CAPTURES, TRIMMED BUT NOT EDITED
+# THE #38 FIXTURES ARE REAL CAPTURES, TRIMMED BUT NOT EDITED
 # (tests/fixtures/claude-transcript-*.jsonl). Each is a run of whole lines
 # copied in order from a live transcript, starting at the transcript's line 17.
 # Lines were DROPPED, never changed, and only for one reason: they carry an
@@ -96,8 +96,37 @@ stamp() {
 . "$HERE/scripts/lib/roost-unblock.sh"
 engines="py"
 command -v jq >/dev/null 2>&1 && engines="py jq"
+# Claude Code 2.1.358, Escape on Bash (#400). Keep the conversation fields
+# verbatim. Omit session data, the attachment and metadata payloads.
+cat > "$work/current.jsonl" <<'JSONL'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.","is_error":true,"tool_use_id":"toolu_roostanswer0000000001"}]},"timestamp":"2026-12-27T15:08:08.242Z","toolDenialKind":"user-rejected","version":"2.1.358"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"timestamp":"2026-12-27T15:08:08.242Z","version":"2.1.358"}
+{"type":"last-prompt"}
+{"type":"mode"}
+{"type":"permission-mode"}
+{"type":"atis-latch"}
+{"type":"api-request-route"}
+{"type":"cost-state"}
+JSONL
+current_since=1798384088
+head -n 2 "$work/current.jsonl" > "$work/pair"
+sed '1s/"timestamp"/"missing"/' "$work/current.jsonl" > "$work/no-time"
+sed '2s/"timestamp"/"missing"/' "$work/current.jsonl" > "$work/no-interrupt-time"
+head -n 1 "$work/current.jsonl" > "$work/rejection-only"
+tail -n +2 "$work/current.jsonl" > "$work/interrupt-only"
+sed '1s/user-rejected/other/' "$work/current.jsonl" > "$work/wrong-kind"
+sed '2s/Request interrupted/Other/' "$work/current.jsonl" > "$work/wrong-text"
+cp "$work/current.jsonl" "$work/new-request"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >> "$work/new-request"
+
 for e in $engines; do
   fn="roost_claude_declined_$e"
+  "$fn" "$work/current.jsonl" "$current_since"; assert_eq "$?" 0 "$e: 2.1.358 ends at the interrupt"
+  "$fn" "$work/current.jsonl" "$((current_since + 1))"; assert_eq "$?" 1 "$e: earlier denial stays refused"
+  "$fn" "$work/pair" "$current_since"; assert_eq "$?" 0 "$e: the pair alone ends the turn"
+  for bad in no-time no-interrupt-time rejection-only interrupt-only wrong-kind wrong-text new-request; do
+    "$fn" "$work/$bad" "$current_since"; assert_eq "$?" 1 "$e: keep blocked for $bad"
+  done
   "$fn" "$work/no.jsonl" "$NO_SINCE"; assert_eq "$?" "0" "$e: a real No is read as declined"
   "$fn" "$work/esc.jsonl" "$ESC_SINCE"; assert_eq "$?" "0" "$e: a real Esc is read as declined"
   "$fn" "$work/no.jsonl" "$NO_DECLINE_SECOND"; assert_eq "$?" "0" "$e: a decline in the stamp's own second counts"
