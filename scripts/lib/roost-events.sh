@@ -990,6 +990,12 @@ roost_events__reconcile() {
     fi
     roost_events_line "$(date +%s)" "$boot" "$pane" "$window" "$session" \
       closed "$from" "" "" "$why" "$exit_evidence" || continue
+    # With the pane gone there can be no next dialog on this boot and
+    # pane number. A kill outside roost gets no final harness hook.
+    roost_record_root
+    if roost_record_pane_dir "$boot" "$pane"; then
+      rm -f "$ROOST_RECORD_PANE_DIR"/dialog.???????????? 2>/dev/null || true
+    fi
     roost_events_write "$ROOST_EVENTS_LINE" nocreate
     rm -f "$whyf" "$whyf.seen" "$whyf.exit" 2>/dev/null
   done <<EOF

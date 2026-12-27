@@ -54,7 +54,7 @@
 # live -L roost server is never contacted. Every `roost answer` runs with
 # TMUX and TMUX_PANE removed, the way a person's own terminal calls it.
 set -u
-HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROJ="${ROOST_LIVE_CLAUDE_DIR:-/tmp/roost-claude-decline-smoke}"
 MODEL="${ROOST_LIVE_CLAUDE_MODEL:-haiku}"
 
@@ -132,13 +132,41 @@ trap 'tmux -S "$S" kill-server 2>/dev/null; [ -n "$FAKE_PID" ] && kill "$FAKE_PI
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["hooks"]["PermissionRequest"]' "$D/settings.json" 2>/dev/null \
   || die "roost hooks claude has no PermissionRequest entry"
 
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  # The overlap probe needs hook arrival order, including the subagent.
+  cat > "$D/observe" <<'OBS'
+#!/usr/bin/env python3
+import json, os, sys, time
+raw = sys.stdin.buffer.read()
+d = json.loads(raw)
+inp = d.get("tool_input", {})
+with open(os.path.join(os.path.dirname(__file__), "order"), "a") as out:
+    print(time.monotonic_ns(), d.get("hook_event_name"),
+          "child" if d.get("agent_id") else "main", inp.get("command", ""), file=out)
+import subprocess
+sys.exit(subprocess.run(["/bin/bash", "-c", sys.argv[1]], input=raw).returncode)
+OBS
+  chmod +x "$D/observe"
+  python3 - "$D/settings.json" "$D/observe" <<'PY'
+import json, sys, shlex
+p, obs = sys.argv[1:]
+d = json.load(open(p))
+for name in ("PermissionRequest","PostToolUse","SubagentStop"):
+    for rule in d["hooks"].get(name, []):
+        for h in rule["hooks"]:
+            h["command"] = obs + " " + shlex.quote(h["command"])
+json.dump(d, open(p, "w"))
+PY
+fi
+
 # The fake API. Port 0, so the kernel picks a free one and the script writes it
 # down. Every response closes its connection, or the client waits on a stream
 # with no length.
 cat > "$D/fake.py" <<'PY'
-import http.server, json, re, sys, itertools
+import http.server, json, re, sys, itertools, time
 log, portfile, PROJ = sys.argv[1], sys.argv[2], sys.argv[3]
 ids = itertools.count(1)
+order = None
 def say(s):
     with open(log, "a") as f:
         f.write(s + "\n")
@@ -180,6 +208,7 @@ def tool(name, inp):
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     def _go(self):
+        global order
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n) if n else b""
         try:
@@ -199,15 +228,61 @@ class H(http.server.BaseHTTPRequestHandler):
         m = None
         for t in reversed(texts):
             if "TOOL_RESULT:" in t:
+                if order and "Async agent launched" in t:
+                    if order == "serial":
+                        break
+                    time.sleep(7 if order == "stop" else 1.2 if order == "child" else 0.05)
+                    m = re.match(r"(MAIN)-(.*)", "MAIN-" + order)
+                    break
+                if order == "third" and any(b.get("input", {}).get("command") == "mkdir probe-main"
+                                            for j in msgs if j.get("role") == "assistant"
+                                            for b in j.get("content", []) if isinstance(b, dict)):
+                    order = "last"
+                    m = re.match(r"(MAIN)-(.*)", "MAIN-third")
+                    break
                 say("RESULT " + " ".join(t.split())[:400])
                 blocks, what = [{"type": "text", "text": "SMOKE DONE"}], "final"
                 break
-            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT)-([a-z0-9]+)", t)
+            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
             if found:
-                m = re.match(r"(BASH|ASK|READ|EDIT)-(.*)", "%s-%s" % found[-1])
+                m = re.match(r"(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
                 break
         if m:
-            if m.group(1) == "BASH" and "Bash" in tools:
+            # tests/live/dialog-overlap.sh. Delay the fake response to
+            # either agent, never its hook. The probe checks the actual
+            # hook order and refuses a trial in which they did not overlap.
+            if m.group(1) == "SLOW":
+                blocks = [tool("Bash", {"command":"sleep 12 && mkdir slow-finished"})]
+                stop, what = "tool_use", "slow"
+            elif m.group(1) == "PAIR" or (m.group(1) == "CHILD" and order == "serial"):
+                blocks = [tool("Bash", {"command":"mkdir probe-" + x}) for x in ("first","second")]
+                stop, what = "tool_use", "pair"
+            elif m.group(1) == "TEAM":
+                order = m.group(2)
+                blocks = [tool("Agent", {"description":"Probe a permission", "subagent_type":"general-purpose",
+                                         "prompt":"ROOST-SMOKE-CHILD-one", "run_in_background":True})]
+                stop, what = "tool_use", "agent"
+            elif m.group(1) in ("CHILD","MAIN"):
+                if m.group(1) == "CHILD" and order in ("main", "third"):
+                    time.sleep(1.5)
+                word = "third" if m.group(2) == "third" and order == "last" else m.group(1).lower()
+                blocks = [tool("Bash", {"command":"mkdir probe-" + word})]
+                stop, what = "tool_use", m.group(1)
+            elif m.group(1) in ("WRAP", "LONG"):
+                n = 30 if m.group(1) == "WRAP" else 320
+                cmd = "mkdir " + " ".join("part-%03d" % i for i in range(n))
+                blocks = [tool("Bash", {"command":cmd, "description":"Make test directories"})]
+                stop, what = "tool_use", "wrap"
+            elif m.group(1) == "LINES":
+                blocks = [tool("Bash", {"command":"mkdir apple\nmkdir berry"})]
+                stop, what = "tool_use", "lines"
+            elif m.group(1) == "OVER":
+                blocks = [tool("Write", {"file_path": PROJ + "/answer-smoke-edit.txt", "content":"updated text\n"})]
+                stop, what = "tool_use", "overwrite"
+            elif m.group(1) == "WRITE" and "Write" in tools:
+                blocks = [tool("Write", {"file_path":PROJ + "/probe-write.txt", "content":"first line\nsecond line\n"})]
+                stop, what = "tool_use", "write"
+            elif m.group(1) == "BASH" and "Bash" in tools:
                 blocks = [tool("Bash", {"command": "mkdir answer-smoke-" + m.group(2),
                                         "description": "Make the smoke directory"})]
                 stop, what = "tool_use", "bash " + m.group(2)
@@ -220,9 +295,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 blocks = [tool("Edit", {"file_path": PROJ + "/answer-smoke-edit.txt",
                                         "old_string": "alpha", "new_string": "beta"})]
                 stop, what = "tool_use", "edit " + m.group(2)
-            elif m.group(1) == "ASK" and "AskUserQuestion" in tools:
+            elif m.group(1) in ("ASK", "BORDER") and "AskUserQuestion" in tools:
                 blocks = [tool("AskUserQuestion", {"questions": [{
-                    "question": "Which color do you want?", "header": "Color", "multiSelect": False,
+                    "question": ("Which color do you want to use as the default for all of the reports generated by this project?" if m.group(1) == "BORDER" else "Which color do you want?"), "header": "Color", "multiSelect": False,
                     "options": [{"label": "Red", "description": "red"},
                                 {"label": "Green", "description": "green"},
                                 {"label": "Blue", "description": "blue"}]}]})]
@@ -289,6 +364,11 @@ start() {
      -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_SESSION_ATTENDED \
      -u ROOST_SOCKET -u ROOST_HOME ROOST_NO_SHIM=1 ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT \
      claude --model $MODEL --permission-mode default --setting-sources local --settings $D/settings.json; sleep 600")"
+  if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+    wait_screen "$PANE" "choose the text|theme|trust this folder|$READY|Press Enter" 30 || { dump "$PANE"; die "onboarding"; }
+    if screen "$PANE" | grep -qi 'theme'; then X send-keys -t "$PANE" Enter; sleep 1; fi
+    if screen "$PANE" | grep -q 'Press Enter'; then X send-keys -t "$PANE" Enter; fi
+  fi
   wait_screen "$PANE" "trust this folder|$READY" 60 || { dump "$PANE"; die "claude never started ($1)"; }
   if screen "$PANE" | grep -q 'trust this folder'; then
     X send-keys -t "$PANE" Down Enter
@@ -303,6 +383,8 @@ open_bash() {
   wait_state "$1" blocked 60 || { dump "$1"; die "$2: the pane never badged blocked"; }
   wait_screen "$1" 'Do you want to' 10 || { dump "$1"; die "$2: no permission dialog on screen"; }
 }
+
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 # --- approve -----------------------------------------------------------------
 printf '\n== approve ==\n'
@@ -365,7 +447,7 @@ rm -f "$PROJ/answer-smoke-edit.txt"
 printf '\n== a question ==\n'
 ask "$p" "ROOST-SMOKE-ASK-q1 please"
 wait_state "$p" blocked 60 || { dump "$p"; die "question: the pane never badged blocked"; }
-wait_screen "$p" 'Enter to select' 10 || { dump "$p"; die "question: no question on screen"; }
+wait_screen "$p" 'enter to select|Enter to select' 10 || { dump "$p"; die "question: no question on screen"; }
 [ "$(dialog "$p" kind)" = question ] && [ "$(dialog "$p" options)" = 3 ] \
   && ok "question: status --json says a question with 3 options is open" \
   || no "question: dialog.kind/options are '$(dialog "$p" kind)'/'$(dialog "$p" options)'"

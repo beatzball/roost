@@ -889,3 +889,92 @@ roost_record_match() {
   esac
   return 0
 }
+
+# Remove only the fingerprint the caller saw. A new dialog can already own
+# this pane by the time the unlink runs. Never glob across in-flight hooks.
+roost_record_drop_dialog() (
+  local boot="$1" pane="$2" fp="${3%% *}"
+  local LC_ALL=C
+  case "$fp" in ''|*[!0123456789abcdef]*) return 0 ;; esac
+  [ "${#fp}" = 12 ] || return 0
+  roost_record_root
+  roost_record_pane_dir "$boot" "$pane" || return 0
+  rm -f "$ROOST_RECORD_PANE_DIR/dialog.$fp" 2>/dev/null || true
+)
+
+# The clear branch prints this pair before unsetting @roost-dialog. An
+# if-shell that refused the clear prints nothing, so keeps the request too.
+roost_record_dialog_cleared() {
+  local rest="${2#* }" item
+  [ "$rest" != "$2" ] || return 0
+  while [ -n "$rest" ]; do
+    item="${rest%%|*}"
+    [ -z "$item" ] || roost_record_drop_dialog "${2%% *}" "$1" "$item"
+    case "$rest" in *'|'*) rest="${rest#*|}" ;; *) break ;; esac
+  done
+}
+
+# PostToolUse is proof about one tool, not every permission on this pane.
+# The ending hooks instead carry a pipe-delimited set of exact tokens.
+# They may prune more than one row without dropping a live sibling.
+# Return 0 to keep blocked while another tool owns a request. Only fixed
+# words, numbers and hex checked below can reach the tmux command string.
+roost_record_tool_finished() {
+  local sock="$1" pane="$2" snapshot="$3" tag="$4" row scan kept="" found="" last="" readback cond
+  local before="${snapshot#* }" retired=""
+  . "${BASH_SOURCE[0]%/*}/roost-answer.sh"
+  scan="$before"
+  while [ -n "$scan" ]; do
+    row="${scan%%|*}"
+    [ "$row" != "$scan" ] || return 0
+    scan="${scan#*|}"
+    roost_answer_dialog_parse "${row% *}" || return 0
+    [[ "${row##* }" != *[!0123456789abcdef]* ]] || return 0
+    if [ "${row##* }" = "$tag" ] || [ "${row%% *}" = "$tag" ] || [[ "$tag" = *"|${row%% *}|"* ]]; then
+      found="${row% *}"
+      retired="$retired$found|"
+    else
+      kept="$kept$row|"
+      last="${row% *}"
+    fi
+  done
+  [ -n "$found" ] || return 0
+  # One remaining result follows the regular clear path. A concurrent
+  # permission stamp invalidates this snapshot and keeps its own record.
+  if [ -z "$kept" ] && [[ "$tag" != '|'* ]]; then
+    # A delivered key can be confirmed before PostToolUse. Keep the
+    # answered stamp and last token for retry protection, but retire its
+    # membership before unlinking. The result hook still clears the badge.
+    [ "${#tag}" -eq 12 ] || return 1
+    cond="#{&&:#{==:#{@roost-dialogs},$before},#{m:$tag *,#{@roost-answered}}}"
+    readback="$(tmux -S "$sock" if-shell -F -t "$pane" "$cond" \
+      "set-option -pu -t $pane @roost-dialogs ; display-message -p retired" "" 2>/dev/null || true)"
+    [ "$readback" != retired ] || roost_record_drop_dialog "${snapshot%% *}" "$pane" "$found"
+    return 0
+  fi
+  cond="#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-dialogs},$before}}"
+  # An ending can own the final row or several rows. Never expose a
+  # half-pruned inventory to the board. Unlink only after the exact
+  # inventory changed in the server and never clear another actor's badge.
+  local publish clear=""
+  if [ -n "$kept" ]; then
+    publish="set-option -p -t $pane @roost-dialogs '$kept' ; set-option -p -t $pane @roost-dialog '$last'"
+  else
+    publish="set-option -pu -t $pane @roost-dialogs ; set-option -pu -t $pane @roost-dialog"
+  fi
+  # An actor can stop after a sibling already received its one key. That
+  # receipt belongs to the sibling and still prevents a duplicate delivery.
+  if [ -z "$kept" ] || [[ "$tag" != '|'* ]]; then
+    clear=" ; set-option -pu -t $pane @roost-answered"
+  fi
+  readback="$(tmux -S "$sock" if-shell -F -t "$pane" "$cond" \
+    "$publish$clear ; display-message -p retired" "" 2>/dev/null || true)"
+  if [ "$readback" = retired ]; then
+    roost_record_dialog_cleared "$pane" "${snapshot%% *} $retired"
+  elif [[ "$tag" = '|'* ]]; then
+    # A sibling can arrive or finish between the stop and the CAS.
+    # The hook retries only the original tokens on the new snapshot.
+    return 2
+  fi
+  return 0
+}

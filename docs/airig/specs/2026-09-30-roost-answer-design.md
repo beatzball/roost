@@ -286,6 +286,122 @@ branch ran. This is the shape of the `Stop` guard in
 `scripts/roost-agent-state`, which already passes on CI's tmux 3.4.
 **Not measured on 3.4 or 3.5a** with `send-keys` inside it.
 
+### M10. Which permission gets the key (Claude Code 2.1.358, 2026-12-27)
+
+Run `bash tests/live/dialog-overlap.sh`. The installed CLI ran in a fresh
+HOME and project on the fixture's own tmux socket, with a local Messages
+server. Each tool ran `mkdir probe-NAME`. The observer logged
+`PermissionRequest` and `PostToolUse` on a monotonic clock before passing the
+same stdin to the real hook. I read the command line in the approval box
+separately from the pending calls above it. The new directory and the
+tool's result hook identified which permission the digit `1` approved.
+
+| Fake reply | Hooks before the first key, in order | Visible command | What followed one approval |
+| --- | --- | --- | --- |
+| Two Bash blocks in one reply | first request only | first | first directory, first result, then the second request and prompt |
+| Background agent asks first | child request, main request | child | child directory, child result, then the main prompt |
+| Main agent asks first | main request, child request | main | main directory, main result, then the child prompt |
+
+One run in each order before the change and one after, on macOS. In the
+first run the two agents' hooks arrived 1.17 s apart with the child first
+and 1.47 s apart with the main agent first. Both prompts used the same
+question and footer. The command in the first box belonged to the **first**
+hook in both orders. Advancing the queue fired no new permission hook.
+After the second approval the second directory appeared and its result
+hook ran. In the paired reply the second permission hook followed the
+first result by 0.12 s. These times describe the fixture's deliberately
+staggered replies. The observable distinction is the order of the hooks.
+
+The first implementation treated overlapping main and child requests as
+unknown until the queue cleared. A third call showed why arrival order
+cannot identify the prompt. The main agent got a result and asked again
+while Claude still showed the child at position 2 of 3. The hooks ran in
+this order: main request, child request, main result, third request, child
+result, third result. The old reader returned the third command for the
+second box. The first screen reader compared all open requests with that box.
+A repeated report by one actor keeps the original fingerprint.
+
+#### Reading the box, 2026-12-27, Claude Code 2.1.358
+
+I captured the raw rows with tmux 3.6 at 200 × 50. The last solid horizontal
+rule above the footer separated the box from the transcript and pending
+calls. A sidebar sometimes put a vertical rule after every row. The
+permission box ended with a blank row and `tab to amend · esc to cancel`.
+With a background agent it could insert a stop-agents shortcut between
+those actions. The focused first choice was `1. Yes`, the last was
+`No`, and the intervening Yes choices depended on the tool.
+
+- Bash showed `Bash command`, a description, the command between dashed
+  rules, then `Do you want to proceed?`. A short command had one leading
+  column. The 275-character command occupied two rows. Each began with
+  ` │ `. Removing that border and joining the rest preserved the space
+  at the wrap. The 2,885-character command used 16 rows. At 75 × 18
+  Claude hid the top of the box. At 30 × 3 only a choice, a hidden-lines
+  count and the footer fit. Restoring the window restored the same request.
+  For 6,305 characters Claude withheld the value entirely.
+- Edit showed `Edit file`, the relative file name, the diff and
+  `Do you want to make this edit to FILE?`. Write showed `Create file`,
+  the name, the proposed lines and `Do you want to create FILE?`.
+  Two open changes to the same visible file are ambiguous.
+- A single-select question showed `Ask · Color`, a blank line, the
+  question, numbered labels with descriptions indented underneath, then
+  `Type something else`. Its footer was
+  `↑/↓ to navigate · enter to select · esc to cancel`. Option 2 sent
+  Green to the loopback server.
+
+The live fixture reads each box through the public verb and checks the
+tool result. It also runs two serial calls from one background agent.
+A clipped frame, an unmeasured layout or multiple matching requests
+returns unknown. A later read can use the same private request again.
+
+#### One open main request, 2026-12-27, Claude Code 2.1.358
+
+The sibling test on the first screen reader produced a digit in each
+of three byte logs: a pair of lines that joined to another command, a
+local approval advancing an unchanged queue, and two admissions with one
+published fingerprint. At 1 of 2 even the main box is unsafe. A person
+can advance the queue after the last capture. Both verbs now require one
+main request, no outstanding reader, and a box without an agent name or
+queue position. The tmux conditional checks membership again when sending.
+There is still a short interval between the last screen sample and the key.
+
+At both 80 × 24 and 200 × 50, the two-line Bash command had two separate
+bordered rows. Write on an existing file showed `Overwrite file` and
+`Do you want to overwrite FILE?`. The long question had a vertical
+border on two rows at 80 columns and one at 200. The screen comparison
+ignores spaces and line breaks within each field. The JSON retains the
+original command, question and options. The caller approves that full input.
+
+An option digit can be ignored. A clipped screen or the same question
+after delivery provides no screen confirmation. A prompt between two
+rules or a different measured box does. A completed question carries the
+selected answers and annotations in addition to its original questions.
+Only the original questions and actor identify that result.
+
+#### Slow command and denied child, 2026-12-27, Claude Code 2.1.358
+
+With the private Messages server in `tests/live/dialog-overlap.sh`, I
+approved a 12-second Bash command. The input cursor was between two solid
+rules. Below the second rule Claude printed
+`⏸ manual mode on · esc to interrupt · ← for agents`. The first run
+timed out at 3 seconds even though the tool later created the directory.
+The reader accepts the running hint only below that complete input frame.
+A clipped question can leave the same frame in the scrollback above it.
+
+In a second window I pressed Escape on the background agent's permission.
+The observed order was child PermissionRequest, SubagentStop, main
+PermissionRequest. There was no child tool result. The main request
+appeared about five seconds after the stop. Before the fix the child token
+survived at that point. After the fix only the main token remained and
+`answer` approved its directory. The child directory never appeared.
+A StopFailure carrying the child's ID and a SessionEnd carrying the
+owning session ID also retire the corresponding open records.
+
+For kept requests M1 and M2 admit the old marker check in `answer` only.
+Use the same sample for layout, ownership and markers. After the key, the
+same pair of markers still visible gives no proof. An identified current
+box takes precedence even if the transcript quotes the older footers.
+
 ### Found on the way, outside this issue
 
 - **F1. On codex 0.157.1, a second codex pane badged the first pane**
@@ -302,7 +418,7 @@ branch ran. This is the shape of the `Stop` guard in
 ### Not measured
 
 - Claude's dialogs for `Edit`, `NotebookEdit`, `WebFetch`, an MCP tool, and
-  plan approval. A subagent's dialog. Two dialogs queued at once.
+  plan approval. A queue of more than two agents.
 - A pane in tmux copy mode. `send-keys` then goes to copy mode, not to the
   agent (from the tmux manual, not run).
 - tmux 3.4 and 3.5a. Linux. A container.

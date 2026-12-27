@@ -59,6 +59,7 @@
 #                            record this pane's reply, for another agent's `roost read`. TEXT... is read from the command line; `-` (or `--stdin`, or no argument at all) reads the reply from STDIN instead. Use stdin for a reply of more than a few KB, and for any reply built from a file: Linux refuses a single argument of 131072 bytes or more, so the command-line form loses a long reply outright
 #   roost wait-done [--turn N] TGT [T]
 #                            block until TGT (one pane by ID, or every agent pane in a window) is done/idle. --turn N waits until TGT has recorded turn N — the number `roost send` printed — so the wait cannot be satisfied by the PREVIOUS turn's ✅. Give a stable ID or %N. Exit 6 when the turn ended ❓ asking — on a question to you; its reply is there to read, and the answer is a `roost send`
+#   roost dialog --json TGT   read the current private tool request. Check complete before answering
 #   roost answer [--json] [--force] [--expect FP] TGT --approve|--deny|--option N
 #                            a PERSON'S verb: answer the dialog TGT is blocked on, with one key, once. FP is the dialog's fingerprint from `status --json`; it is required to approve or pick an option, so the key cannot land on a newer dialog. Refuses a caller in an agent's pane unless --force (a guard against an accident, not a lock); a dialog roost has no measured keys for; a pane that shows no dialog. Exit 0 answered and seen to land, 6 nothing to answer, 7 a different dialog, 8 no measured keys, 9 called from an agent's pane, 10 the key was sent and not seen to land: do NOT answer again. roost never answers on its own
 #   roost close [--force] [--json] TGT [T]
@@ -4263,6 +4264,59 @@ JSON
     fi
     exit 0
     ;;
+  dialog)
+    if [ "$#" != 3 ] || [ "$2" != --json ]; then
+      echo "usage: roost dialog --json TGT" >&2
+      exit 1
+    fi
+    raw="$3"
+    resolve_was dialog "$raw" || exit 2
+    roost_target_check dialog "$RW_TARGET" || exit 2
+    . "$ROOST_HOME/scripts/lib/roost-answer.sh"
+    pane="$(roost_dialog_target)"
+    case "$pane" in
+      %*) ;;
+      *)
+        rows="$(t list-panes -t "$pane" -F '#{pane_id} #{@agent_state}' 2>/dev/null || true)"
+        pane=""
+        while read -r id state; do
+          [ "$state" = blocked ] || continue
+          [ -z "$pane" ] || { echo "roost dialog: name one blocked pane" >&2; exit 2; }
+          pane="$id"
+        done <<< "$rows" ;;
+    esac
+    unknown_dialog() {
+      case "${1:-}" in
+        multiple_requests|subagent)
+          printf '{"schema":%s,"command":"dialog","reason":"%s"}\n' "$ROOST_JSON_SCHEMA" "$1" ;;
+      esac
+      echo "roost dialog: request unknown" >&2
+      exit 6
+    }
+    [ -n "$pane" ] || unknown_dialog
+    roost_unblock_pane "$pane" && unknown_dialog
+    dialog_snapshot() {
+      roost_target_tmux display-message -p -t "$pane" \
+        '#{start_time}-#{pid}|#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@agent_state}|#{@roost-answered}|#{@roost-dialog-writer}|#{@roost-dialog-admissions}|#{@roost-dialog}|#{@roost-dialogs}' 2>/dev/null
+    }
+    snapshot="$(dialog_snapshot)" || unknown_dialog
+    boot="${snapshot%%|*}"
+    case "$snapshot" in "$boot|$pane|0|0|blocked||||"*) ;; *) unknown_dialog ;; esac
+    active="${snapshot#*|0|0|blocked||||}"
+    record="${active%%|*}"
+    requests="${active#*|}"
+    roost_answer_dialog_parse "$record" || unknown_dialog
+    . "$ROOST_HOME/scripts/lib/roost-record.sh"
+    roost_record_root
+    roost_record_pane_dir "$boot" "$pane" || unknown_dialog
+    command -v python3 >/dev/null 2>&1 || unknown_dialog
+    doc="$(roost_dialog_read "$pane" "$ROOST_RECORD_PANE_DIR" "$record" "$requests")" || unknown_dialog "$doc"
+    # A clipped or transient view says nothing about closure. Only a
+    # lifecycle event (result, transcript, answer, close) retires a file.
+    [ "$(dialog_snapshot)" = "$snapshot" ] || unknown_dialog
+    printf '%s\n' "$doc"
+    exit 0 ;;
+
   answer)
     # roost answer [--json] [--force] [--expect FP] TGT --approve|--deny|--option N
     #
@@ -4282,7 +4336,7 @@ JSON
     # and 3 only with `send`'s meaning (#191 Part 3).
     #
     #   0   answered, and roost saw it land
-    #   1   a bad or missing argument, or tmux failed before the send
+    #   1   a bad or missing argument, or tmux failed around the send
     #   2   no such target, a dead pane, or a window with two blocked panes
     #   3   roost may still replace the pane — a restore's placeholder, or a
     #       resume being launched or just launched — `send`'s refusal for
@@ -4310,11 +4364,30 @@ JSON
     # after it. A repeated flag is not consumed: it falls into the target slot
     # and fails there, which is the shape `send` keeps for the same reason.
     #
-    # --json prints one document instead of the line, under the rules in
-    # docs/airig/specs/2026-09-15-json-output-design.md: the same exit codes,
-    # the same stderr, and NOTHING on stdout for any failure -- exit 10
-    # included, as `send --json` prints nothing for its 4.
+    # Only a proven refusal allows retry. A failed tmux client may have
+    # lost the acknowledgement after send-keys, before writing the nonce.
+    delivery=none
+    ans_exit() {
+      local rc=$?
+      if [ "$json" = 1 ] && [ "$rc" != 0 ]; then
+        printf '{"schema":%s,"command":"answer","delivery":"%s"}\n' "$ROOST_JSON_SCHEMA" "$delivery"
+      fi
+      if [ "$delivery" = sent ] && [ -n "${confirmed:-}" ]; then
+        . "$ROOST_HOME/scripts/lib/roost-record.sh"
+        # A later request can already be on screen. Retire only the
+        # answered member of the exact set that guarded the send.
+        if [ -n "$answer_open" ]; then
+          roost_record_tool_finished "$lock_sock" "$pane" "$answer_boot $answer_open" "$fp" || true
+        fi
+        if [ -z "$answer_open" ]; then
+          roost_record_drop_dialog "$answer_boot" "$pane" "$fp"
+        fi
+      fi
+      if [ "${ans_locked:-}" = 1 ]; then roost_panelock_drop; fi
+      return 0
+    }
     force=0 json=0 expect="" expect_given=0
+    trap 'ans_exit' EXIT
     while :; do
       case "${1:-}" in
         --force) [ "$force" -eq 0 ] || break; force=1; shift ;;
@@ -4376,7 +4449,7 @@ JSON
     # is a pane id that came back, not a zero exit.
     resolve_was answer "$raw" || exit 2; raw="$RW_TARGET"
     roost_target_check answer "$raw" || exit 2
-    tgt="$RT_TARGET"
+    tgt="$(roost_dialog_target)"
     pane="" dead=""
     case "$tgt" in
       %*)
@@ -4484,7 +4557,9 @@ EOF
     # one free-text field: a `|` in it (a shell pipe is the common case) stays
     # in it, and never reaches the words the checks below use. The separator
     # is `|` for the locale reason given at the caller check above.
-    pinfo="$(roost_target_tmux display-message -p -t "$pane" '#{pane_in_mode}|#{@agent_state}|#{@roost-dialog}|#{@roost-answered}|#{@roost-blocked-on}' 2>/dev/null || true)"
+    pinfo="$(roost_target_tmux display-message -p -t "$pane" '#{start_time}-#{pid}:#{@roost-dialogs}:#{pane_in_mode}|#{@agent_state}|#{@roost-dialog}|#{@roost-answered}|#{@roost-blocked-on}' 2>/dev/null || true)"
+    answer_boot="${pinfo%%:*}"; pinfo="${pinfo#*:}"
+    answer_open="${pinfo%%:*}"; pinfo="${pinfo#*:}"
     in_mode="${pinfo%%|*}"; prest="${pinfo#*|}"
     state="${prest%%|*}"; prest="${prest#*|}"
     drec="${prest%%|*}"; prest="${prest#*|}"
@@ -4510,6 +4585,14 @@ EOF
     # read is used, in the same two places, so the dialog cannot change
     # between this read and this key. It can have changed since the PERSON
     # looked; that is the cost Q3 accepted for a deny.
+    # No fingerprint selects a sibling. Even the newest one needs
+    # exactly one main request and two matching screen samples.
+    . "$ROOST_HOME/scripts/lib/roost-record.sh"
+    roost_record_root
+    answer_dir=""
+    if roost_record_pane_dir "$answer_boot" "$pane"; then answer_dir="$ROOST_RECORD_PANE_DIR"; fi
+    published="$drec"
+    published_fp="${published%% *}"
     if ! roost_answer_dialog_parse "$drec"; then
       echo "roost answer: '$raw' has no dialog record, so roost cannot tell which dialog this is" >&2
       if [ "$expect_given" -eq 1 ]; then exit 7; fi
@@ -4549,7 +4632,9 @@ EOF
       echo "roost answer: '$raw' is in copy mode, so keys would not reach the agent. Nothing was sent" >&2
       exit 6
     fi
-    if ! roost_answer_marked "$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"; then
+    kept=0
+    if [ -n "$answer_open" ] || [ -f "$answer_dir/dialog.$fp" ]; then kept=1; fi
+    if ! roost_answer_visible "$pane" "$published" "$answer_open" "$fp"; then
       echo "roost answer: '$raw' reads blocked, but no dialog is on its screen. Nothing was sent" >&2
       exit 6
     fi
@@ -4572,8 +4657,7 @@ EOF
     # directory that cannot be made or written, or a lock taken from under
     # this call before the key.
     . "$ROOST_HOME/scripts/lib/roost-panelock.sh"
-    ans_cleanup() { roost_panelock_drop; return 0; }
-    trap 'ans_cleanup' EXIT
+    ans_locked=1
     trap 'exit 130' INT
     trap 'exit 143' TERM
     lock_sock="$(roost_target_tmux display-message -p '#{socket_path}' 2>/dev/null || true)"
@@ -4589,11 +4673,8 @@ EOF
          # pane blocked with the same fingerprint and the dialog gone, and an
          # Escape would then interrupt the running tool (found by review).
          # So the marker is read once more, now, under the lock.
-         if ! roost_answer_marked "$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"; then
-           roost_target_require answer
-           echo "roost answer: '$raw' changed while waiting for its pane lock: the dialog is no longer on its screen. Nothing was sent" >&2
-           exit 7
-         fi ;;
+         # The screen check follows the final lock and identity checks below.
+         ;;
       1) echo "roost answer: another command is typing into '$raw' (a roost send holds its lock) and did not finish within ${lock_timeout}s. Nothing was sent; try again" >&2
          exit 11 ;;
       2) echo "roost answer: the server's socket path '$lock_sock' is not absolute, so no pane lock can be named for '$raw'. Nothing was sent; start the server, or set ROOST_SOCKET, with an absolute path" >&2
@@ -4618,14 +4699,22 @@ EOF
       exit 11
     fi
     roost_target_require answer
+    answer_boot="${RW_STABLE_BOOT:-$(t display-message -p '#{start_time}-#{pid}' 2>/dev/null || true)}"
+    if ! roost_answer_visible "$pane" "$published" "$answer_open" "$fp"; then
+      roost_target_require answer
+      echo "roost answer: '$raw' changed while waiting for its pane lock: the dialog is no longer on its screen. Nothing was sent" >&2
+      exit 7
+    fi
+    delivery=maybe
     src=0
     roost_answer_send "$pane" "$fp" "$ROOST_ANSWER_KEY" "$fp $sent_at $act_word $by" "$nonce" || src=$?
-    if [ "$src" != 0 ]; then roost_target_require answer; fi
+    case "$src" in 0) delivery=sent ;; 1) delivery=none ;; esac
     if [ "$src" -eq 1 ]; then
+      roost_target_require answer
       echo "roost answer: '$raw' changed before the key was sent (a new dialog, an answer at the pane, or copy mode). Nothing was sent" >&2
       exit 7
     elif [ "$src" -ne 0 ]; then
-      echo "roost answer: tmux failed before the key was sent to '$raw'. Nothing was sent" >&2
+      echo "roost answer: the key may have been sent to '$raw'. Do NOT answer again. Check the pane" >&2
       exit 1
     fi
 
@@ -4728,10 +4817,18 @@ EOF
           blocked) ;;
           *) wrong="it no longer reads blocked (${now_state:-no badge}): the dialog was declined, not by this call"; break ;;
         esac
-        case "$cdrec" in "$fp "*) ;; ?*) confirmed=dialog; break ;; esac
-        answer_screen="$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
+        case "$cdrec" in "$published_fp "*) ;; ?*) confirmed=dialog; break ;; esac
+        closed=0
+        if [ "$kept" = 1 ] && [ "$legacy_screen" = 0 ]; then
+          # A blank capture or an unrecognized footer cannot confirm a
+          # question. Require a different measured box or the input prompt.
+          if roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed >/dev/null; then closed=1; fi
+        else
+          answer_screen="$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
+          roost_answer_legacy_marked "$answer_screen" || closed=1
+        fi
         if ! roost_target_matches; then gone=1; break; fi
-        if ! roost_answer_marked "$answer_screen"; then
+        if [ "$closed" = 1 ]; then
           # The marker is gone and the badge still says blocked. For Claude,
           # a decline would write its three records into the transcript 5 to
           # 55 ms after the key (M1), so the screen proves an approval only
@@ -4798,7 +4895,7 @@ EOF
       roost_jsonout_emit answer target s "${RW_STABLE_INPUT:-$raw}" pane s "$pane" action s "$action" \
         option i "$opt_n" fingerprint s "$fp" harness s "$ROOST_DIALOG_HARNESS" \
         kind s "$ROOST_DIALOG_KIND" confirmed s "$confirmed" state z "$now_state" \
-        forced b "$force" \
+        forced b "$force" delivery s sent \
         || roost_jsonout_fail answer
       exit 0
     fi
@@ -7010,6 +7107,8 @@ EOF
     # means the pane closed on its own in the meantime, which is the same
     # answer.
     cl_done() {
+      local closed
+      closed="$(roost_target_tmux display -p -t "$pane" '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' 2>/dev/null || true)"
       cl_intent
       if [ "${2:-}" = gone ]; then
         # The original pane has already closed. Keep its intent and save.
@@ -7023,6 +7122,10 @@ EOF
         fi
       else
         t kill-pane -t "$pane" 2>/dev/null || true
+      fi
+      if [ -n "${closed#* }" ]; then
+        . "$ROOST_HOME/scripts/lib/roost-record.sh"
+        roost_record_dialog_cleared "$pane" "$closed"
       fi
       [ -n "$cl_pfile" ] && roost_pending_cancel "$cl_pfile" "$pane"
       # The pane is gone: save, `--trigger close` (#51, §3.4). The label is
