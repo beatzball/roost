@@ -77,7 +77,7 @@ roost_send_guard_action() {
   probe="${probe//#/##}"
   probe="exec /bin/bash $probe $GUARD_PANE_PID $GUARD_GROUP $GUARD_PID $GUARD_BIRTH $GUARD_HARNESS"
   # A transcript cannot be a tmux format. For interrupt, check its native
-  # turn ID and the reply counter inside the same if-shell as the process.
+  # prompt ID inside the same if-shell as the process.
   local action_probe="$probe"
   if [ -n "${11:-}" ]; then
     local check="${11}"

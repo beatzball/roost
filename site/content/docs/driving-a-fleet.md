@@ -1104,25 +1104,28 @@ would land as a key and keep the agent from being resumed.
 
 ## Stop a running turn with `roost interrupt`
 
-Use the session ID and the running turn number you saw when you decided to
-stop the agent. Take the number from the working event in `roost events` or
-the `turn` that `roost send --json` returned for the prompt it started.
+When you show a Stop button, call `--check` and keep the session and prompt
+IDs with that button. The check sends no key. Enable Stop only when `ready`
+is true. Use those same IDs when someone clicks, even after a restore.
 
 ```sh
-roost interrupt --expect-session "$session" --turn "$turn" %3
+roost interrupt --json --check %3
+# {"schema":1,"command":"interrupt","ready":true,"reason":"ready","session":"s1","prompt":"p1"}
+roost interrupt --expect-session s1 --expect-prompt p1 %3
 ```
+
+Claude supplies `promptId` and Codex supplies `turn_id`. A steering message
+that keeps the same ID joins the work Stop cancels, while a new ID makes
+the old Stop action stale.
 
 Roost sends one Escape to the foreground prompt you named. It can be
 thinking, streaming text or running tools. Roost checks the active editor
 even when the status line is hidden. It refuses a draft, a visible queue,
 a menu, an open question or approval, copy mode and synchronized panes.
 It also needs a readable local transcript, a verified foreground session
-and a numbered turn. Work that continues only in the background has
-no foreground prompt to stop.
-
-If a manual stop leaves Claude working, a later prompt can inherit the
-same number. Roost refuses that number with `uncertain_turn`. Wait for the
-next numbered turn before offering the stop action again.
+and a running prompt with a native ID. If roost cannot verify the prompt,
+`--check` returns `ready: false` and `prompt: null`. Work that continues
+only in the background has no foreground prompt to stop.
 
 A queue can appear after the last check, in which case Escape can stop a
 new turn: Claude runs the queued message and Codex puts it in the editor.
@@ -1449,7 +1452,7 @@ an unfamiliar layout, and overlapping requests.
 Both the hook and the reader need Python 3 for this command.
 See [dialog privacy](#privacy-of-an-open-dialog) for retention.
 
-### `roost interrupt --json --expect-session ID --turn N TGT`
+### `roost interrupt --json --expect-session ID --expect-prompt ID TGT`
 
 `{"schema":1,"command":"interrupt","delivery":"sent","reason":"stopped"}`
 

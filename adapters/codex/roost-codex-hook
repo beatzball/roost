@@ -371,9 +371,6 @@ elif [ "$stop_hook" = 1 ] && [ ! -t 0 ]; then
     | ROOST_AGENT_NAME=codex ROOST_ERROR_REASON="$reason" "$sink" "$state" --stop-hook || true
 elif [ "$stop_hook" = 1 ]; then
   ROOST_AGENT_NAME=codex "$sink" "$state" --stop-hook || true
-elif [ "$event" = UserPromptSubmit ]; then
-  # Distinguish a second prompt from PostToolUse. Keep the payload for identity below.
-  ROOST_AGENT_NAME=codex "$sink" "$state" --prompt-hook < /dev/null || true
 else
   # stdin from /dev/null, not inherited. The sink reads stdin only under a
   # flag (Claude's --prompt-hook, #95), so nothing here needs it, and an

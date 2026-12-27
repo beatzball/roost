@@ -59,7 +59,9 @@
 #                            record this pane's reply, for another agent's `roost read`. TEXT... is read from the command line; `-` (or `--stdin`, or no argument at all) reads the reply from STDIN instead. Use stdin for a reply of more than a few KB, and for any reply built from a file: Linux refuses a single argument of 131072 bytes or more, so the command-line form loses a long reply outright
 #   roost wait-done [--turn N] TGT [T]
 #                            block until TGT (one pane by ID, or every agent pane in a window) is done/idle. --turn N waits until TGT has recorded turn N — the number `roost send` printed — so the wait cannot be satisfied by the PREVIOUS turn's ✅. Give a stable ID or %N. Exit 6 when the turn ended ❓ asking — on a question to you; its reply is there to read, and the answer is a `roost send`
-#   roost interrupt [--json] --expect-session ID --turn N TGT
+#   roost interrupt --json --check TGT
+#                            read the current session and native prompt ID without sending a key
+#   roost interrupt [--json] --expect-session ID --expect-prompt ID TGT
 #                            send Escape once to a measured running turn and verify the interrupt in its transcript
 #   roost dialog --json TGT   read the current private tool request. Check complete before answering
 #   roost answer [--json] [--force] [--expect FP] TGT --approve|--deny|--option N

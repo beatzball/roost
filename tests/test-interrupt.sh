@@ -60,55 +60,47 @@ T set -p -t "$p" @agent_state working
 echo '{"type":"session_meta","payload":{"id":"session"}}' > "$tr"
 echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"first\"}}" >> "$tr"
 call() {
-  out="$("$root/bin/roost" interrupt --json --expect-session session --turn "${1:-1}" "$p")"
+  out="$("$root/bin/roost" interrupt --json --expect-session session --expect-prompt "${1:-first}" "$p")"
   rc=$?
 }
 refuse() {
-  call "${2:-1}"
+  call "${2:-first}"
   assert_eq "$rc" "${3:-3}" "$1 refused"
   assert_contains "$out" '"delivery":"none"' "$1 delivery"
   assert_file_absent "$work/keys" "$1 no key"
 }
 python3 -B "$root/tests/test-interrupt-reader.py" || exit 1
-# Exercise the real hook. The test socket is a path in the private
-# server directory and the hook deliberately requires its /roost suffix.
-ln -s "$ROOST_TEST_SOCK" "$ROOST_TEST_SOCKDIR/roost"
-report() {
-  env TMUX="$ROOST_TEST_SOCKDIR/roost,0,0" TMUX_PANE="$p" "$root/scripts/roost-agent-state" "$@" < /dev/null
+inspect() {
+  snapshot="$("$root/bin/roost" interrupt --json --check "$p")"
+  assert_contains "$snapshot" '"ready":'"$1" "$2 readiness"
+  if [ "$1" = false ]; then
+    assert_contains "$snapshot" '"prompt":null' "$2 check withholds prompt"
+  fi
+  assert_file_absent "$work/keys" "$2 check sends nothing"
 }
-report working --tool-hook
-assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" "" "a tool report stays on the same number"
-report working --prompt-hook
-refuse "working to working submission"
-assert_contains "$out" '"reason":"uncertain_turn"' "an aborted predecessor cannot name its successor"
-report working --tool-hook
-assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" 1 "a tool cannot rebind an uncertain number"
-T set -p -t "$p" @agent_state blocked
-report working --tool-hook
-assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" 1 "dialog resume retains the veto"
-# Accepting a command can advance @agent_since well after the actual user
-# row. It is still the foreground prompt until its terminal record appears.
-T set -p -t "$p" @agent_state idle
-report working --prompt-hook
-assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" "" "a new working turn clears the veto"
-stamp="$(T show-options -pqv -t "$p" @roost-prompt-since)"
-assert_eq "$stamp" "$(T show-options -pqv -t "$p" @agent_since)" "new number pins the original prompt time"
-T set -p -t "$p" @agent_state blocked
-report working --tool-hook
-assert_eq "$(T show-options -pqv -t "$p" @roost-prompt-since)" "$stamp" "tool resume keeps the original lower bound"
+inspect true running
+assert_contains "$snapshot" '"session":"session","prompt":"first"' "check returns native identity"
+"$root/bin/roost" interrupt --json --expect-session session --turn 1 "$p" >/dev/null
+assert_eq "$?" 1 "reply numbers no longer accepted"
+T set -p -t "$p" @roost-ask clear
+inspect true "explicit ask override"
+T set -pu -t "$p" @roost-ask
 for badge in idle blocked 'done'; do
   T set -p -t "$p" @agent_state "$badge"
+  inspect false "$badge"
   refuse "$badge"
 done
 T set -p -t "$p" @agent_state working
 refuse stale 2
-refuse zero 0 1
-for opt in @roost-ask @roost-dialog-writer @roost-dialog @roost-dialogs @roost-dialog-admissions @roost-background @roost-ended @roost-ended-turn; do
+refuse malformed "bad/id" 1
+for opt in @roost-dialog-writer @roost-dialog @roost-dialogs @roost-dialog-admissions @roost-background @roost-ended @roost-ended-turn; do
   T set -p -t "$p" "$opt" '111 1'
+  inspect false "$opt"
   refuse "$opt"
   T set -pu -t "$p" "$opt"
 done
 T copy-mode -t "$p"
+inspect false copy
 refuse copy
 T send-keys -t "$p" -X cancel
 T set -p -t "$p" @roost-harness pi
@@ -121,6 +113,7 @@ T set -p -t "$p" @roost-session session
 tty="$(T display -pt "$p" '#{pane_tty}')"
 printf '\033[42;1H• Queued follow-up inputs\033[43;1H  ↳ second\033[44;1H    \033[1m⇧←\033[0;2m edit last queued message\033[0m\033[47;3H' > "$tty"
 sleep .05
+inspect false queue
 refuse queue
 assert_contains "$out" '"reason":"queued"' "queue has its own reason"
 printf '\033[42;1H\033[K\033[43;1H\033[K\033[44;1H\033[K\033[47;3H' > "$tty"
@@ -131,6 +124,7 @@ printf '\033[44;1H%b\033[47;3H' "$working" > "$tty"
 for row in 'Allow this command?' '1. Yes' '› draft'; do
   printf '\033[45;1H%s\033[47;3H' "$row" > "$tty"
   sleep .06
+  inspect false "$row"
   refuse "$row"
   printf '\033[45;1H\033[K\033[47;3H' > "$tty"
 done
@@ -145,17 +139,22 @@ refuse "false interrupt prompt in history"
 printf '\033[47;1H\033[1m›\033[0m \033[2mAsk Codex to do anything\033[0m\033[47;3H' > "$tty"
 for event in task_complete turn_aborted; do
   echo "{\"type\":\"event_msg\",\"payload\":{\"type\":\"$event\",\"turn_id\":\"first\"}}" >> "$tr"
+  inspect false "$event"
   refuse "$event"
   cp "$work/start" "$tr"
 done
-mv "$ROOST_RECORD_PANE_DIR/schema" "$work/schema"
-refuse unnumbered
-mv "$work/schema" "$ROOST_RECORD_PANE_DIR/schema"
-T set -p -t "$p" @roost-interrupt session/1
+echo '{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}' >> "$tr"
+refuse "same badge, different native prompt"
+inspect true successor
+assert_contains "$snapshot" '"prompt":"second"' "check follows the native log"
+cp "$work/start" "$tr"
+T set -p -t "$p" @roost-interrupt session/first
+inspect false claimed
 refuse claimed
 T set -pu -t "$p" @roost-interrupt
 # The spinner, badge and editor can all stay put across a tool request.
 echo '{"type":"event_msg","payload":{"type":"exec_approval_request"}}' >> "$tr"
+inspect false permission
 refuse permission
 cp "$work/start" "$tr"
 # The last tmux command, after a clean sample and transcript check.
@@ -168,9 +167,8 @@ case "$*" in
   *"send-keys -t $INTERRUPT_PANE Escape"*)
     case "${CHANGE:-}" in
       sync) "$INTERRUPT_TMUX" "$1" "$2" set-window-option -t "$INTERRUPT_PANE" synchronize-panes on ;;
-      uncertain) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @roost-turn-uncertain 1 ;;
+      prompt) echo '{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}' >> "$INTERRUPT_LOG" ;;
       badge) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @agent_state idle ;;
-      turn) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @roost-reply-turn 1 ;;
       cursor) printf '\033[47;4H' > "$INTERRUPT_TTY" ;;
       resize) "$INTERRUPT_TMUX" "$1" "$2" resize-window -t "$INTERRUPT_PANE" -x 190 ;;
       transcript) echo '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"first"}}' >> "$INTERRUPT_LOG" ;;
@@ -187,24 +185,20 @@ sibling="$(T split-window -hdP -F '#{pane_id}' -t "$p" "stty raw -echo; exec cat
 T resize-window -t "$p" -x 401
 T resize-pane -t "$p" -x 200
 T set-window-option -t "$p" synchronize-panes on
+inspect false synchronized
 refuse synchronized
 T set-window-option -t "$p" synchronize-panes off
-for change in sync uncertain; do
+for change in sync prompt; do
   PATH="$work/shim:$PATH" CHANGE="$change" refuse "last gate $change"
   T set-window-option -t "$p" synchronize-panes off
-  T set -pu -t "$p" @roost-turn-uncertain
 done
+cp "$work/start" "$tr"
 assert_eq "$(cat "$work/sibling")" "" "no broadcast to the sibling"
 T kill-pane -t "$sibling"
 T resize-window -t "$p" -x 200
-T set -p -t "$p" @roost-turn-uncertain 1
-refuse ambiguous
-assert_contains "$out" '"reason":"uncertain_turn"' "an unnumbered successor has its own refusal"
-T set -pu -t "$p" @roost-turn-uncertain
-for change in badge turn cursor resize transcript; do
+for change in badge cursor resize transcript; do
   PATH="$work/shim:$PATH" CHANGE="$change" refuse "last gate $change"
   T set -p -t "$p" @agent_state working
-  T set -pu -t "$p" @roost-reply-turn
   T resize-window -t "$p" -x 200
   printf '\033[47;3H' > "$tty"
   cp "$work/start" "$tr"
@@ -214,10 +208,12 @@ rmdir "$ROOST_RECORD_PANE_DIR/replies" || exit 1
 printf '\033[44;1H\033[K\033[47;3H' > "$tty"
 # No visible progress row or footer on this control. The badge clock
 # moved during an approval but the prompt still belongs to the original turn.
-T set -p -t "$p" @agent_since "$((stamp+20))"
+T set -p -t "$p" @agent_since "$(($(date +%s)+20))"
+T set -p -t "$p" @roost-ask clear
 touch "$work/prove"
 call
-assert_eq "$rc" 0 "running turn stops"
+assert_eq "$rc" 0 "explicit clear allows a running prompt to stop"
+T set -pu -t "$p" @roost-ask
 assert_contains "$out" '"delivery":"sent"' "proved delivery"
 assert_eq "$(cat "$work/keys")" $'\033' "one Escape"
 call
@@ -244,7 +240,7 @@ rm "$work/keys"
 cp "$work/start" "$tr"
 T set -pu -t "$p" @roost-interrupt
 call_one() {
-  "$root/bin/roost" interrupt --json --expect-session session --turn 1 "$p" > "$work/$1"
+  "$root/bin/roost" interrupt --json --expect-session session --expect-prompt first "$p" > "$work/$1"
   echo "$?" > "$work/$1.rc"
 }
 call_one a &

@@ -1,5 +1,4 @@
 """Evidence for one Escape. Never return bytes supplied by a pane or a prompt."""
-import datetime
 import importlib.util
 import json
 import os
@@ -22,6 +21,8 @@ def composer(tmux, pane, harness):
     x, y, width, height = map(int, proof.split(b"/"))
     if width < 80 or height < 12 or len(lines) != height or not 0 <= y < height:
         return "screen"
+    if harness == "codex":
+        lines = [editor.OSC8.sub(b"", line) for line in lines]
     rows = [editor.ANSI.sub("", line.decode()).strip() for line in lines]
     # The queue can be folded into the hint on an otherwise empty Claude
     # editor. Codex keeps a dim prompt and inserts the queue above it.
@@ -43,7 +44,7 @@ def composer(tmux, pane, harness):
     if editor.composer_input(harness, lines, x, y, width) != "empty":
         return "screen"
     if harness == "codex":
-        if not height - 4 <= y <= height - 2 or any(rows[y - 2:y]) or rows[y + 1]:
+        if not height - 5 <= y <= height - 2 or any(rows[y - 2:y]) or rows[y + 1]:
             return "screen"
         if "\x1b[1m›" not in lines[y].decode():
             return "screen"
@@ -60,7 +61,7 @@ def composer(tmux, pane, harness):
     return proof.decode()
 
 
-def transcript(path, harness, session, since):
+def transcript(path, harness, session):
     # A stale badge is possible even after a normal completion. Never infer
     # liveness from the absence of one particular terminal event.
     if not os.path.isabs(path) or not os.path.isfile(path):
@@ -70,7 +71,6 @@ def transcript(path, harness, session, since):
     # request do not end or renumber it, even when several calls overlap.
     pending = set()
     questions = set()
-    prompt = None
     bound = False
     with open(path, "rb") as stream:
         for line in stream:
@@ -110,8 +110,7 @@ def transcript(path, harness, session, since):
                 if kind == "user" and not row.get("isMeta"):
                     content = row["message"]["content"]
                     if isinstance(content, str):
-                        prompt = row.get("promptId")
-                        turn = prompt or row["uuid"]
+                        turn = row.get("promptId") or ""
                         state = "running"
                         pending.clear()
                         questions.clear()
@@ -121,7 +120,7 @@ def transcript(path, harness, session, since):
                     ):
                         # A delayed marker can appear below a newer user row.
                         # An unbound marker ends our confidence, never the turn.
-                        state = "stopped" if prompt and row.get("promptId") == prompt else "unknown"
+                        state = "stopped" if turn and row.get("promptId") == turn else "unknown"
                     elif isinstance(content, list):
                         for part in content:
                             if part.get("type") != "tool_result" or part.get("tool_use_id") not in pending:
@@ -144,10 +143,6 @@ def transcript(path, harness, session, since):
                     state = "ended"
                 else:
                     continue
-            if state == "running" and (kind == "user" or (kind == "event_msg" and event == "task_started")):
-                stamp = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
-                if not int(since) - 2 <= stamp.timestamp() <= time.time() + 2:
-                    state = "unknown"
     if not re.fullmatch("[A-Za-z0-9_-]{1,100}", turn):
         return "unknown", ""
     if state == "running" and questions:
@@ -155,34 +150,22 @@ def transcript(path, harness, session, since):
     return state, turn
 
 
-def main(mode, harness, session, since, path, *args):
+def main(mode, harness, session, path, *args):
     if mode == "screen":
         print(composer(["tmux", *args[:2]], args[2], harness))
         return
     if mode == "check":
-        expected, replies, number = args
-        # Before reply one the pane has identity and schema but no replies
-        # directory. Missing parents, broken symlinks and failed reads refuse.
-        directory = Path(replies)
-        try:
-            files = list(directory.iterdir())
-        except FileNotFoundError:
-            if not directory.parent.is_dir() or directory.is_symlink():
-                raise
-            files = []
-        high = max((int(f.name) for f in files
-                    if re.fullmatch("[0-9]{1,15}", f.name) and f.is_file()), default=0)
-        if high + 1 != int(number) or transcript(path, harness, session, since) != ("running", expected):
+        if transcript(path, harness, session) != ("running", args[0]):
             sys.exit(1)
         return
     if mode == "start":
-        state, turn = transcript(path, harness, session, since)
+        state, turn = transcript(path, harness, session)
         if state == "running":
             print(turn)
         return
     deadline = time.monotonic() + 3
     while True:
-        state, turn = transcript(path, harness, session, since)
+        state, turn = transcript(path, harness, session)
         if turn != args[0]:
             print("turn_changed")
             return

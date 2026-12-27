@@ -24,7 +24,7 @@ class Turn(unittest.TestCase):
             print(json.dumps(dict(type=kind, sessionId="id", timestamp=self.now.isoformat(), **data)), file=f)
 
     def state(self, harness="claude"):
-        return interrupt.transcript(str(self.log), harness, "id", int(self.now.timestamp()))
+        return interrupt.transcript(str(self.log), harness, "id")
 
     def prompt(self, key):
         self.append("user", uuid=key, promptId=key, message={"content": "work"})
@@ -32,6 +32,11 @@ class Turn(unittest.TestCase):
     def marker(self, key):
         self.append("user", uuid="marker", promptId=key, rowSource="harness",
                     message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+
+    def test_missing_prompt_id_never_uses_uuid_or_predecessor(self):
+        self.prompt("B")
+        self.append("user", uuid="C", message={"content": "new"})
+        self.assertEqual(self.state(), ("unknown", ""))
 
     def test_delayed_receipt(self):
         self.prompt("B")

@@ -30,7 +30,7 @@ flush and scheduling, not timeouts.
 | Input at the key | Claude Code 2.1.358 | Codex CLI 0.171.0 |
 | --- | --- | --- |
 | Empty editor, response held open | Interrupt record in 169 ms. Claude wrote a harness user row containing `[Request interrupted by user]`. | Interrupt record in 30 ms. Codex wrote `turn_aborted` with reason `interrupted` and the running turn ID. |
-| While visible text streamed | Escape stopped the stream (the same 169 ms sample). | 33 ms to the abort. With a visible text delta the working indicator disappeared, so the verb refuses that layout. |
+| While visible text streamed | Escape stopped the stream (the same 169 ms sample). | Escape stopped the stream in 33 ms even when the working indicator disappeared. |
 | Ordinary draft while working | Interrupted, draft survived. The interrupt hint had disappeared. | Interrupted, draft survived. The footer offered Tab to queue. |
 | One queued follow-up | Enter showed `Queued` and the up-arrow editor hint. Escape interrupted the first request and the queued one ran. | Tab added queued input rows above the editor. Escape interrupted and moved the queued text into the editor. |
 | Foreground command | Escape during Bash sleep gave the tool-use interruption marker. | The command result said “aborted by user” and the turn record appeared in 33 ms. |
@@ -50,13 +50,14 @@ status line. The same checks cover resumed sessions and a submission after
 text, so a delivered key there gave `unproved`. Only a harness interruption
 row bearing the submitted `promptId` proves the named Claude prompt.
 
-| Real hook observation at 120×32 | Claude | Codex |
-| --- | --- | --- |
-| Reply 1 filed, send returned 2, manual Escape, then a fresh submission | The badge stayed working. The prompt hook marked number 2 uncertain. It was usable again only under a fresh number after the next completion. | The interrupt hook filed 2 and went idle. The next submission worked under 3. |
-| One queued message | Enter ran the prompt hook while the original request was working. The mark survived the first Stop as the queued prompt ran. | Tab left turn 1 working. The normal finish filed 1, then the queued submission started 2 with no uncertainty mark. |
+On both clients a fresh submission after manual Escape had a new native
+ID, even when the projected reply number stayed the same. The old ID
+was refused. A visible queue also prevented delivery on both clients.
+Codex steering kept the same `turn_id` and Escape stopped that work, while
+Claude queued Enter and gave the next prompt a new `promptId`, so the old
+ID was refused.
 
-In both queue trials the projected number was refused before delivery. The
-badge and editor alone cannot prove the number. Two final-command checks on
+Two final-command checks on
 a 401-column private window (two raw readers) also refused a synchronized
 target and a late switch to synchronization. Neither reader received a byte.
 

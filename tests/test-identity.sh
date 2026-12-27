@@ -280,8 +280,7 @@ ident_at="$(grep -n '@roost-session' "$calls" | head -1 | cut -d: -f1)"
 assert_eq "$order" "badge-first" "codex: the working badge is sent before the identity is read"
 : > "$calls"
 printf '%s' "$cpay" | PATH="$shim:$PATH" cx UserPromptSubmit
-assert_eq "$(writes)" "1" "a second working prompt writes only the turn warning"
-assert_eq "$(opt @roost-turn-uncertain)" "1" "Codex marks a repeated prompt even with unchanged identity"
+assert_eq "$(writes)" "0" "a second prompt in the same session costs no tmux write"
 R identify --session keep --cwd /keep --harness keep
 printf '%s' "$cpay" | cx PostToolUse
 assert_eq "$(opt @roost-session)" "keep" "PostToolUse never reads identity"

@@ -41,6 +41,27 @@ key = sys.argv[2]
 class Local(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        claude = "messages" in request
+        history = request.get("messages", request.get("input", []))
+        prompts = re.findall(r"ROOST-HOLD-([a-zA-Z0-9-]+)", str(history))
+        test = prompts[-1] if prompts and request.get("tools") else "ready"
+        row = test.split("-")[0]
+        # Hold B before the failure or tool request until the caller has
+        # obtained its ID through the same read-only interface as a board.
+        if row in ("error", "dialog"):
+            (home / (test + ".waiting")).touch()
+            for _ in range(200):
+                if (home / (test + ".continue")).exists():
+                    break
+                time.sleep(.1)
+            else:
+                return
+        if row == "error":
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"type":"error","error":{"type":"invalid_request_error","message":"fixture rejection"}}')
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -49,11 +70,6 @@ class Local(BaseHTTPRequestHandler):
             data = json.dumps(dict(type=event, **body))
             self.wfile.write(("event: %s\ndata: %s\n\n" % (event, data)).encode())
 
-        claude = "messages" in request
-        history = request.get("messages", request.get("input", []))
-        prompts = re.findall(r"ROOST-HOLD-([a-zA-Z0-9-]+)", str(history))
-        test = prompts[-1] if prompts and request.get("tools") else "ready"
-        row = test.split("-")[0]
         def mark(phase):
             (home / (test + "." + phase)).touch()
 
@@ -64,10 +80,12 @@ class Local(BaseHTTPRequestHandler):
         else:
             emit("response.created", response=dict(id="resp_smoke", status="in_progress"))
         first = not any("tool_result" in str(item) or "function_call_output" in str(item) for item in history)
-        if first and row in ("shell","parallel","between","after","background","edit","task"):
+        if first and row in ("dialog","shell","parallel","between","after","background","edit","task"):
             for i in range(2 if row == "parallel" else 1):
                 key = "call_" + str(i)
                 cmd = "sleep 20" if row in ("shell","parallel","background") else "sleep 0.1"
+                if row == "dialog":
+                    cmd = "printf approved > /tmp/roost-approval-" + home.name
                 if row == "edit":
                     cmd = "echo fixture > smoke-edit"
                 if claude:
@@ -152,12 +170,22 @@ screen() { T capture-pane -pt "$p"; }
 opt() { T show-options -pqv -t "$p" "@$1"; }
 fail() {
   echo "  FAIL: $test $*"
+  T show-options -p -t "$p" | grep -E "^@(agent_state|roost-(dialog|ended|background|blocked|stop|interrupt))" || true
   screen | tail -18
   exit 1
 }
 start() {
   local i
-  p="$(T new-window -dP -F '#{pane_id}' -c "$work" "exec env -i PATH='/opt/homebrew/bin:/usr/bin:/bin' HOME='$work' ROOST_RECORD_DIR='$ROOST_RECORD_DIR' ROOST_SOCKET='$ROOST_SOCKET' TMUX='$ROOST_TEST_SOCKDIR/roost,0,0' TMUX_PANE=\"\$TMUX_PANE\" CODEX_HOME='$CODEX_HOME' TERM=xterm-256color ANTHROPIC_BASE_URL='$url' ANTHROPIC_API_KEY='$key' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 $cmd")"
+  local launch="exec env -i PATH='/opt/homebrew/bin:/usr/bin:/bin' HOME='$work' ROOST_RECORD_DIR='$ROOST_RECORD_DIR' ROOST_SOCKET='$ROOST_SOCKET' TMUX='$ROOST_TEST_SOCKDIR/roost,0,0' TMUX_PANE=\"\$TMUX_PANE\" CODEX_HOME='$CODEX_HOME' TERM=xterm-256color ANTHROPIC_BASE_URL='$url' ANTHROPIC_API_KEY='$key' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 $cmd"
+  if [ "$row" = restore ]; then
+    if [ -z "$p" ]; then
+      p="$(T new-session -ds replay -P -F '#{pane_id}' -c "$work" "$launch")"
+    else
+      T respawn-pane -k -t "$p" -c "$work" "$launch"
+    fi
+  else
+    p="$(T new-window -dP -F '#{pane_id}' -c "$work" "$launch")"
+  fi
   T resize-window -t "$p" -x "$width" -y "$height"
   if [ "$h" = codex ] && [ ! -e "$work/reviewed" ]; then sleep 2; fi
   for ((i=0;i<160;i++)); do
@@ -198,7 +226,12 @@ start() {
   if [ "$h" = codex ]; then touch "$work/reviewed"; fi
 }
 submit() {
-  T send-keys -lt "$p" "ROOST-HOLD-$test"
+  local text="ROOST-HOLD-$test"
+  case "$row" in
+    title) text="$text please review the tests and explain what each result tells us about a long running command in this project" ;;
+    link) text="$text describe https://example.org" ;;
+  esac
+  T send-keys -lt "$p" "$text"
   sleep .25
   T send-keys -t "$p" Enter
   for ((i=0;i<150;i++)); do
@@ -211,10 +244,22 @@ submit() {
   tr="$(opt roost-transcript-path)"
   [ -f "$tr" ] && [ "$(opt agent_state)" = working ] || fail "missing rollout or badge"
 }
-stop() { "$root/bin/roost" interrupt --json --expect-session "$sid" --turn "${turn:-1}" "$p"; }
+check() {
+  "$root/bin/roost" interrupt --json --check "$p"
+}
+current() {
+  local observation
+  observation="$(check)" || fail "check $observation"
+  prompt="$(printf '%s' "$observation" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["ready"] and d["session"] == sys.argv[1] and d["prompt"]
+print(d["prompt"])' "$sid")" || fail "no running ID: $observation"
+}
+stop() { "$root/bin/roost" interrupt --json --expect-session "$sid" --expect-prompt "$prompt" "${stable:-$p}"; }
 run() {
-  local h="$1" width="$2" height="$3" mode="$4" theme="$5" row="$6" cmd ready p sid tr rc out i
-  local test="$row-$h-$mode-$width-$theme" stage=answer turn=1
+  local h="$1" width="$2" height="$3" mode="$4" theme="$5" row="$6" cmd ready p="" sid tr rc out i
+  local test="$row-$h-$mode-$width-$theme" stage=answer prompt stable=""
   case "$row" in shell|parallel) stage=tool ;; esac
   case "$h" in
     claude)
@@ -234,7 +279,7 @@ PY
       ready='›' ;;
   esac
   start
-  if [ "$row" = resume ] || [ "$row" = compact ] || [ "$row" = stale ]; then
+  if [[ "$row" = resume || "$row" = compact || "$row" = stale || "$row" = dialog || "$row" = error ]]; then
     local next="$test"
     test="warm-$test"
     submit
@@ -243,7 +288,6 @@ PY
     [ "$(opt roost-reply-turn)" = 1 ] || fail "no warmup reply"
     sleep .8
     test="$next"
-    turn=2
     if [ "$row" = resume ]; then
       T kill-window -t "$p"
       case "$h" in
@@ -251,7 +295,6 @@ PY
         codex) cmd="$cmd resume '$sid'" ;;
       esac
       start
-      turn=1
       submit
       [ "$(opt roost-session)" = "$sid" ] || fail "resume changed session"
     elif [ "$row" = compact ]; then
@@ -259,29 +302,124 @@ PY
       sleep .5
       T send-keys -t "$p" Enter
       sleep 3
-      turn=$(($(opt roost-reply-turn)+1))
       submit
     else
       rc=0
       out="$("$root/bin/roost" send --json --expect-session "$sid" "$p" "ROOST-HOLD-$test")" || rc=$?
       [ "$rc" = 0 ] && [[ "$out" = *'"turn":2'* ]] || fail "guarded send $out"
-      for ((i=0;i<100;i++)); do [ ! -f "$work/$test.answer" ] || break; sleep .1; done
-      [ -f "$work/$test.answer" ] || fail "send did not start the second turn"
-      sleep .5
+      if [ "$row" = error ] || [ "$row" = dialog ]; then
+        for ((i=0;i<100;i++)); do [ ! -f "$work/$test.waiting" ] || break; sleep .1; done
+        [ -f "$work/$test.waiting" ] || fail "API never received B"
+        sleep .5
+        current
+        touch "$work/$test.continue"
+        local state=blocked
+        if [ "$row" = error ]; then state=error; fi
+        for ((i=0;i<180;i++)); do [ "$(opt agent_state)" != "$state" ] || break; sleep .1; done
+        [ "$(opt agent_state)" = "$state" ] || fail "no $state badge"
+        [[ "$(check)" = *'"ready":false'* ]] || fail "check admitted $state"
+        if [ "$row" = dialog ]; then T send-keys -t "$p" Escape; sleep 1; fi
+        test="next-$test"
+        submit
+      else
+        for ((i=0;i<100;i++)); do [ ! -f "$work/$test.answer" ] || break; sleep .1; done
+        [ -f "$work/$test.answer" ] || fail "send did not start the second turn"
+        sleep .5
+      fi
     fi
   else
     submit
   fi
   case "$row" in
+    error|dialog)
+      rc=0
+      out="$(stop)" || rc=$?
+      [ "$rc" = 3 ] && [[ "$out" = *'"delivery":"none"'* ]] || fail "stale $out"
+      echo "  PASS: $test old ID refused $out" ;;
+  esac
+  current
+  case "$row" in
+    restore)
+      local saved="$work/$h.shape" prior="$sid" old="$prompt"
+      . "$root/scripts/lib/roost-pane-id.sh"
+      roost_pane_id_ensure T "$p" || fail "cannot assign pane ID"
+      "$root/bin/roost" save --to "$saved" >/dev/null
+      stable="$(opt roost-id)"
+      [ -n "$stable" ] || fail "no stable ID"
+      rc=0
+      out="$(stop)" || rc=$?
+      [ "$rc" = 0 ] || fail "first stop $out"
+      T kill-session -t '=replay'
+      "$root/bin/roost" restore --from "$saved" --only replay --no-resume >/dev/null
+      p="$(T display-message -pt '=replay:' '#{pane_id}')"
+      [ "$(opt roost-id)" = "$stable" ] || fail "pane ID changed"
+      case "$h" in
+        claude) cmd="$cmd --resume '$sid'" ;;
+        codex) cmd="$cmd resume '$sid'" ;;
+      esac
+      start
+      test="new-$test"
+      submit
+      [ "$sid" = "$prior" ] || fail "native session changed"
+      rc=0
+      out="$(stop)" || rc=$?
+      [ "$rc" = 3 ] && [[ "$out" = *'"delivery":"none"'* ]] || fail "replay $out"
+      current
+      [ "$prompt" != "$old" ] || fail "restore reused ID"
+      echo "  PASS: $test restored pane refused previous ID" ;;
     stream)
       T send-keys -lt "$p" draft-key
       sleep .3
       rc=0
       out="$(stop)" || rc=$?
+      [[ "$(check)" = *'"ready":false'* ]] || fail "check admitted draft"
       if [ "$rc" != 3 ] || ! screen | grep -q 'draft-key'; then fail "draft $out"; fi
       echo "  PASS: $test draft refused"
       T send-keys -t "$p" C-u
       sleep .4 ;;
+    steer)
+      local original="$prompt"
+      T send-keys -lt "$p" "ROOST-HOLD-next-$test"
+      sleep .4
+      T send-keys -t "$p" Enter
+      sleep 1
+      # Claude queues Enter. Release the held response so its successor
+      # gets a prompt ID. Codex applies Enter to the ongoing work.
+      if [ "$h" = claude ]; then touch "$work/$test.release"; fi
+      for ((i=0;i<150;i++)); do [ ! -f "$work/next-$test.answer" ] || break; sleep .1; done
+      [ -f "$work/next-$test.answer" ] || fail "steering never reached the API"
+      sleep .6
+      local native
+      native="$(python3 - "$tr" "$h" <<'PY'
+import json,sys
+for line in open(sys.argv[1]):
+    r=json.loads(line)
+    if sys.argv[2]=="claude" and r.get("type")=="user" and not r.get("isMeta"):
+        prompt=r.get("promptId")
+    elif r.get("type")=="event_msg" and r["payload"]["type"]=="task_started":
+        prompt=r["payload"]["turn_id"]
+print(prompt)
+PY
+)"
+      if [ "$original" = "$native" ]; then
+        current
+        [ "$original" = "$prompt" ] || fail "check changed a continuing ID"
+        echo "  PASS: $test steering kept the same ID"
+      else
+        rc=0
+        out="$(stop)" || rc=$?
+        [ "$rc" = 3 ] && [[ "$out" = *'"delivery":"none"'* ]] || fail "old steering ID $out"
+        echo "  PASS: $test steering changed ID and refused the old ID"
+        # Claude may publish the previous Stop after the queue starts.
+        # Its done badge must still veto an Escape into that editor.
+        if [ "$(opt agent_state)" != working ]; then
+          touch "$work/next-$test.release"
+          T kill-window -t "$p"
+          return
+        fi
+        current
+        [ "$prompt" = "$native" ] || fail "new work did not continue"
+      fi ;;
     stale|queued)
       if [ "$row" = stale ]; then
         T send-keys -t "$p" Escape
@@ -297,6 +435,7 @@ PY
         sleep .7
         rc=0
         out="$(stop)" || rc=$?
+        [[ "$(check)" = *'"ready":false'* ]] || fail "check admitted queue"
         if [ "$rc" != 3 ] || [[ "$out" != *'"reason":"queued"'* ]]; then fail "queue $out"; fi
         echo "  PASS: $test queue refused"
         touch "$work/$old.release"
@@ -305,27 +444,20 @@ PY
       fi
       for ((i=0;i<120;i++)); do [ ! -f "$work/$test.answer" ] || break; sleep .1; done
       sleep .6
-      if [ "$h" = claude ]; then
-        [ "$(opt roost-turn-uncertain)" = 1 ] || fail "repeat submit was not recorded"
-      else
-        [ -z "$(opt roost-turn-uncertain)" ] || fail "healthy Codex submission lost its number"
-      fi
-      [ -f "$work/$test.answer" ] || fail "next response never began"
+      [ -f "$work/$test.answer" ] || fail "next response never started"
       rc=0
       out="$(stop)" || rc=$?
       [ "$rc" = 3 ] && [[ "$out" = *'"delivery":"none"'* ]] || fail "stale $out"
-      echo "  PASS: $test stale number refused $out"
-      if [ "$h" = claude ]; then
+      local old_prompt="$prompt"
+      if [ "$row" = queued ] && [ "$(opt agent_state)" != working ]; then
         touch "$work/$test.release"
-        for ((i=0;i<150;i++)); do [ "$(opt agent_state)" != "done" ] || break; sleep .1; done
-        sleep .5
-        test="reset-$test"
-        turn=$(($(opt roost-reply-turn)+1))
-        submit
-        [ -z "$(opt roost-turn-uncertain)" ] || fail "new turn did not clear the mark"
-      else
-        turn=$((turn+1))
+        echo "  PASS: $test previous Stop left a resting badge, old ID refused"
+        T kill-window -t "$p"
+        return
       fi
+      current
+      [ "$prompt" != "$old_prompt" ] || fail "successor reused native ID"
+      echo "  PASS: $test stale ID refused $out"
       ;;
   esac
   rc=0
@@ -341,6 +473,7 @@ PY
   rc=0
   out="$(stop)" || rc=$?
   [ "$rc" = 3 ] && [[ "$out" = *'"delivery":"none"'* ]] || fail "repeat $out"
+  [[ "$(check)" = *'"ready":false'* ]] || fail "check enabled the same Escape twice"
   echo "  PASS: $test repeat refused"
   T kill-window -t "$p"
 }
@@ -349,7 +482,7 @@ PY
 for h in ${HARNESS_LIST:-claude codex}; do
   case "$h" in
     claude) primary=default; alternate=light; dark=dark; modes="plan auto acceptEdits dontAsk bypassPermissions"; extras=task ;;
-    codex) primary=never; alternate=github; dark=dracula; modes=on-request; extras="bare barestream" ;;
+    codex) primary=never; alternate=github; dark=dracula; modes=on-request; extras="bare barestream title link" ;;
   esac
   for dimensions in ${SIZES:-80x24 120x32 200x50}; do
     width="${dimensions%x*}" height="${dimensions#*x}"
@@ -366,8 +499,16 @@ for h in ${HARNESS_LIST:-claude codex}; do
     fi
   done
   if [ -z "${CASES:-}" ]; then
+    if [ "$h" = claude ]; then
+      run "$h" 120 32 "$primary" "$dark" dialog
+      run "$h" 120 32 "$primary" "$dark" error
+    fi
+    run "$h" 120 32 "$primary" "$dark" restore
     run "$h" 120 32 "$primary" "$dark" resume
     run "$h" 120 32 "$primary" "$dark" compact
+    run "$h" 120 32 "$primary" "$dark" steer
+    # These panes use main's hooks from their first prompt. Capture the
+    # original ID before manual Escape and first try the action on C.
     run "$h" 120 32 "$primary" "$dark" stale
     run "$h" 120 32 "$primary" "$dark" queued
   fi
