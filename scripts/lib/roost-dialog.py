@@ -214,15 +214,13 @@ def ended(directory, scope, members):
 
 
 def codex_command(rows, request):
-    """M11. Compare the exact rendering, including shell whitespace."""
+    """M12. The hook supplies the bytes. Compare the TUI's wrapped fields."""
     if request["tool_name"] != "Bash" or request["kind"] != "permission":
         return False
     inp = request["tool_input"]
-    command = inp["command"]
-    reason = inp.get("description")
-    if not isinstance(command, str) or not command or not isinstance(reason, str) or not reason:
-        return False
-    if any(not line or not line.isprintable() for line in command.split("\n") + [reason]):
+    command = inp.get("command")
+    reason = inp.get("description") or ""
+    if not isinstance(command, str) or not compact(command) or not isinstance(reason, str):
         return False
     # A model can quote the entire box in its output. Codex draws the
     # approval at the bottom, replacing the composer and status line.
@@ -230,25 +228,85 @@ def codex_command(rows, request):
     if rows.count(title) != 1:
         return False
     box = rows[rows.index(title):]
-    prefix = [title, "", "  Environment: local", "", "  Reason: " + reason, ""]
-    lines = command.split("\n")
-    prefix += ["  $ " + lines[0]] + ["  " + line for line in lines[1:]]
-    prefix += ["", "", "› 1. Yes, proceed (y)"]
-    if box[:len(prefix)] != prefix:
+    if (box[:4] != [title, "", "  Environment: local", ""]
+            or box[-2:] != ["", "  Press enter to confirm or esc to cancel"]):
+        return False
+    # A word wrap and an explicit line break have the same rendering.
+    # Only the comparison discards whitespace. The caller sees the exact
+    # command from the one live request, including any interior blank lines.
+    i = 4
+    if reason:
+        if not box[i].startswith("  Reason: "):
+            return False
+        i += 1
+        while i < len(box) and box[i].startswith("  "):
+            i += 1
+        if i >= len(box) or box[i] or compact("".join(box[4:i])) != compact("Reason:" + reason):
+            return False
+        i += 1
+    if i >= len(box) or not box[i].startswith("  $ "):
+        return False
+    # Read the numbered rows from the bottom. There are two empty rows
+    # after the command, with any additional blank lines belonging to it.
+    first = next((k for k in range(i + 1, len(box))
+                  if box[k] in ("› 1. Yes, proceed (y)", "  1. Yes, proceed (y)")), None)
+    if first is None or first < i + 3 or box[first-2:first] != ["", ""]:
+        return False
+    if any(row and not row.startswith("  ") for row in box[i+1:first-2]):
+        return False
+    if compact("".join(box[i:first-2])) != compact("$" + command):
         return False
     # The standing grant can wrap. It repeats a prefix, never proof of
     # the command. A clipped row or an extra choice is not this layout.
-    choices = box[len(prefix):-3]
-    return (bool(choices) and choices[0].startswith("  2. Yes, and don't ask again for commands that start with `")
-            and all(row.startswith("     ") for row in choices[1:])
-            and choices[-1].endswith("` (p)")
-            and box[-3:] == ["  3. No, and tell Codex what to do differently (esc)", "",
-                             "  Press enter to confirm or esc to cancel"])
+    choices = []
+    marks = 0
+    for row in box[first:-2]:
+        if row.startswith(("  ", "› ")) and row[2:].startswith(str(len(choices) + 1) + ". "):
+            marks += row.startswith("› ")
+            choices.append(row[5:])
+        elif choices and row.startswith("     "):
+            choices[-1] += row[5:]
+        else:
+            return False
+    if marks != 1 or len(choices) not in (2, 3):
+        return False
+    if len(choices) == 3:
+        standing = "Yes, and don't ask again for commands that start with `"
+        if not re.fullmatch(re.escape(compact(standing)) + r".+`\(p\)", compact(choices[1])):
+            return False
+    return (choices[0] == "Yes, proceed (y)"
+            and choices[-1] == "No, and tell Codex what to do differently (esc)")
+
+
+def codex_composer(rows, x, y):
+    """M12. Measure from the live insertion point, not quoted text."""
+    if x != 2 or not 1 <= y < len(rows) or not rows[y].startswith("› ") or rows[y-1]:
+        return False
+    tail = rows[y+1:]
+    # A status row and shortcut hint, just the hint, or neither. The
+    # pane capture retains every physical row, even an empty final row.
+    return (len(tail) <= 3 and all(not row or row.startswith("  ") for row in tail)
+            and all("Press enter to confirm" not in row for row in rows[y:]))
+
+
+def codex_running(rows, request):
+    """A busy composer alone cannot prove which tool was approved."""
+    command = request["tool_input"]["command"]
+    receipt = "✔ You approved codex to run " + command + " this time"
+    running = "• Running " + command
+    return (rows.count(receipt) == 1 and rows.count(running) == 1
+            and rows.index(receipt) < rows.index(running)
+            and any(row.startswith("• Working (") and "esc to interrupt" in row
+                    for row in rows[rows.index(running) + 1:]))
 
 
 def main(directory, latest, records, mode="json"):
     if mode == "ended":
         return ended(directory, latest, records)
+    if mode == "composer":
+        x, y, _, height, cursor_on = map(int, os.environ["ROOST_ANSWER_POSITION"].split("/"))
+        rows = sys.stdin.buffer.read().decode("utf-8").splitlines()
+        return 0 if cursor_on and len(rows) == height and codex_composer(rows, x, y) else 6
     # The pane is not an address for an individual agent. A local key
     # can advance Claude's queue without any change to the hook records.
     if records and (records.count("|") != 1 or not records.endswith("|")):
@@ -276,9 +334,9 @@ def main(directory, latest, records, mode="json"):
                 or request.get("_session") != hashlib.sha256(session.encode()).hexdigest()):
             return refuse("unknown_pane", mode)
         if mode == "closed":
-            # Interrupt and PostToolUse supply the outcome. Neither a
-            # different command nor a missing footer proves closure.
-            return 6
+            # The caller separately establishes the composer and requires
+            # the same outstanding request. A partial repaint proves nothing.
+            return 0 if codex_running(rows, request) else 6
         if not codex_command(rows, request):
             return refuse("screen_mismatch", mode)
         return emit(request, mode)

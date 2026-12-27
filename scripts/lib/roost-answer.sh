@@ -280,6 +280,12 @@ roost_answer_send() {
   local pane="$1" fp="$2" key="$3" value="$4" nonce="$5" cond got command
   local guard_fp="${published_fp:-$fp}"
   cond="#{&&:#{==:#{@agent_state},blocked},#{&&:#{m:$guard_fp *,#{@roost-dialog}},#{&&:#{?#{m:$fp *,#{@roost-answered}},,1},#{==:#{pane_in_mode},0}}}}"
+  # M12. Cursor visibility belongs to the proof: a selected row and
+  # the composer can share y. Neither the pane lock nor the fingerprint
+  # changes when a human dismisses the box and a slow command starts.
+  [[ "${answer_geometry:-}" =~ ^[0-9]+/[0-9]+/[0-9]+/[0-9]+/[01]$ ]] || return 1
+  cond="#{&&:#{==:$ROOST_ANSWER_GEOMETRY,$answer_geometry},$cond}"
+  cond="#{&&:#{==:#{synchronize-panes},0},$cond}"
   command="send-keys -t $pane $key ; set-option -p -t $pane @roost-answered '$value' ; set-option -p -t $pane @roost-answer-nonce '$nonce'"
   # While a newer PermissionRequest is reading its payload the old
   # fingerprint can still be present. A queued prompt must not take its key.
@@ -324,7 +330,7 @@ roost_dialog_read() {
   local screen
   # Check the legacy markers on the SAME sample as the owner, counter
   # and measured-box checks. A second capture could describe a sibling.
-  if [ "${5:-json}" = fingerprint ]; then
+  if [ "$#" -ge 6 ]; then
     screen="$6"
   else
     screen="$(roost_target_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
@@ -336,6 +342,25 @@ roost_dialog_read() {
   esac
   printf '%s\n' "$screen" | ROOST_DIALOG_SESSION="$session" python3 -B "$ROOST_HOME/scripts/lib/roost-dialog.py" \
     "$2" "$3" "$4" "${5:-json}" 2>/dev/null
+}
+
+# Read the dimensions and cursor in the same tmux queue as the box.
+# Both samples replace this value. Only the locked sample reaches send.
+ROOST_ANSWER_GEOMETRY='#{cursor_x}/#{cursor_y}/#{pane_width}/#{pane_height}/#{cursor_flag}'
+roost_answer_capture() {
+  local sample condition=1 join=""
+  if [ "${2:-}" = -J ]; then join=-J; fi
+  answer_geometry=""
+  # roost_target_tmux quotes every argument for a single command. Here
+  # the semicolon must separate commands inside the stable-ID branch.
+  [[ "$1" =~ ^%[0-9]+$ ]] || return 1
+  if [ -n "${RW_STABLE_ID:-}" ]; then condition="$(roost_target_condition 1)"; fi
+  sample="$(t if-shell -F -t "$1" "$condition" \
+    "display-message -p -t $1 '$ROOST_ANSWER_GEOMETRY' ; capture-pane -p $join -t $1" "" 2>/dev/null)" || return 1
+  case "$sample" in *$'\n'*) ;; *) return 1 ;; esac
+  answer_geometry="${sample%%$'\n'*}"
+  [[ "$answer_geometry" =~ ^[0-9]+/[0-9]+/[0-9]+/[0-9]+/[01]$ ]] || return 1
+  screen="${sample#*$'\n'}"
 }
 
 # The original answer verb has a marker check for callers without a
@@ -352,12 +377,13 @@ roost_answer_visible() {
     return 1
   fi
   if [ -z "$requests" ] && [ ! -f "${answer_dir:-}/dialog.$fp" ]; then
-    roost_answer_legacy_marked "$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
+    roost_answer_capture "$pane" -J || return 1
+    roost_answer_legacy_marked "$screen"
     return
   fi
   [ -n "$answer_dir" ] || return 1
   [ -z "$(roost_target_tmux display-message -p -t "$pane" '#{@roost-dialog-admissions}#{@roost-dialog-writer}' 2>/dev/null)" ] || return 1
-  screen="$(roost_target_tmux capture-pane -p -t "$pane" 2>/dev/null)" || return 1
+  roost_answer_capture "$pane" || return 1
   codex_session=""
   if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
     codex_session="$(roost_target_tmux display-message -p -t "$pane" '#{@roost-session}' 2>/dev/null)" || return 1

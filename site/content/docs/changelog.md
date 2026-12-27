@@ -51,6 +51,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `roost answer` refuses a moved cursor, a resized pane or synchronized
+  input at the key. `roost send --expect-session` also checks synchronization
+  before pasting and submitting. Codex approval reads fully visible wrapped
+  commands and reasons, counts identical requests separately and can confirm
+  a running command or an interruption with the status line off (#389).
+
 - On Claude Code 2.1.358, `roost answer --deny` confirms the denial and
   exits 0. A local No or Escape also clears the blocked badge when roost
   reads the transcript (#400).

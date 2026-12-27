@@ -182,6 +182,13 @@ PY
 unknown "Escape at the pane leaves no readable dialog"
 gone "transcript recovery removes the declined request"
 reset
+pr "$first"
+file="$(request)"
+saved="$(pdialog)|$(opt @roost-blocked-on)"
+hook blocked </dev/null
+assert_eq "$(pdialog)|$(opt @roost-blocked-on)" "$saved" "a legacy flagless Claude notification keeps the fingerprint and detail"
+[ -f "$file" ]; assert_true $? "a legacy Claude block retains the private request"
+reset
 printf '%s' '{"tool_name":"Bash","tool_input":{"command":"mkdir build"}}' |
   env TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest
 refused() {
@@ -235,6 +242,13 @@ dialog > "$sdir/cx"
 assert_eq "$?" 0 "a shim's complete command matches"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["complete"] and d["tool_input"]["command"]=="echo one\necho two" and "_local" not in d' "$sdir/cx"
 assert_true $? "the entire multiline command, without the private pane check"
+sed -e '/^  Reason:/{N;d;}' -e '/^  2\./d' -e 's/^  3\./  2./' "$sdir/codex-box" | paint
+reset
+codex_request '{"session_id":"main","tool_name":"Bash","tool_input":{"command":"echo one\necho two"}}'
+dialog > "$sdir/short"
+assert_eq "$?" 0 "a two-choice Codex prompt without a reason matches"
+reset
+codex_request "$cx"
 sed 's/echo two/echo too/' "$sdir/codex-box" | paint
 codex_refused screen_mismatch "same first line, different command"
 sed '/^  3\./d' "$sdir/codex-box" | paint
@@ -242,6 +256,10 @@ codex_refused screen_mismatch "clipped choices"
 { cat "$sdir/codex-box"; echo '› Ask Codex to do anything'; } | paint
 codex_refused screen_mismatch "a quoted prompt above the composer"
 paint < "$sdir/codex-box"
+codex_request "$cx"
+codex_refused multiple_requests "identical Codex commands in a single turn have no per-call ID"
+reset
+codex_request "$cx"
 codex_request '{"session_id":"main","turn_id":"next","tool_name":"Bash","tool_input":{"command":"echo one\necho two","description":"Run this probe?"}}'
 codex_refused multiple_requests "even an identical command in another turn"
 reset
@@ -256,7 +274,7 @@ codex_request "$cx"
 tmux -S "$s" set -pt "$pane" @roost-session sibling
 codex_refused unknown_pane "a different session cannot claim this request"
 file="$(request)"
-hook blocked </dev/null
+env TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest <<< "$cx"
 gone "unknown block removes the old private request"
 assert_eq "$(pdialog)|$(opt @roost-dialogs)" "|" "plain blocked revokes both fingerprint and inventory"
 reset

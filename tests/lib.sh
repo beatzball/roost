@@ -33,6 +33,9 @@ fi
 # Assigned, not defaulted: a ROOST_RECORD_DIR exported in the developer's shell
 # must not leak its real path into the suite.
 export ROOST_RECORD_DIR=""
+# An inherited absolute event sink outranks even a scratch record root.
+# Leave it unset so explicit per-file overrides and defaults still work.
+unset ROOST_EVENTS
 
 # Saved shapes (#191) are OFF for every test file unless it turns them on, by
 # the same rule and for the same reason. Saving is always on for a real user

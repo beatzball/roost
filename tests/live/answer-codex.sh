@@ -46,7 +46,9 @@ class API(http.server.BaseHTTPRequestHandler):
                         content=[dict(type='output_text', text='finished')])
         else:
             args = dict(cmd=pathlib.Path('cmd').read_text().rstrip(),
-                        sandbox_permissions='require_escalated', justification='Run this probe?')
+                        sandbox_permissions='require_escalated', justification=pathlib.Path('reason').read_text().strip())
+            if not args['justification']:
+                del args['justification']
             item = dict(type='function_call', name='exec_command', call_id='call_1',
                         arguments=json.dumps(args))
         send('output_item.done', item=item)
@@ -87,6 +89,7 @@ wait_for() {
     sleep .1
   done
 }
+echo 'Run this probe?' > reason
 echo 'touch approved' > cmd
 env -i HOME="$D" CODEX_HOME="$CODEX_HOME" PATH="$PATH" \
   ROOST_SOCKET="$ROOST_SOCKET" ROOST_RECORD_DIR="$ROOST_RECORD_DIR" \
@@ -139,30 +142,75 @@ test ! -e proj/denied
 T send -t %0 Escape
 echo "touch denied" > cmd
 echo 'PASS: approve once, sibling unchanged, deny interrupts'
-# Repeat at both sizes. A command can be fully present in the hook
-# and still be impossible to compare on a cropped screen.
+# M12. The choice can already be on the grant row. The letter and
+# Escape have to work independently of the selected index.
+pos() { T display -pt "$1" '#{cursor_x}/#{cursor_y}/#{pane_width}/#{pane_height}/#{cursor_flag}'; }
+failures=0
+box() {
+  local size="$1" shape="$2" key=deny pane loc cursor reason
+  local flags=""
+  reason="Run this probe?"
+  echo "touch $shape" > cmd
+  case "$shape" in
+    plain) reason="" ;;
+    explanation) reason="$(printf 'long reason %.0s' {1..21})" ;;
+    long) printf 'echo %0110d\n' 1 > cmd ;;
+    prefix) printf 'touch layout-probe && echo %0220d\n' 1 > cmd ;;
+    multiline) printf 'echo one\necho two\necho three\n' > cmd ;;
+    blank) printf 'echo one\n\necho two\n' > cmd ;;
+    heredoc) printf 'cat <<EOF\nline\nEOF\n' > cmd ;;
+    touch) echo 'touch layout-probe' > cmd ;;
+    selected) echo 'touch moved' > cmd ;;
+    slow) echo 'sleep 8' > cmd; key=approve ;;
+    bare) flags="-c 'tui.status_line=[]'" ;;
+  esac
+  printf '%s' "$reason" > reason
+  pane="$(T new-window -P -F '#{pane_id}' -c "$D/proj" "exec '$root/shims/codex' $flags probe")"
+  T resize-window -t "$pane" -x "${size%x*}" -y "${size#*x}"
+  wait_for "$pane" 'Press enter to confirm'
+  if [ "$shape" = selected ]; then
+    sleep .4
+    T send -t "$pane" Down
+    wait_for "$pane" '› 2.'
+    if [ "$size" = 80x24 ]; then key=approve; fi
+  fi
+  cursor="$(pos "$pane")"
+  if ! "$R" dialog --json "$pane" > visible 2>err; then
+    cat visible err >&2
+    T capture-pane -pt "$pane"
+    return 1
+  fi
+  python3 -c 'import json; assert json.load(open("visible"))["tool_input"]["command"] == open("cmd").read().rstrip()' || return 1
+  if ! "$R" answer --json --expect "$(fp visible)" "$pane" "--$key" > result; then
+    cat result >&2
+    T capture-pane -pt "$pane"
+    return 1
+  fi
+  # The placeholder is selected at startup and can vary by TUI version.
+  wait_for "$pane" '› '
+  loc="$(pos "$pane")"
+  test "$cursor" != "$loc" || return 1
+  test "${cursor##*/}/${loc##*/}" = 0/1 || return 1
+  test -z "$(T capture-pane -pt "$pane" | grep 'Press enter to confirm')" || return 1
+  if [ "$shape" = slow ]; then
+    grep -q '"confirmed":"screen"' result || return 1
+    test "$(T display -pt "$pane" '#{@agent_state}')" = blocked || return 1
+  elif [ "$key" = deny ]; then
+    test "$(T display -pt "$pane" '#{@agent_state}')" = idle || return 1
+  else
+    test -f proj/moved || return 1
+  fi
+  echo "PASS: $size $shape $key $cursor -> $loc"
+}
 for size in 80x24 200x50; do
-  for shape in long multiline; do
-    if [ "$shape" = long ]; then
-      printf 'echo %0110d\n' 1 > cmd
-    else
-      printf 'echo one\necho two\necho three\n' > cmd
+  for shape in plain explanation long prefix multiline blank heredoc touch selected slow bare; do
+    if ! box "$size" "$shape"; then
+      echo "FAIL: $size $shape"
+      failures=$((failures + 1))
     fi
-    pane="$(T new-window -P -F '#{pane_id}' -c "$D/proj" "exec '$root/shims/codex' probe")"
-    T resize-window -t "$pane" -x "${size%x*}" -y "${size#*x}"
-    wait_for "$pane" 'Press enter to confirm'
-    if [ "$size/$shape" = 80x24/long ]; then
-      if "$R" dialog --json "$pane" > long; then exit 1; fi
-      grep -q screen_mismatch long
-      T send -t "$pane" Escape
-    else
-      ready "$pane" visible
-      python3 -c 'import json; assert json.load(open("visible"))["tool_input"]["command"] == open("cmd").read().rstrip()'
-      "$R" answer --json --expect "$(fp visible)" "$pane" --deny
-    fi
-    echo "PASS: $size $shape"
   done
 done
+test "$failures" = 0 || exit 1
 
 # Both clients inherit the app-server pane in their hooks (#145).
 # A real local server exercises that routing even without a managed daemon.

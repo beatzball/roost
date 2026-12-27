@@ -220,11 +220,11 @@ sock="$ROOST_SELF_SOCK"
 # server orders admissions. A hook can block on EOF indefinitely, and the
 # permissions API gives us no monotonic counter to sort by on its return.
 # A failed admission can still badge the pane, but cannot name a request.
-# A plain block is an unknown request. Use the empty permission path
-# to revoke the old writer and inventory in the same stamp. Claude's
-# second notification identifies an existing prompt and keeps its token.
+# A flagless Claude notification can repeat a permission hook. Only
+# an explicit report from the Codex adapter says the pane is unowned.
+# Revoke through the normal writer fence, including a writer in flight.
 dialog_unowned=0
-if [ "$state" = blocked ] && [ "$notification_hook" = 0 ] && [ "$permission_request_hook" = 0 ]; then
+if [ "$state" = blocked ] && [ "${2:-}" = --codex-unowned-hook ]; then
   permission_request_hook=1
   dialog_unowned=1
 fi
@@ -1451,7 +1451,7 @@ dialog_harness="${ROOST_DIALOG_HARNESS:-claude}"
 case "$dialog_harness" in claude|codex) ;; *) dialog_harness="" ;; esac
 if { [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ]; } \
    && [ "$state" = "blocked" ] && { [ "$dialog_unowned" = 1 ] || [ ! -t 0 ]; }; then
-  if [ "$dialog_unowned" = 1 ]; then
+  if [ -t 0 ]; then
     payload=""
   else
     payload="$(cat 2>/dev/null || true)"
@@ -1566,10 +1566,11 @@ actor = sub if isinstance(sub, str) else ""
 key = canon
 if name == "AskUserQuestion" and isinstance(inp, dict) and "questions" in inp:
     key = json.dumps(inp["questions"], sort_keys=True)
-# Identical commands in two turns still need two admissions. A repeated
-# hook from the same turn and session retains the original fingerprint.
+# M12: Codex supplies session and turn, but no call ID. Two calls
+# within one turn can be byte-identical. Each admission counts, even
+# when the tool input and owner match an earlier one.
 if harness == "codex":
-    key = json.dumps([d.get("session_id"), d.get("turn_id"), key])
+    key = fp
 role = hashlib.sha256((actor + "\0" + key).encode("ascii")).hexdigest()
 sys.stdout.write("%s %d %s %s %s\n" % (kind, opts, digest, fp, role))
 # Reuse this parse. Only the directory is passed on argv. Keep the input

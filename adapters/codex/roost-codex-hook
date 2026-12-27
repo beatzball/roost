@@ -331,19 +331,32 @@ export ROOST_NOTIFY_DEFER=1
 # identity block at the bottom of this file gives: there, $TMUX_PANE names
 # whichever codex pane started first, and a dialog record on a pane whose
 # screen does not show that dialog is worse than none. The badge is still sent
-# that same wrong way, flagless, exactly as it was before this change
+# that same wrong way, now with an explicit revocation of the old request
 # (docs/known-gaps.md, #145). The PID check below also works when ps is unavailable.
 #
 # The payload is read only under the guards the Stop read uses: not a tty, and
-# inside tmux. Otherwise the sink is called flagless, as before.
+# inside tmux. Otherwise the sink still gets no request input.
 # The shared server can inherit the first client's pane. Even ps can
 # fail here. Only the process the shim exec'd can own an answerable box.
-# A skipped shim gets only a badge, even if the command text matches.
+# A TUI started before an upgrade has no PID mark. Its old description
+# still goes to events and notifications when ps positively identifies the
+# local parent. Never publish a request on that weaker evidence.
 dialog_payload=0
-if [ "$event" = "PermissionRequest" ] && [ ! -t 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] &&
-   [ "${ROOST_CODEX_TUI:-}" = "$PPID" ]; then
-  payload="$(cat 2>/dev/null || true)"
-  dialog_payload=1
+if [ "$event" = PermissionRequest ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
+  if [ ! -t 0 ] && [ "${ROOST_CODEX_TUI:-}" = "$PPID" ]; then
+    payload="$(cat 2>/dev/null || true)"
+    dialog_payload=1
+  else
+    payload=""
+    parent="$(ps -o command= -p "$PPID" 2>/dev/null || true)"
+    case "$parent" in
+      *app-server*) ;;
+      codex|codex\ *|*/codex|*/codex\ *)
+        if [ ! -t 0 ]; then payload="$(cat 2>/dev/null || true)"; fi ;;
+    esac
+    printf '%s' "${payload:-}" | ROOST_AGENT_NAME=codex "$sink" blocked --codex-unowned-hook || true
+    exit 0
+  fi
 fi
 
 # Interrupt: `idle --interrupted` with stdin from /dev/null, which is not a

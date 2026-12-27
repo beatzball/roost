@@ -676,6 +676,40 @@ assert_eq "$rc,$out" "0,$cp_ approve $cfp" "a C-locale server and client: a well
 assert_eq "$(delivered_keys cl)" "31" "...with one key"
 tmux -S "$cs" kill-server 2>/dev/null
 
+# Interpose after the locked screen proof. The badge, request and
+# fingerprint stay unchanged, as on a slow command approved by a human.
+mkdir -p "$work/dispatch"
+cat > "$work/dispatch/tmux" <<'SH'
+#!/bin/bash
+case "$*" in
+  *"send-keys -t $RACE_PANE 1 ; set-option"*)
+    case "$RACE" in
+      visibility) printf '\033[?25l' > "$RACE_TTY" ;;
+      cursor) printf '\033[2J\033[Hcomposer' > "$RACE_TTY" ;;
+      size) "$REAL_T" -S "$ROOST_SOCKET" resize-window -t "$RACE_PANE" -x 201 ;;
+      sync) "$REAL_T" -S "$ROOST_SOCKET" set -w -t "$RACE_PANE" synchronize-panes on ;;
+    esac
+    sleep .1
+    : > "$RACE_TRACE" ;;
+esac
+exec "$REAL_T" "$@"
+SH
+chmod +x "$work/dispatch/tmux"
+export REAL_T="$(command -v tmux)"
+for race in cursor visibility size sync; do
+  rp="$(open_dialog fixed "race-$race")"
+  export RACE_PANE="$rp" RACE="$race" RACE_TTY="$(T display -pt "$rp" '#{pane_tty}')" RACE_TRACE="$work/$race.at"
+  other="$(T split-window -dt "$rp" -P -F '#{pane_id}' 'cat')"
+  # Only the visibility case needs the synthetic box to start with
+  # its cursor on. Real TUIs hide it while selecting permissions.
+  if [ "$race" = visibility ]; then printf '\033[?25h' > "$RACE_TTY"; sleep .1; fi
+  PATH="$work/dispatch:$PATH" ans --json --expect "$(fpof "$rp")" "$rp" --approve
+  test -f "$RACE_TRACE"; assert_true $? "the $race change reached dispatch"
+  assert_contains "$out" '"delivery":"none"' "$race at dispatch refuses the key"
+  assert_eq "$(keys "race-$race")|$(T capture-pane -pt "$other" | tr -d '\n')" "|" "neither split got the key on $race"
+  T kill-window -t "$rp"
+done
+
 # --- 7. the one-command send refuses a dialog that moved (§3.1 step 9) --------
 # The window is too small to hit through the verb on demand, so the PROPERTY
 # is asserted on the function that closes it: the test and the send are one
@@ -683,6 +717,7 @@ tmux -S "$cs" kill-server 2>/dev/null
 . "$HERE/scripts/lib/roost-answer.sh"
 t() { tmux -S "$s" "$@"; }
 r="$(open_dialog none r)"; fp="$(fpof "$r")"
+answer_geometry="$(T display -pt "$r" "$ROOST_ANSWER_GEOMETRY")"
 roost_answer_send "$r" 0123456789ab 1 "0123456789ab 1790000000 approve program" "1.1"; src=$?
 assert_eq "$src|$(keys r)|$(opt "$r" @roost-answered)" "1||" "a stale fingerprint at the send: refused, no key, no record"
 T set -p -t "$r" @roost-answered "$fp 1790000000 approve terminal"

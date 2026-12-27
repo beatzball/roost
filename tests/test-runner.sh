@@ -62,10 +62,11 @@ for var in HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME COPILOT_HOME CODEX_
            PI_CODING_AGENT_DIR OPENCODE_CONFIG_DIR CLAUDE_SETTINGS CLAUDE_CONFIG_DIR; do
   case "${!var}" in "${ROOST_TEST_HOME:-missing}/"*) ;; *) echo "$var escaped"; exit 1 ;; esac
 done
+[ -z "${ROOST_EVENTS+x}" ] || { echo 'events escaped'; exit 1; }
 mkdir -p "$XDG_STATE_HOME/roost/pane-ids"
 touch "$XDG_STATE_HOME/roost/pane-ids/marker"
 EOF
-out="$(env -u ROOST_TEST_HOME HOME="$canary" XDG_CONFIG_HOME="$canary" XDG_DATA_HOME="$canary" \
+out="$(env -u ROOST_TEST_HOME ROOST_EVENTS="$canary/events" HOME="$canary" XDG_CONFIG_HOME="$canary" XDG_DATA_HOME="$canary" \
   XDG_STATE_HOME="$canary" COPILOT_HOME="$canary" CODEX_HOME="$canary" PI_CODING_AGENT_DIR="$canary" \
   OPENCODE_CONFIG_DIR="$canary" CLAUDE_SETTINGS="$canary/settings.json" CLAUDE_CONFIG_DIR="$canary" \
   bash "$fixdir/test-direct.sh" 2>&1)"; rc=$?
@@ -82,3 +83,26 @@ cd "$(dirname "$0")/.."
 EOF
 out="$(cd "$fixdir/tests" && env -u ROOST_TEST_HOME bash test-relative.sh 2>&1)"; rc=$?
 assert_eq "$rc|$out" '0|isolated' 'a test invoked from tests/ can cd before loading the isolation wrapper'
+
+# The runner also runs files without lib.sh. A fresh events/why directory
+# in the caller's state tree can be ordinary live activity. Only pane
+# records have a numeric boot and pane, and therefore need a live socket.
+mkdir -p "$fixdir/check"
+cp "$fixdir/run.sh" "$fixdir/check/"
+cat > "$fixdir/check/test-log.sh" <<'EOF'
+#!/bin/bash
+test -z "${ROOST_EVENTS+x}" || { echo 'inherited event destination'; exit 1; }
+sleep 1
+mkdir -p "$CONTROL/events/why"
+if [ "${LEAK:-}" = 1 ]; then mkdir -p "$CONTROL/1234-567/89"; fi
+echo "  PASS: event canary"
+EOF
+chmod +x "$fixdir/check/test-log.sh"
+probe_log() {
+  (cd "$fixdir/check" && XDG_STATE_HOME="$canary" CONTROL="$canary/roost/panes" \
+    ROOST_EVENTS="$canary/event-sink" LEAK="$1" bash run.sh)
+}
+out="$(probe_log 0 2>&1)"
+assert_eq "$?" 0 "runner ignores events/why and strips the caller's event destination"
+out="$(probe_log 1 2>&1)"
+assert_contains "$out" "1234-567/89" "a new socketless pane record still trips the runner"

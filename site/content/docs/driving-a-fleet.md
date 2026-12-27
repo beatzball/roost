@@ -774,6 +774,10 @@ command fails that check. A shell can switch to a same-name job after
 can also start typing after the last input check and mix text with the
 message. Use `--agent-only` when you require the agent to own the pane PID.
 
+Turn off tmux `synchronize-panes` before a session send. roost checks
+before both paste and Enter. If synchronization starts after the paste,
+the text may stay in the editor. Look at the pane before trying again.
+
 With `--expect-session`, roost waits for a **confirmed empty editor** in
 Claude Code, Codex and Pi. A cursor on a continuation row, an unfamiliar
 theme or a missing Python reader can hold the send just like a draft.
@@ -1144,12 +1148,13 @@ Everything else is refused, and nothing is sent: any other Claude dialog (a `Web
 
 **An MCP form is refused by name.** When an MCP server asks you to fill in a form or confirm something, Claude's `Elicitation` hook records it: `dialog.kind` is `elicitation`, and `roost answer` exits `8` with *this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane*. A form's buttons have no numbers, and Enter submits whichever one is selected, which is **Accept** when the form opens. So answer it at the pane. On a Claude whose settings lack the `Elicitation` hook, the form is badged only by its `Notification`: `dialog` is `null`, and `roost answer` refuses it as a dialog it cannot name.
 
-Before it sends, it checks that the pane reads blocked, that the dialog is the one you named and not already answered, that the dialog is on the pane's screen, and that the pane is not in copy mode. It checks the visible request again under the pane lock and checks the badge and request set in the tmux command that sends the key. A local key can still change the screen in the brief interval between the last capture and delivery. Afterwards it waits up to 3 seconds to see the answer land: the agent goes back to work, a new dialog opens, Claude's transcript records the decline, or the dialog leaves the screen. `@roost-answer-timeout` changes the wait (1 to 30 seconds).
+Before it sends, it checks that the pane reads blocked, that the dialog is the one you named and not already answered, that the dialog is on the pane's screen, and that the pane is not in copy mode. It checks the request again under the pane lock. In the tmux command that sends the key, it checks the badge, open requests, cursor position and visibility, pane dimensions and that synchronization is off. A local answer that leaves all those values unchanged can still race the key. Afterwards it waits up to 3 seconds to see the answer land: the agent goes back to work, a new dialog opens, Claude's transcript records the decline, or the dialog leaves the screen. `@roost-answer-timeout` changes the wait (1 to 30 seconds).
 
 A tool can keep running after approval. Claude's input prompt above the
 `esc to interrupt` line can confirm that the box closed. A clipped or
 unchanged question leaves the answer unconfirmed. Codex must show its
-composer again and report the outcome through a hook. A decline ends
+composer again. While a slow tool runs, roost can confirm approval from
+the one-time receipt and the running command above the composer. A decline ends
 the turn with `idle` and an interruption record.
 
 On older Claude Code versions with `Esc to cancel` on the last line,

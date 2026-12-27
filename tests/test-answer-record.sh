@@ -200,14 +200,31 @@ assert_eq "$(pstate)" blocked "codex: PermissionRequest badges blocked"
 assert_eq "$(tailw | cut -d' ' -f1-3)" "codex permission 0" "codex: its command approval records a codex permission dialog"
 assert_eq "$(opt @roost-blocked-on)" "Bash: mkdir cxdir-a1" "codex: ...and what it is about (the description was Claude's only)"
 assert_eq "$(opt @roost-transcript)" "" "codex: ...and no transcript, which only a Claude transcript reader would read"
-# Under codex's shared app-server the pane is not known (#145): the flagless
-# stamp, as before, and no record. The same stand-in parent as test-identity.
+# Upgrade while the TUI is running. Its local parent predates the PID
+# mark. ps identifies it for the notification, never for a key.
+reset
+mkdir -p "$sdir/local"
+cat > "$sdir/local/codex" <<'EOF'
+#!/bin/bash
+"$1" PermissionRequest
+:
+EOF
+chmod +x "$sdir/local/codex"
+env ROOST_EVENTS="$sdir/upgrade-events" TMUX="$s,0,0" TMUX_PANE="$pane" "$sdir/local/codex" "$CODEX" <<< "$CODEX_PR"
+assert_eq "$(opt @roost-blocked-on)|$(pdialog)" "Bash: mkdir cxdir-a1|" "pre-upgrade TUI keeps its description without any keys"
+why="$(ROOST_EVENTS="$sdir/upgrade-events" "$ROOST" events --pane "$pane" 2>/dev/null |
+  python3 -c 'import json,sys; print(json.loads(sys.stdin.readlines()[-1])["reason"])')"
+assert_eq "$why" "$(opt @roost-blocked-on)" "the pre-upgrade description reaches the blocked event"
+# Under codex's shared app-server the pane is not known (#145): an explicit
+# revocation, the blocked badge, and no record. The same stand-in parent as test-identity.
 mkdir -p "$sdir/bin"
 cat > "$sdir/bin/app-server" <<EOF
 #!/usr/bin/env bash
 "$CODEX" "\$@"
 EOF
 chmod +x "$sdir/bin/app-server"
+reset
+env ROOST_CODEX_TUI="$$" TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest <<< "$CODEX_PR"
 # Leave the previous request up. An unowned block must revoke it.
 printf '%s' "$CODEX_PR" | env TMUX="$s,0,0" TMUX_PANE="$pane" "$sdir/bin/app-server" PermissionRequest
 assert_eq "$(pstate)|$(pdialog)|$(opt @roost-blocked-on)" "blocked||" "codex under its shared app-server: badged, with no record and no description"

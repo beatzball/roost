@@ -4897,7 +4897,7 @@ EOF
     case "$src" in 0) delivery=sent ;; 1) delivery=none ;; esac
     if [ "$src" -eq 1 ]; then
       roost_target_require answer
-      echo "roost answer: '$raw' changed before the key was sent (a new dialog, an answer at the pane, or copy mode). Nothing was sent" >&2
+      echo "roost answer: '$raw' changed before the key was sent (a new dialog, a moved cursor, a resize, synchronized panes, a local answer, or copy mode). Nothing was sent" >&2
       exit 7
     elif [ "$src" -ne 0 ]; then
       echo "roost answer: the key may have been sent to '$raw'. Do NOT answer again. Check the pane" >&2
@@ -4989,17 +4989,15 @@ EOF
       crest="${crest#*|}"
       now_state="${crest%%|*}"; cdrec="${crest#*|}"
       if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
-        # M11: a sibling's tool result can change the badge while the
-        # box stays up. Require the composer to return as well. Check
-        # the last four rows so a transcript quoting it cannot count.
-        case "$now_state" in
-          blocked) sleep 0.05; i=$((i + 1)); continue ;;
-        esac
-        composer="$(roost_target_tmux capture-pane -p -t "$pane" -S -4 2>/dev/null | tail -4)"
-        case "$composer" in
-          "› "*$'\n\n  '*$'\n  '*) ;;
-          *) sleep 0.05; i=$((i + 1)); continue ;;
-        esac
+        # A sibling's tool result can change the badge with the box still
+        # up. Require the live composer (including its cursor) in all cases.
+        # For a long-running tool PostToolUse has not yet cleared blocked.
+        if ! roost_answer_capture "$pane" ||
+           ! printf '%s\n' "$screen" | ROOST_ANSWER_POSITION="$answer_geometry" python3 -B \
+             "$ROOST_HOME/scripts/lib/roost-dialog.py" "" "" "" composer 2>/dev/null; then
+          screen_at=""
+          sleep 0.05; i=$((i + 1)); continue
+        fi
         # Only Interrupt writes this pair. An unrelated idle badge
         # cannot confirm Escape.
         if [ "$action" = deny ] && [ "$now_state" = idle ] &&
@@ -5028,7 +5026,15 @@ EOF
         if [ "$kept" = 1 ] && [ "$legacy_screen" = 0 ]; then
           # A blank capture or an unrecognized footer cannot confirm a
           # question. Require a different measured box or the input prompt.
-          if roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed >/dev/null; then closed=1; fi
+          if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
+            # The receipt, running hint and composer must be simultaneous.
+            if [ "$cdrec" = "$published" ] &&
+               roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed "$screen" "$codex_session" >/dev/null; then
+              closed=1
+            fi
+          elif roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed >/dev/null; then
+            closed=1
+          fi
         else
           answer_screen="$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
           roost_answer_legacy_marked "$answer_screen" || closed=1
