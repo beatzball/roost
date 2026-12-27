@@ -11,7 +11,22 @@ work="$(mktemp -d /tmp/rs.XXXXXX)"
 export HOME="$work" XDG_CONFIG_HOME="$work/config" ROOST_RECORD_DIR="$work/records"
 unset TMUX TMUX_PANE
 roost_test_server || exit 1
-trap 'roost_test_teardown; rm -rf "$work"' EXIT
+# Killing tmux closes the PTY, but the pane job can finish its last write
+# after the kill-server client returns. Wait for our own pane shells before
+# removing their receipt directory. Only the private test server is queried.
+cleanup() {
+  local jobs pid i
+  jobs="$(T list-panes -a -F '#{pane_pid}' 2>/dev/null || true)"
+  roost_test_teardown
+  for pid in $jobs; do
+    for ((i=0;i<100;i++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+  done
+  rm -rf "$work"
+}
+trap cleanup EXIT
 export ROOST_SOCKET="$ROOST_TEST_SOCK"
 T set -g @roost-send-turn-timeout 0
 T set -g @roost-send-enter-delay 0.2
@@ -36,8 +51,7 @@ cat > "$work/job" <<'SH'
 set -m
 "$1/$5" /bin/bash "$1/run" "$@"
 echo returned
-read -r line
-echo "$line" > "$1/shell"
+if read -r line; then echo "$line" > "$1/shell"; fi
 SH
 cat > "$work/run" <<'SH'
 /bin/bash -c '. "$1/scripts/lib/roost-identity.sh"; roost_identity_stamp "$ROOST_TEST_SOCK" "$TMUX_PANE" shared-session "$2" "$3" ""' reporter "$2" "$1/$3" "$5"
@@ -198,14 +212,23 @@ delivery_cases() {
   check $? 8 maybe 'confirmed empty editor after paste'
   assert_file_absent "$file" 'no Enter on a discarded paste'
   assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e6d69737365641b5b3230317e' 'paste only'
-  launch question '' 1 claude
-  : > "$file.jsonl"
+  launch question
+  T set -p -t "$p" @agent_state working
   : > "$file.ask"
-  T set -p -t "$p" @roost-transcript-path "$file.jsonl"
+  send "$target" "board reply"
+  check $? 8 maybe 'working badge over a question after paste'
+  assert_file_absent "$file" 'no Enter selects Blue'
+  assert_eq "$(tail -c 1 "$file.keys" | od -An -tx1 | tr -d ' ')" 7e 'bracket end is the last byte'
+  launch replaced
+  : > "$file.replace"
+  send "$target" "board reply"
+  check $? 8 maybe 'a different draft is not our text'
+  assert_file_absent "$file" 'no Enter into the replacement draft'
+  launch immediate '' 1 claude
+  : > "$file.followup"
   send "$target" ask
-  check $? 0 sent 'a dialog hides the submitted editor with a matching receipt'
-  assert_eq "$(cat "$file")" '"ask"' 'no extra Enter into the open dialog'
-  assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e61736b1b5b3230317e0d' 'no second key in the question'
+  check $? 8 maybe 'dialog immediately after submission'
+  assert_eq "$(cat "$file")" '"ask"' 'one Enter before the question'
   launch quoted
   send "$target" $'Trust this folder?\n1. Trust and continue'
   check $? 0 sent 'quoted trust dialog in the composer'
@@ -213,39 +236,42 @@ delivery_cases() {
   "$root/bin/roost" send --input-wait 1 "$target" hello > "$work/out" 2>"$work/err"
   assert_eq $? 6 "plain occupied timeout"
   assert_eq "$(grep -c 'still contains text after 1s' "$work/err")" 1 'plain timeout wording'
+  paragraph="$(printf '%0763d' 1)"
   for harness in codex claude; do
-    launch "receipt-$harness" '' 1 "$harness"
-    : > "$file.jsonl"
-    : > "$file.scroll"
-    T set -p -t "$p" @roost-transcript-path "$file.jsonl"
-    send "$target" $'one\ntwo\n'
-    check $? 0 sent "unreadable draft, fresh $harness receipt"
-    assert_eq "$(cat "$file")" '"one\ntwo\n"' "one $harness Enter"
+    for phase in first working; do
+      launch "$harness-$phase" '' 1 "$harness"
+      : > "$file.scroll"
+      if [ "$phase" = working ]; then T set -p -t "$p" @agent_state working; fi
+      send "$target" "$paragraph"
+      check $? 0 sent "$harness $phase scrolled paragraph"
+      assert_eq "$(cat "$file")" "\"$paragraph\"" "one $harness $phase Enter"
+    done
   done
-  launch no-proof
-  : > "$file.scroll"
-  T set -p -t "$p" @agent_state working
-  send "$target" uncertain
-  check $? 8 maybe 'empty after an unseen draft and a busy badge'
-  assert_eq "$(cat "$file")" '"uncertain"' 'one submission while uncertain'
-  for race in foreign buffered; do
-    launch "$race" '' 1 claude
-    : > "$file.jsonl"
-    : > "$file.scroll"
-    T set -p -t "$p" @roost-transcript-path "$file.jsonl"
-    : > "$file.$race"
-    send "$target" same
-    check $? 8 maybe "matching text in a $race record"
-    assert_eq "$(cat "$file")" '"same"' "one submission despite $race record"
+  for harness in claude codex; do
+    launch "folded-$harness" '' 1 "$harness"
+    send "$target" "$paragraph$paragraph"
+    check $? 0 sent "folded $harness composer"
+    assert_eq "$(cat "$file")" "\"$paragraph$paragraph\"" "$harness folded submission"
   done
-  launch stale
-  : > "$file.swallow"
-  printf '%s\n' '{"type":"user","sessionId":"shared-session","message":{"role":"user","content":"again"}}' > "$file.jsonl"
-  T set -p -t "$p" @roost-transcript-path "$file.jsonl"
-  : > "$file.scroll"
+  launch hidden
+  : > "$file.obscured"
+  send "$target" hidden
+  check $? 8 maybe 'a busy view cannot replace an editor'
+  assert_file_absent "$file" 'no Enter into an unknown view'
+  launch light '' 1 claude
+  : > "$file.queue"
+  printf 'queued' > "$file.draft"
+  wait_for visible 'Press up'
+  "$root/bin/roost" send --input-wait 1 "$target" plain > "$work/out" 2>"$work/err"
+  assert_eq $? 0 'plain light composer with queued hint'
+  assert_eq "$(cat "$file")" '"plain"' 'plain received once'
+  launch duplicate '' 1 claude
   send "$target" again
-  check $? 8 maybe 'old identical receipt and unreadable draft'
-  assert_eq "$(tail -c 1 "$file.keys" | od -An -tx1 | tr -d ' ')" 0d 'one Enter despite unknown draft'
+  check $? 0 sent 'first identical submission'
+  : > "$file.swallow"
+  send "$target" again
+  check $? 8 maybe 'second identical submission loses its Enter'
+  assert_eq "$(cat "$file")" '"again"' 'only the first copy was submitted'
   launch tabs
   send "$target" $'one\ttwo'
   check $? 0 sent 'tab inside brackets'
@@ -334,8 +360,23 @@ delivery_cases() {
   send "$target" timeout
   check $? 4 sent 'submitted but no new badge'
   T set -g @roost-send-turn-timeout 0
-  "$root/bin/roost" send --json --expect-session shared-session "$target" again >&- 2>"$work/err"
+  # On Ubuntu 26.04 uutils env 0.10.0 opens /dev/null for fd 1 before
+  # starting Bash. The same Bash run directly leaves 1 closed. Probe the
+  # shebang's launcher: writing to its sink succeeds, and no file opened
+  # later by send (including stderr) may receive the document.
+  local closed_rc=8
+  if /usr/bin/env bash -c '[ /dev/fd/1 -ef /dev/null ]' >&-; then closed_rc=0; fi
+  "$root/bin/roost" send --json --expect-session shared-session "$target" closed >&- 2>"$work/err"
+  assert_eq "$?" "$closed_rc" 'closed stdout follows the shell startup policy'
+  assert_eq "$(grep -c '"schema"' "$work/err")" 0 'stderr received no JSON'
+  assert_eq "$(grep -c '^"closed"$' "$file")" 1 'closed stdout still submits once'
+  # Keep 1 open read-only across exec so printf fails with EBADF even if
+  # the launcher repairs a missing file descriptor.
+  printf 'untouched' > "$work/readonly"
+  "$root/bin/roost" send --json --expect-session shared-session "$target" again 1<"$work/readonly" 2>"$work/err"
   assert_eq "$?" 8 'stdout failure after Enter is uncertain'
+  assert_eq "$(grep -c '"schema"' "$work/err")" 0 'failed printf never leaks JSON to the diagnostic file'
+  assert_eq "$(cat "$work/readonly")" untouched 'the output file stays intact'
   assert_contains "$(cat "$file")" '"again"' 'writer failed after submission'
   T set -g @roost-send-enter-delay 0.2
 }

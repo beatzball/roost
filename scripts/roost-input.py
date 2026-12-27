@@ -5,14 +5,9 @@ The screen is evidence about an editor, not about the agent's working badge.
 An empty cursor line alone is insufficient: a multiline draft can have its
 cursor on an empty line, or at Home before the text. Never inspect scrollback.
 """
-import datetime
-import json
-import os
 import re
-import stat
 import subprocess
 import sys
-import time
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
@@ -131,7 +126,7 @@ def input_row(raw, dim, claude_cursor=False):
 # Each harness on each of 3.4 and 3.6 sent one three-line user message to
 # the loopback server after one paste-buffer -p -r and one Enter. The older
 # server fallback in roost-send-guard.sh depends on these renderings.
-def codex_input(raw_rows, x, y, after_paste=False):
+def codex_input(raw_rows, x, y):
     if not 0 <= y < len(raw_rows):
         return "unknown"
     # Inspect text only on the cursor's marker row. A marker in the transcript
@@ -141,11 +136,8 @@ def codex_input(raw_rows, x, y, after_paste=False):
     # tmux can carry SGR across a full-width row, so reconstruct the style from
     # the start of the capture even though earlier text is not draft evidence.
     dim = False
-    marker = None
-    for index, raw in enumerate(raw_rows[:y + 1]):
+    for raw in raw_rows[:y + 1]:
         visible, non_dim, dim = input_row(raw.decode("utf-8"), dim)
-        if visible.startswith("› "):
-            marker = index
     # Codex 0.167.2 draws its ghost text in DIM. Use the cell styling even
     # when the hint is clipped or changed, and when a draft's cursor is at Home.
     if visible.startswith("› "):
@@ -156,10 +148,6 @@ def codex_input(raw_rows, x, y, after_paste=False):
         # with no hint and a cursor on another row are inconclusive.
         if x == 2 and visible[2:].strip():
             return "empty"
-    elif after_paste and marker is not None and visible.startswith("  ") and non_dim.strip():
-        # A pasted block puts the cursor on the final indented continuation.
-        # Only use this to recognize the draft, never to infer emptiness.
-        return "occupied"
     return "unknown"
 
 
@@ -194,7 +182,104 @@ def classify(harness, rows, x, y, borders, draft_rows=None):
     return "unknown"
 
 
-def snapshot(tmux, pane, after_paste=False, session=False, outside_draft=False):
+def own_draft(harness, raw_rows, x, y, width, text):
+    """The active editor must end at the cursor with our text.
+
+    Measured at 80x24 and 38x12. The start can scroll away. Claude Code
+    replaces the top rule with an up count, while Codex keeps the continuation
+    indent and a blank row below. A question can leave the entire paste on
+    screen elsewhere. Never search outside the focused block for a match.
+    """
+    rows = [ANSI.sub("", row).rstrip() for row in raw_rows]
+    if not 0 <= y < len(rows) or not 0 <= x < width:
+        return False
+    if harness == "codex":
+        if y + 1 >= len(rows) or rows[y + 1]:
+            return False
+        # A choice also uses ›. Codex indents choices and puts the cursor
+        # on its answer controls. Only a composer has this left margin.
+        start = y
+        while start >= 0 and not rows[start].startswith("› "):
+            if rows[start] and not rows[start].startswith("  "):
+                break
+            start -= 1
+        clipped = start < 0 or not rows[start].startswith("› ")
+        if clipped:
+            start += 1
+    else:
+        if harness not in ("claude", "pi"):
+            return False
+        rules = renderer_borders(harness, raw_rows, width)
+        if y + 1 not in rules:
+            return False
+        start = y
+        while start > 0 and start - 1 not in rules:
+            top = rows[start - 1]
+            if harness == "claude" and len(top) == width and re.fullmatch(r"─── ↑ [1-9][0-9]* more ─+", top):
+                break
+            start -= 1
+        if not start:
+            return False
+        clipped = start - 1 not in rules
+        if harness == "claude" and not clipped and not rows[start].startswith(("❯ ", "❯\u00a0")):
+            return False
+
+    margin = 0 if harness == "pi" else 2
+    if x < margin or start > y:
+        return False
+    body = rows[start:y + 1]
+    if margin:
+        if any(row and not row.startswith("  ") for row in body[0 if clipped else 1:]):
+            return False
+        body = [row[margin:] for row in body]
+    # Codex 0.171.0 puts the viewport arrow in the last column of
+    # the first input row when a block of short lines overflows vertically.
+    if harness == "codex" and len(rows[start]) == width and body[0].endswith("  ↑"):
+        body[0] = body[0][:-1].rstrip()
+        clipped = True
+    # The last row must finish at the cursor. A Home cursor in front of
+    # the same words is not evidence of this paste. tmux trims the final
+    # blank cell. Columns differ from character counts for tabs and wide
+    # Unicode, so leave those to the full text and frame checks below.
+    if body[-1].isascii() and "\t" not in text:
+        end = margin + len(body[-1])
+        if x - end not in (0, len(text) - len(text.rstrip(" "))):
+            return False
+    # Wraps and expanded tabs can move or add whitespace. Require
+    # all available text, including the last cursor row, not just a keyword.
+    tail = "".join("".join(body).split())
+    wanted = "".join(text.split())
+    if not tail or not wanted:
+        return False
+    if clipped and harness == "codex" and (len(body) < 2 or y < len(rows) - 6):
+        return False
+    if harness == "claude":
+        if any("Send or clear your message to answer" in row for row in rows[:start]):
+            return False
+    # Measured chips at the live cursor. Claude displays the LF count and
+    # a harness-assigned serial. Codex reports the character count. Pi's
+    # editor.js uses the line count (LFs + 1) or the size in UTF-16 units.
+    if not clipped:
+        count = text.count("\n")
+        if harness == "claude" and (count or len(text) > 1000):
+            suffix = re.escape(f"+{count}lines") if count else ""
+            if re.fullmatch(r"\[Pastedtext#[1-9][0-9]*" + suffix + r"\]", tail):
+                return True
+        if harness == "codex" and len(text) > 1000 and tail == f"[PastedContent{len(text)}chars]":
+            return True
+        if harness == "pi" and (count >= 10 or len(text) > 1000):
+            units = len(text.encode("utf-16-le")) // 2
+            size = f"+{count + 1}lines" if count >= 10 else f"{units}chars"
+            if re.fullmatch(r"\[paste#[1-9][0-9]*" + re.escape(size) + r"\]", tail):
+                return True
+    if clipped:
+        # Do not let a footer or choice prove a one-word reply. Short
+        # replies need their complete marker and the entire literal text.
+        return len(tail) >= 16 and wanted.endswith(tail)
+    return tail == wanted
+
+
+def snapshot(tmux, pane, pasted=None, outside_draft=False):
     fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{@agent_state}"
     try:
         # Compare like-for-like with send's plain trust capture. The ANSI
@@ -247,8 +332,11 @@ def snapshot(tmux, pane, after_paste=False, session=False, outside_draft=False):
             if "\n".join(screen).rstrip("\n") != original or screen[start:y + 1] != wanted:
                 return ""
             return "\n".join(screen[:start] + ["[composer]"] + screen[y + 1:])
+        if pasted is not None:
+            raw_rows = [line.decode("utf-8") for line in lines[1:]]
+            return "matched" if own_draft(harness, raw_rows, x, y, width, pasted) else "unknown"
         if harness == "codex":
-            return codex_input(lines[1:], x, y, after_paste)
+            return codex_input(lines[1:], x, y)
         raw_rows = [line.decode("utf-8", "replace") for line in lines[1:]]
         rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
         # Claude Code 2.1.322 draws a non-breaking space after its marker
@@ -270,7 +358,7 @@ def snapshot(tmux, pane, after_paste=False, session=False, outside_draft=False):
                 # when the remaining hint is visibly dim.
                 # The queued hint has an intervening foreground reset.
                 try:
-                    _, non_dim, dim = input_row(raw, dim, session)
+                    _, non_dim, dim = input_row(raw, dim, claude_cursor=True)
                 except ValueError:
                     # With uncertain styling, keep visible text as draft evidence.
                     non_dim, dim = visible, False
@@ -281,82 +369,8 @@ def snapshot(tmux, pane, after_paste=False, session=False, outside_draft=False):
         return "" if outside_draft else "unknown"
 
 
-def user_record(record, harness, session):
-    """Return the first submitted user text, ignoring reply and tool records."""
-    if harness == "claude" and record.get("type") == "user":
-        message = record["message"]
-        if record.get("toolUseResult") or record.get("isMeta") or record.get("isSidechain"):
-            return None
-        if record["sessionId"] != session or message["role"] != "user":
-            raise ValueError("wrong conversation")
-        return message["content"]
-    if harness == "codex" and record.get("type") == "event_msg":
-        event = record["payload"]
-        if event["type"] == "item_completed" and event["item"]["type"] == "UserMessage":
-            content = event["item"]["content"]
-            if event["thread_id"] != session or len(content) != 1 or content[0]["type"] != "text":
-                raise ValueError("wrong thread or mixed content")
-            return content[0]["text"]
-    return None
-
-
-def submission(tmux, pane, guard, guard_format, baseline=None):
-    """Bound the fallback to this pane incarnation and an append-only JSONL tail.
-
-    A busy agent may finish a different turn during paste. Neither its state
-    nor a new reply counts. Take the offset immediately before the one guarded
-    Enter and check only the first new user record, including its session and
-    full text. Never search backwards for a match or print conversation data.
-    """
-    harness, session = guard.split("/")[4:6]
-    if harness not in ("claude", "codex"):
-        return ""
-    current = subprocess.check_output(tmux + ["display-message", "-pt", pane,
-                                      guard_format + "|#{@roost-transcript-path}"], timeout=3)
-    token, path = current.rstrip(b"\n").decode().split("|", 1)
-    if token != guard or not os.path.isabs(path) or not path.endswith(".jsonl"):
-        return ""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as log:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return ""
-        identity = [path, info.st_dev, info.st_ino]
-        if baseline is None:
-            if info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n":
-                return ""
-            return json.dumps([identity, info.st_size, time.time()])
-        previous, offset, started = json.loads(baseline)
-        if identity != previous or not 0 < info.st_size - offset <= 4194304:
-            return ""
-        log.seek(offset)
-        data = log.read(info.st_size - offset)
-        for line in data.split(b"\n")[:-1]:
-            record = json.loads(line)
-            text = user_record(record, harness, session)
-            if text is not None:
-                # A buffered write can append an old, identical prompt.
-                # Both measured records carry a UTC submission timestamp.
-                stamp = datetime.datetime.strptime(record["timestamp"], "%Y-%m-%dT%H:%M:%S.%fZ")
-                when = stamp.replace(tzinfo=datetime.timezone.utc).timestamp()
-                if not started <= when <= time.time():
-                    return ""
-                # The two measured TUIs strip trailing newlines on submission.
-                expected = sys.stdin.buffer.read().decode()
-                if text and text in (expected, expected.rstrip("\n")):
-                    return "matched"
-                break
-    return ""
-
-
 if __name__ == "__main__":
     # Explicit flag and socket: never fall back to the production server.
     tmux = ["tmux", sys.argv[1], sys.argv[2]]
-    if "--receipt" in sys.argv[4:]:
-        try:
-            print(submission(tmux, sys.argv[3], *sys.argv[sys.argv.index("--receipt") + 1:]))
-        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, subprocess.SubprocessError):
-            pass
-    else:
-        print(snapshot(tmux, sys.argv[3], after_paste="--after-paste" in sys.argv[4:],
-                       session="--session" in sys.argv[4:], outside_draft="--outside-draft" in sys.argv[4:]))
+    pasted = sys.stdin.buffer.read().decode() if "--after-paste" in sys.argv[4:] else None
+    print(snapshot(tmux, sys.argv[3], pasted=pasted, outside_draft="--outside-draft" in sys.argv[4:]))

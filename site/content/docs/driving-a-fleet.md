@@ -800,15 +800,18 @@ menu. A different build could keep the same editor while turning brackets
 off. On those servers a multiline or tabbed message to any other harness
 exits `10` before typing.
 
-Session sends use at most one paste and one Enter. A confirmed empty
-editor after paste stops Enter. A wrapped or scrolled draft can hide the
-text, so an unreadable draft can still get Enter. Roost confirms submission
-when a visible draft clears or the first new user record in
-the pinned Claude Code or Codex transcript matches the session and message.
-That fallback needs a local transcript with a known path before Enter. If neither
-check succeeds, exit `8` with `delivery: maybe` means the draft could still
-be in the editor or the agent could already have it. Inspect the
-target before retrying.
+Session sends use at most one paste and one Enter. In Claude Code, Codex
+and Pi, roost presses Enter only when the visible editor ends at the cursor
+with the pasted text. A long draft can scroll off the top. Roost can still
+check its visible end or recognize the agent’s folded paste marker. A
+question that takes focus can stop Enter even while the badge says
+`working`.
+
+After Enter, roost needs to see an empty editor to confirm submission.
+Claude Code’s queued message hint counts as empty. If either check is
+inconclusive, roost exits `8` with `delivery: maybe`. The text may still
+be in the editor or the agent may already have it, for example if a question
+replaced the editor immediately after submission. Inspect the pane before retrying.
 
 `--input-wait S` sets the input wait for this call, from 0 through 3600
 whole seconds. Zero checks once. Give the flags before the target.

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Editor with an external draft control and a byte receipt."""
-from datetime import datetime
 import json
 import os
 import select
@@ -25,22 +24,47 @@ def draw():
     border = "\x1b[38;5;244m" + "─" * width + "\x1b[0m"
     # Large pastes may collapse. The receipt, rather than this screen, proves
     # that the existing transport delivered every byte exactly once.
-    visible = "[Pasted text #1]" if len(line) > 1000 else line
+    visible = line
+    if len(line) > 1000:
+        if harness == "codex":
+            visible = f"[Pasted Content {len(line)} chars]"
+        else:
+            lines = line.count("\n")
+            visible = f"[Pasted text #1 +{lines} lines]" if lines else "[Pasted text #1]"
     if harness == "codex":
         row = "› " + visible.replace("\n", "\r\n  ") if visible else ghost
         screen = row + "\x1b[0m\r\n\r\n? for shortcuts"
         cursor = str(visible.count("\n") + 1) + ";"
     else:
-        row = "❯ " + visible
+        row = "❯ " + visible.replace("\n", "\r\n  ")
         if harness == "claude" and not visible:
             row += '\x1b[2mTry "create a util logging.py that…"\x1b[0m'
         screen = border + "\r\n" + row + "\r\n" + border
-        cursor = "2;"
+        cursor = str(visible.count("\n") + 2) + ";"
     if visible and Path(path + ".scroll").exists():
-        screen = "scrolled composer"
+        last = visible[-(width - 5):]
+        if harness == "claude":
+            top = border.replace("─" * width, "─── ↑ 4 more " + "─" * (width - 13))
+            screen = top + "\r\n  " + last + "\r\n" + border
+        else:
+            height = os.get_terminal_size(fd).lines
+            prev = visible[-2 * (width - 5):-(width - 5)]
+            screen = "\r\n" * (height - 5) + "  " + prev + "\r\n  " + last + "\r\n\r\n? for shortcuts"
+        cursor = "2;" if harness == "claude" else str(height - 3) + ";"
+        visible = last
+    if visible and Path(path + ".ask").exists():
+        screen = "Which color?\r\n› 1. Blue\r\n  2. Red\r\n\r\n› " + visible
+        cursor = str(visible.count("\n") + 2) + ";"
+    if visible and Path(path + ".replace").exists():
+        screen = "› other draft"
+    if Path(path + ".queue").exists() and line == "queued":
+        hint = "\x1b[7m\x1b[39mP\x1b[0m\x1b[38;5;240mress up to edit queued messages\x1b[0m"
+        light = border.replace("244", "245")
+        screen = light + "\r\n❯ " + hint + "\r\n" + light
+        visible = ""
     if Path(path + ".dialog").exists():
         screen = Path(__file__).with_name("trust-codex.txt").read_text().replace("\n", "\r\n")
-    if Path(path + ".unknown").exists():
+    if Path(path + ".unknown").exists() or (visible and Path(path + ".obscured").exists()):
         screen = "unreadable editor"
     sys.stdout.write("\x1b[2J\x1b[H" + screen + "\x1b[" + cursor + str(len(visible.split("\n")[-1]) + 3) + "H")
     sys.stdout.flush()
@@ -67,6 +91,8 @@ try:
                 if end < 0:
                     break
                 if not Path(path + ".discard").exists():
+                    if line == "queued" and Path(path + ".queue").exists():
+                        line = ""
                     line += carry[6:end].decode().replace("\r", "\n")
                 carry = carry[end + 6:]
             elif carry[0] == 27 and len(carry) < 6:
@@ -80,21 +106,8 @@ try:
                         continue
                     with open(path, "a") as receipt:
                         receipt.write(json.dumps(line) + "\n")
-                    if Path(path + ".jsonl").exists():
-                        if harness == "claude":
-                            record = dict(type="user", sessionId="shared-session", message=dict(role="user", content=line.rstrip("\n")))
-                        else:
-                            record = dict(type="event_msg", payload=dict(type="item_completed", thread_id="shared-session",
-                                          item=dict(type="UserMessage", content=[dict(type="text", text=line.rstrip("\n"))])))
-                        record["timestamp"] = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
-                        if Path(path + ".ask").exists():
-                            Path(path + ".dialog").touch()
-                        if Path(path + ".foreign").exists():
-                            record["sessionId"] = "another-session"
-                        if Path(path + ".buffered").exists():
-                            record["timestamp"] = "2020-01-01T00:00:00.000Z"
-                        with open(path + ".jsonl", "a") as log:
-                            print(json.dumps(record), file=log)
+                    if Path(path + ".followup").exists():
+                        Path(path + ".dialog").touch()
                     if len(sys.argv) > 2:
                         # Optional real hooks let the receipts and turn records
                         # independently prove which prompt this fixture ran.

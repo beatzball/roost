@@ -71,7 +71,7 @@ for label, color, body, want in [
     border = f"\x1b[{fg}m" + rule + "\x1b[0m"
     output = f"%0|0|0|2|1|claude|claude||1|70|working\n{border}\n❯\u00a0{body}\n{border}\n".encode()
     with patch.object(reader.subprocess, "run", return_value=CompletedProcess([], 0, output)):
-        got = reader.snapshot(["tmux", "-S", "unused"], "%0", session=True)
+        got = reader.snapshot(["tmux", "-S", "unused"], "%0")
     print("  %s: claude %s (got %s)" % ("PASS" if got == want else "FAIL", label, got))
     failed += got != want
 
@@ -122,4 +122,45 @@ for label, row, x, y, width, tail, want in [
         got = reader.snapshot(["tmux", "-S", "unused"], "%0")
     print("  %s: codex snapshot %s (got %s)" % ("PASS" if got in want else "FAIL", label, got))
     failed += got not in want
+
+
+# Pre-Enter evidence is tied to the live cursor, even when the pane keeps
+# showing our reply behind a question. Both examples are from the loopback
+# run. A matching choice label, footer or transcript is not editor evidence.
+def proof(label, harness, rows, x, y, draft, want):
+    global failed
+    got = reader.own_draft(harness, rows, x, y, 70, draft)
+    print("  %s: %s (got %s)" % ("PASS" if got == want else "FAIL", label, got))
+    failed += got != want
+
+
+words = "Go over the current settings and explain the fallback"
+proof("complete short draft", "codex", ["› Blue", ""], 6, 0, "Blue", True)
+proof("Claude text past the cursor", "claude", [claude_border, "❯ Blue", claude_border], 2, 1, "Blue", False)
+proof("Codex marker and size", "codex", ["› [Pasted Content 1800 chars]", ""], 29, 0, "x" * 1800, True)
+proof("Claude folded line count", "claude", [claude_border, "❯ [Pasted text #7 +3 lines]", claude_border],
+      27, 1, "one\ntwo\nthree\n", True)
+proof("same words off cursor", "codex", ["› Blue", ""], 2, 0, "Blue", False)
+proof("same tail inside another draft", "codex", ["› other Blue", ""], 12, 0, "Blue", False)
+proof("question with working badge", "codex", ["› " + words, "", "  › 1. Blue", "    2. Red", "",
+      "  tab to add notes | enter to submit answer", ""], 40, 5, words, False)
+proof("choice named like our text", "codex", ["  › 1. Blue", ""], 11, 0, "1. Blue", False)
+proof("question above Claude composer", "claude",
+      ["  Send or clear your message to answer · ctrl+s to stash", claude_border, "❯ Blue", claude_border],
+      6, 2, "Blue", False)
+proof("cursor after a blank continuation", "codex", ["› one", "  two", "", "", ""], 2, 2, "one\ntwo\n", True)
+proof("short unmatched suffix", "codex", ["  Blue", ""], 6, 0, words + " Blue", False)
+proof("no known composer", "codex", ["status " + words, ""], 9, 0, words, False)
+proof("wrong folded count", "codex", ["› [Pasted Content 1899 chars]", ""], 29, 0, "x" * 1800, False)
+pi_rule = "\x1b[2m" + rule + "\x1b[0m"
+proof("Pi paste line count", "pi", [pi_rule, "[paste #1 +16 lines]", pi_rule],
+      len("[paste #1 +16 lines]"), 1, "alpha\n" * 15, True)
+proof("Pi paste character count", "pi", [pi_rule, "[paste #2 1400 chars]", pi_rule],
+      len("[paste #2 1400 chars]"), 1, "a" * 1400, True)
+proof("Pi unrelated chip", "pi", [pi_rule, "[paste #2 1500 chars]", pi_rule],
+      len("[paste #2 1500 chars]"), 1, "a" * 1400, False)
+proof("different folded lines", "claude", [claude_border, "❯ [Pasted text #7 +33 lines]", claude_border],
+      28, 1, "one\ntwo\nthree\n", False)
+
+
 raise SystemExit(bool(failed))
