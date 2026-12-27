@@ -13,6 +13,66 @@ Keep it short. When an entry is fixed, delete it.
 
 ## Live risks
 
+### One Escape at the end of a turn (#388)
+
+A turn can end or a prompt can enter the queue after the last editor sample,
+so one Escape may reach the next turn: Claude starts the waiting prompt and
+Codex moves it to the draft. Exit 4 means `sent` without a matching
+receipt. The reader reports `turn_changed` when the observed ID changes and
+`unproved` when it cannot verify a matching interruption.
+
+The shared-session check can see only panes on the target tmux server, so
+a client writing the same transcript on another server can escape detection.
+
+Claude showed `esc to interrupt` in ten successive samples each before text,
+while streaming and during a shell tool at 80×24, 120×32 and 200×50.
+The idle editor lost the hint after a pre-text cancellation. Local shell
+work and manual compaction also showed the hint, so roost checks the
+running command and compaction display as well. Automatic compaction after a
+tool kept the original `promptId` on the summary. The boundary retires that
+ID for Stop until a new foreground submission appears.
+
+Measured 2026-12-27 on detached private tmux servers, with fresh homes,
+a 120 × 32 pane and loopback APIs holding a response open. Each trial sent
+one Escape unless explicitly marked double. Times below run from just
+before launching the tmux client to the first transcript read with the
+marker, sampled every 10 ms. They are single observations, including file
+flush and scheduling, not timeouts.
+
+| Input at the key | Claude Code 2.1.358 | Codex CLI 0.171.0 |
+| --- | --- | --- |
+| Empty editor, response held open | Interrupt record in 169 ms. Claude wrote a harness user row containing `[Request interrupted by user]`. | Interrupt record in 30 ms. Codex wrote `turn_aborted` with reason `interrupted` and the running turn ID. |
+| While visible text streamed | Escape stopped the stream (the same 169 ms sample). | Escape stopped the stream in 33 ms even when the working indicator disappeared. |
+| Ordinary draft while working | Interrupted, draft survived. The interrupt hint had disappeared. | Interrupted, draft survived. The footer offered Tab to queue. |
+| One queued follow-up | Enter showed `Queued` and the up-arrow editor hint. Escape interrupted the first request and the queued one ran. | Tab added queued input rows above the editor. Escape interrupted and moved the queued text into the editor. |
+| Foreground command | Escape during Bash sleep gave the tool-use interruption marker. | The command result said “aborted by user” and the turn record appeared in 33 ms. |
+| Background command plus a live response | Escape left background shells listed. The interrupt record appeared in 121 ms. | Escape left the terminal listed. The interrupt record appeared in 34 ms. |
+| Just finished, empty editor or a plain draft | One Escape left the editor intact. The permissions footer stayed visible. The second key opened rewind at 200, 350 and 500 ms. At 800 ms, 1.2 s, 2 s and 15 s it left the editor in place. | One Escape preserved the draft. In an empty editor the edit-previous-message hint lasted at least 15 seconds. A second Escape even then opened transcript browsing. |
+| Guarded `roost send` immediately after one idle Escape | The fake API received the new message. | The rollout recorded the new message and the fake API received it. |
+
+The fix-round run used the installed prompt, tool and stop hooks in fresh
+panes, including turn one before the first reply was filed. Both clients published the session and transcript path through their own hooks. At 80×24, 120×32 and 200×50 the live matrix
+holds the same loopback API before the first delta, in a visible stream, in
+one or two foreground sleeps, before the response between calls, after
+a command and a write, and with an asynchronous shell beside a foreground
+answer. It exercises the Claude task list, both themes, both Codex approval
+policies, all six Claude permission modes and the Codex editor without a
+status line. The same checks cover resumed sessions and a submission after
+`/compact`. Claude sometimes wrote no interrupt receipt before the first
+text, so a delivered key there gave `unproved`. Only a harness interruption
+row bearing the submitted `promptId` proves the named Claude prompt.
+
+On both clients a fresh submission after manual Escape had a new native
+ID, even when the projected reply number stayed the same. The old ID
+was refused. A visible queue also prevented delivery on both clients.
+Codex steering kept the same `turn_id` and Escape stopped that work, while
+Claude queued Enter and gave the next prompt a new `promptId`, so the old
+ID was refused.
+
+Two final-command checks on
+a 401-column private window (two raw readers) also refused a synchronized
+target and a late switch to synchronization. Neither reader received a byte.
+
 ### `roost save` and `roost restore` (placement only): what the shape rests on (#51, #191)
 
 Live risk, small. Part 1 of persistent sessions ships `save` and a `restore`

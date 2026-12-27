@@ -76,6 +76,13 @@ roost_send_guard_action() {
   # in the path to this checkout, including a path that looks like a format.
   probe="${probe//#/##}"
   probe="exec /bin/bash $probe $GUARD_PANE_PID $GUARD_GROUP $GUARD_PID $GUARD_BIRTH $GUARD_HARNESS"
+  # A transcript cannot be a tmux format. For interrupt, check its native
+  # prompt ID inside the same if-shell as the process.
+  local action_probe="$probe"
+  if [ -n "${11:-}" ]; then
+    local check="${11}"
+    action_probe="${check//#/##} && $probe"
+  fi
   identity="#{&&:#{==:$ROOST_SEND_GUARD_FORMAT,$token},#{==:#{pane_dead},0}}"
   if [ -n "$stable_id" ]; then identity="#{&&:$identity,#{==:#{@roost-id},$stable_id}}"; fi
   format="#{&&:$identity,#{==:#{pane_in_mode}/#{pane_input_off},0/0}}"
@@ -83,6 +90,9 @@ roost_send_guard_action() {
   if [ -n "${6:-}" ]; then
     format="$(roost_send_expect_format "$format" "$6" "$7" "$8")"
   fi
+  # Interrupt uses the same foreground probe and the same cursor gate as
+  # Enter. Its additional predicate is built only from validated turn facts.
+  if [ -n "${10:-}" ]; then format="#{&&:$format,${10}}"; fi
   # Keep the ordinary alias resolver's pane-local check and diagnostic above.
   # This final scan catches a claim added during the process probe. Each
   # visit to the intended pane emits 'a', and each live competing claim emits
@@ -96,7 +106,7 @@ roost_send_guard_action() {
     claims="#{S:#{W:#{P:#{?#{==:#{pane_id},$pane},a,#{?#{&&:#{==:#{pane_dead},0},#{m/r:^%0*${pane#%}$,#{@roost-was}}},x,}}}}}"
   fi
   format="#{&&:$format,#{m/r:^a+$,$claims}}"
-  roost_send_guard_query "$pane" "$probe" "$format" "$action" "${9:-}" || rc=$?
+  roost_send_guard_query "$pane" "$action_probe" "$format" "$action" "${9:-}" || rc=$?
   [ "$rc" = 0 ] || return "$rc"
   # The queue accepted the action. If the recipient disappeared during
   # delivery, preserve the uncertain outcome even after a final Enter. A

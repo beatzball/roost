@@ -1102,6 +1102,41 @@ would land as a key and keep the agent from being resumed.
 | `14` | the harness is not on `PATH` |
 | `15` | the conversation's directory is gone; it is not resumed anywhere else |
 
+## Stop a running turn with `roost interrupt`
+
+When you show a Stop button, call `--check` and keep the session and prompt
+IDs with that button. The check sends no key. Enable Stop only when `ready`
+is true. Use those same IDs when someone clicks, even after a restore.
+
+```sh
+roost interrupt --json --check %3
+# {"schema":1,"command":"interrupt","ready":true,"reason":"ready","session":"s1","prompt":"p1"}
+roost interrupt --expect-session s1 --expect-prompt p1 %3
+```
+
+Claude supplies `promptId` and Codex supplies `turn_id`. A steering message
+that keeps the same ID joins the work Stop cancels, while a new ID makes
+the old Stop action stale.
+
+Roost checks the session and prompt ID again just before sending Escape.
+It refuses with `shared_session` if two live panes on this tmux server
+report the same harness session. The prompt can be thinking, streaming text
+or running tools. Roost checks the active editor even when Codex hides its
+status line. Claude must show `esc to interrupt`. Roost refuses a draft,
+a visible queue, a menu, an open question or approval, copy mode and
+synchronized panes.
+It also needs a readable local transcript, a verified foreground session
+and a running prompt with a native ID. If roost cannot verify the prompt,
+`--check` returns `ready: false` and `prompt: null`. Work that continues
+only in the background has no foreground prompt to stop.
+
+A queue can appear after the last check, in which case Escape can stop a
+new turn: Claude runs the queued message and Codex puts it in the editor.
+Only a matching interruption record confirms success. Exit 4 means Escape
+went out without that confirmation. `turn_changed` means the reader saw a
+different prompt ID. `unproved` means the reader could not establish a
+matching stop before the deadline. Inspect the pane before taking another action.
+
 ## Answer a dialog from anywhere: `roost answer`
 
 **roost never answers a dialog on its own.** No hook, no adapter and no other roost command sends a key into a dialog. `roost answer` does, once, when a person runs it.
@@ -1421,6 +1456,22 @@ missing files, a fingerprint or digest mismatch, a hook with only jq,
 an unfamiliar layout, and overlapping requests.
 Both the hook and the reader need Python 3 for this command.
 See [dialog privacy](#privacy-of-an-open-dialog) for retention.
+
+### `roost interrupt --json --expect-session ID --expect-prompt ID TGT`
+
+`{"schema":1,"command":"interrupt","delivery":"sent","reason":"stopped"}`
+
+| Exit | Delivery | What the caller knows |
+| --- | --- | --- |
+| 0 | `sent` | The harness recorded an interruption for the requested turn. |
+| 1, 2 | `none` | Check the arguments or target. |
+| 3 | `none` | Roost refused before sending a key. `queued` means a prompt is waiting in the harness. |
+| 4 | `sent` | `turn_changed` means the prompt ID changed. `unproved` means a matching stop could not be verified. |
+| 5 | `maybe` | The acknowledgement or output was lost. |
+
+Check the pane after any uncertain result, including missing JSON.
+A second call for the same turn cannot send another Escape. Two Escapes
+can open history and divert the next message.
 
 ### `roost answer --json`
 

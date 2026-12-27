@@ -76,6 +76,14 @@ snd() {
   local tag="$1"; shift
   ( "$ROOST" send "$@" >"$work/$tag.out" 2>"$work/$tag.err"; echo $? >"$work/$tag.rc" ) &
 }
+# say_errors TAG... — what each failed sender said, so that a CI log holds the
+# reason and not only an exit code (#409).
+say_errors() {
+  local tag
+  for tag in "$@"; do
+    [ "$(cat "$work/$tag.rc")" = 0 ] || printf '       %s said: %s\n' "$tag" "$(cat "$work/$tag.err")"
+  done
+}
 # The lock directory for a pane on this server, spelled out rather than asked
 # of the library: the NAME is the contract (beside the socket, named for the
 # socket and the pane), and a test that derived it from the code under test
@@ -101,6 +109,7 @@ for i in 1 2 3; do
   wait
   sleep 0.5
   assert_eq "$(cat "$work/a.rc") $(cat "$work/b.rc")" "0 0" "trial $i: both sends exit 0"
+  say_errors a b
   assert_eq "$(grep -c "^AAAA$i from sender A\$" "$f1")" 1 "trial $i: A's message arrived whole, on a line of its own"
   assert_eq "$(grep -c "^BBBB$i from sender B\$" "$f1")" 1 "trial $i: B's message arrived whole, on a line of its own"
   assert_eq "$(lines "$f1")" 2 "trial $i: two submissions — not one merged, not one lost"
@@ -117,6 +126,7 @@ for i in 1 2; do
   wait
   sleep 0.5
   assert_eq "$(cat "$work/c.rc") $(cat "$work/d.rc")" "0 0" "trial $i: both sends exit 0"
+  say_errors c d
   assert_eq "$(grep -c "^CCCC$i to pane one\$" "$f1")" 1 "trial $i: pane one got its message"
   assert_eq "$(grep -c "^DDDD$i to pane two\$" "$f2")" 1 "trial $i: pane two got its message"
   assert_eq "$(grep -c DDDD "$f1")$(grep -c CCCC "$f2")" "00" "trial $i: nothing crossed over"
@@ -183,6 +193,25 @@ assert_eq "$(cat "$work/fake-mkdir-result")" "1 1 1" \
 assert_eq "$(cat "$lock/pid")|$(cat "$lock.take/pid" 2>/dev/null)" "$holder|$holder" \
   "...and both directories still belong to the live holder"
 rm -rf "$lock.take"
+
+# The holder drops its lock between a mkdir that lost to it and the look at
+# the name (#416). mkdir fails and nothing is there: a lost race, so the next
+# try takes the lock. A parent that cannot be written is still 3, at once.
+for flavour in 'mkdir (uutils coreutils) 0.10.0' 'mkdir (GNU coreutils) 9.7'; do
+  (
+    . "$HERE/scripts/lib/roost-panelock.sh"
+    mkdir() {
+      [ "$1" = --version ] && { printf '%s\n' "$flavour"; return; }
+      if [ ! -e "$work/lost-once" ]; then : >"$work/lost-once"; return 1; fi
+      command mkdir "$@"
+    }
+    roost_panelock__mkdir "$lock.dropped"; printf '%s ' "$?"
+    roost_panelock__mkdir "$work/no-such-parent/lock"; printf '%s\n' "$?"
+  ) >"$work/fake-mkdir-result"
+  assert_eq "$(cat "$work/fake-mkdir-result")" "0 3" \
+    "a lock dropped during the mkdir is taken, and a missing parent is still 3 (${flavour%% coreutils*})"
+  rm -rf "$lock.dropped" "$work/lost-once"
+done
 
 # A timeout with a leading zero is read as a human reads it, not as octal:
 # `$((08 * 10))` aborts bash 3.2 and 5 alike ("value too great for base"),
@@ -418,6 +447,7 @@ snd y --from beta "$p" "third prompt"
 wait
 ox="$(cat "$work/x.out")"; oy="$(cat "$work/y.out")"
 assert_eq "$(cat "$work/x.rc") $(cat "$work/y.rc")" "0 0" "both racing sends exit 0"
+say_errors x y
 case "$ox|$oy" in
   "$p 2|"|"|$p 2"|"$p 2|$p 3"|"$p 3|$p 2")
     assert_true 0 "one sender was handed turn 2 and the other no number or turn 3, never the same number (got [$ox] and [$oy])" ;;
@@ -446,6 +476,7 @@ snd w --from delta "$q" "third prompt"
 wait
 ov="$(cat "$work/v.out")"; ow="$(cat "$work/w.out")"
 assert_eq "$(cat "$work/v.rc") $(cat "$work/w.rc")" "0 0" "slow hook: both racing sends exit 0"
+say_errors v w
 case "$ov|$ow" in
   "$q 2|"|"|$q 2"|"$q 2|$q 3"|"$q 3|$q 2")
     assert_true 0 "slow hook: one sender was handed turn 2 and the other no number or turn 3, never the same number (got [$ov] and [$ow])" ;;

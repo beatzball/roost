@@ -285,6 +285,40 @@ def own_draft(harness, raw_rows, x, y, width, text):
     return tail == wanted
 
 
+def composer_input(harness, raw_lines, x, y, width):
+    """Classify the editor in the same styled frame that supplied its cursor."""
+    if harness == "codex":
+        return codex_input(raw_lines, x, y)
+    raw_rows = [line.decode("utf-8", "replace") for line in raw_lines]
+    rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
+    # Claude Code 2.1.322 draws a non-breaking space after its marker
+    # (measured in an isolated home). It separates the marker from text
+    # just like an ordinary space; it is not itself a human draft.
+    rows = ["❯ " + s[2:] if s.startswith("❯\u00a0") else s for s in rows]
+    # capture-pane strips trailing spaces, including the one after ❯.
+    rows = [s + " " if s == "❯" else s for s in rows]
+    borders = renderer_borders(harness, raw_rows, width)
+    draft_rows = None
+    if harness == "claude":
+        # Claude Code 2.1.330 shows `❯ ESC[2mTry "create a util logging.py
+        # that…"ESC[0m` in the measured empty editor row (#258).
+        draft_rows = []
+        dim = False
+        for raw, visible in zip(raw_rows, rows):
+            # In 2.1.358 the inverse cursor cell can cover the first
+            # letter of a dim suggestion. Only remove that one letter
+            # when the remaining hint is visibly dim.
+            # The queued hint has an intervening foreground reset.
+            try:
+                _, non_dim, dim = input_row(raw, dim, claude_cursor=True)
+            except ValueError:
+                # With uncertain styling, keep visible text as draft evidence.
+                non_dim, dim = visible, False
+            draft_rows.append(non_dim)
+    result = classify(harness, rows, x, y, borders, draft_rows)
+    return result
+
+
 def snapshot(tmux, pane, pasted=None, outside_draft=False):
     fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{pane_height}|#{@agent_state}"
     try:
@@ -347,36 +381,7 @@ def snapshot(tmux, pane, pasted=None, outside_draft=False):
                 # them again could bind Enter to a question drawn meanwhile.
                 return f"matched {x}/{y}/{width}/{int(sheight)}"
             return "unknown"
-        if harness == "codex":
-            return codex_input(lines[1:], x, y)
-        raw_rows = [line.decode("utf-8", "replace") for line in lines[1:]]
-        rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
-        # Claude Code 2.1.322 draws a non-breaking space after its marker
-        # (measured in an isolated home). It separates the marker from text
-        # just like an ordinary space; it is not itself a human draft.
-        rows = ["❯ " + s[2:] if s.startswith("❯\u00a0") else s for s in rows]
-        # capture-pane strips trailing spaces, including the one after ❯.
-        rows = [s + " " if s == "❯" else s for s in rows]
-        borders = renderer_borders(harness, raw_rows, width)
-        draft_rows = None
-        if harness == "claude":
-            # Claude Code 2.1.330 shows `❯ ESC[2mTry "create a util logging.py
-            # that…"ESC[0m` in the measured empty editor row (#258).
-            draft_rows = []
-            dim = False
-            for raw, visible in zip(raw_rows, rows):
-                # In 2.1.358 the inverse cursor cell can cover the first
-                # letter of a dim suggestion. Only remove that one letter
-                # when the remaining hint is visibly dim.
-                # The queued hint has an intervening foreground reset.
-                try:
-                    _, non_dim, dim = input_row(raw, dim, claude_cursor=True)
-                except ValueError:
-                    # With uncertain styling, keep visible text as draft evidence.
-                    non_dim, dim = visible, False
-                draft_rows.append(non_dim)
-        result = classify(harness, rows, x, y, borders, draft_rows)
-        return result
+        return composer_input(harness, lines[1:], x, y, width)
     except (ValueError, IndexError, OSError, subprocess.SubprocessError):
         return "" if outside_draft else "unknown"
 

@@ -333,7 +333,7 @@ roost_ext_core_commands() {
     hooks \
     ssh \
     send \
-    dialog answer \
+    interrupt dialog answer \
     read \
     screen \
     reply \

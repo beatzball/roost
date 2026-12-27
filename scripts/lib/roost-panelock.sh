@@ -203,26 +203,34 @@ roost_panelock__retire() {
 # normal status check, including BusyBox and BSD, which do not answer
 # --version.
 #
-# 0 created, 1 another process got there first, 3 mkdir failed and there is
-# no directory. A silent uutils success is contention even if the other
+# 0 created, 1 another process got there first, 3 mkdir kept failing and
+# there is no directory. A silent uutils success is contention even if the other
 # holder has already removed its directory by the time we check.
 roost_panelock__create_dir() {
-  local created
+  local created tries
   if [ -z "$ROOST_PANELOCK_MKDIR_VERBOSE" ]; then
     case "$(LC_ALL=C mkdir --version 2>/dev/null || true)" in
       'mkdir (uutils coreutils)'*) ROOST_PANELOCK_MKDIR_VERBOSE=1 ;;
       *) ROOST_PANELOCK_MKDIR_VERBOSE=0 ;;
     esac
   fi
-  if [ "$ROOST_PANELOCK_MKDIR_VERBOSE" = 1 ]; then
-    if created="$(mkdir -v "$1" 2>/dev/null)"; then
-      [ -n "$created" ] && return 0
-      return 1
+  # A holder can drop its lock between a mkdir that lost to it and the look
+  # at the name. Failure with nothing there is then a lost race, and one try
+  # read it as a directory that cannot be written: the send stopped with exit
+  # 1 and the wrong reason (#416). So 3 needs five failures in a row with
+  # nothing there. No sleep: a directory that really cannot be written is
+  # still reported at once.
+  for tries in 1 2 3 4 5; do
+    if [ "$ROOST_PANELOCK_MKDIR_VERBOSE" = 1 ]; then
+      if created="$(mkdir -v "$1" 2>/dev/null)"; then
+        [ -n "$created" ] && return 0
+        return 1
+      fi
+    elif mkdir "$1" 2>/dev/null; then
+      return 0
     fi
-  elif mkdir "$1" 2>/dev/null; then
-    return 0
-  fi
-  [ -e "$1" ] && return 1
+    [ -e "$1" ] && return 1
+  done
   return 3
 }
 
