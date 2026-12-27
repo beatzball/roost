@@ -45,7 +45,17 @@ def permission(rows):
     # tool list) is outside these rules. Never search the whole pane for it.
     prompt = next((i for i in range(len(rows)-3, 1, -1)
                    if rows[i].startswith(" Do you want to ")), None)
-    if prompt is None or rows[prompt-1] or not rule(rows[prompt-2], "╌"):
+    if prompt is None:
+        return
+    # M13: Claude drops both spacer rows together below 28 lines at
+    # opening. A resize can preserve either layout. Keep both rules and
+    # every body row. A lone spacer means an incomplete redraw.
+    spaced = not rows[3]
+    top = 4 if spaced else 3
+    bottom = prompt - 2 if spaced else prompt - 1
+    if bottom <= top + 1 or (spaced and rows[prompt-1]):
+        return
+    if not rule(rows[top], "╌") or rows[bottom] != rows[top]:
         return
     choices = numbered(rows, prompt+1, len(rows)-2, " ")
     if not 2 <= len(choices) <= 4 or choices[0] != ["Yes"] or choices[-1] != ["No"]:
@@ -53,12 +63,10 @@ def permission(rows):
     if any(not opt[0].startswith("Yes, ") for opt in choices[1:-1]):
         return
     head = re.fullmatch(r" (Bash command|Edit file|Create file|Overwrite file)", rows[1])
-    if not head or rows[3] or not rule(rows[4], "╌"):
+    if not head:
         return
     title, question = head[1], rows[prompt]
-    body = rows[5:prompt-2]
-    if not body:
-        return
+    body = rows[top+1:bottom]
     if title == "Bash command" and question == " Do you want to proceed?":
         if len(body) == 1 and body[0].startswith(" "):
             command = body[0][1:]
