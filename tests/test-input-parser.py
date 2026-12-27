@@ -62,6 +62,9 @@ hint = "Ask Codex to do anything"
 pass_through = ("unknown", "empty")
 occupied = ("occupied",)
 for label, row, x, y, width, tail, want in [
+    ("confirmed dim placeholder", ghost, 2, 0, 80, "\n\n? for shortcuts", ("empty",)),
+    ("draft on second line", "› first", 8, 1, 80, "\n  second", ("unknown",)),
+    ("footer after draft at Home", "› human", 2, 0, 80, "\n  additional", occupied),
     ("full-width dim hint", "› \x1b[2m" + hint, 2, 0, 90, "\n\n? for shortcuts", pass_through),
     ("24-column dim hint", "› \x1b[2m" + hint[:22], 2, 0, 24, "\n" + hint[22:], pass_through),
     ("10-column dim hint", "› \x1b[2m" + hint[:8], 2, 0, 10, "\n" + hint[8:18], pass_through),

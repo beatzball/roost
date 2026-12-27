@@ -701,7 +701,7 @@ The bound is `@roost-send-idle-timeout`, 300 seconds by default, at most 3600;
 `0` checks once without waiting. Timeout exits `6` and types nothing.
 `--force` skips this check. Bare Enter uses the same check.
 
-Unreadable editors pass through immediately, including shells, opencode,
+By default, unreadable editors pass through immediately, including shells, opencode,
 copilot, unknown renderers, and systems without the Python 3 reader.
 Themes or clipped editors the reader cannot recognize also pass through.
 This checks only before the first key: someone can start typing between the
@@ -774,16 +774,32 @@ command fails that check. A shell can switch to a same-name job after
 can also start typing after the last input check and mix text with the
 message. Use `--agent-only` when you require the agent to own the pane PID.
 
-For several lines, pass one quoted argument with LF line breaks. Roost
-checks the live `bracket_paste_flag` in the paste condition. tmux 3.7 and
-3.8 expose it. On 3.4 through 3.6, or with brackets off, roost refuses
-multiline text before typing. Other ASCII control bytes are refused.
-Session sends use at most one paste and one Enter. A refusal after paste
-can leave a draft in the editor.
+With `--expect-session`, roost waits for a **confirmed empty editor** in
+Claude Code, Codex and Pi. A cursor on a continuation row, an unfamiliar
+theme or a missing Python reader can hold the send just like a draft.
+OpenCode and Copilot have no editor reader, so this check passes through
+on them. A trust prompt on an unbadged pane still stops a session send.
 
-`--input-wait S` sets the occupied input wait for this call, from 0 through
-3600 whole seconds. Zero refuses immediately on a detected draft. The
-usual editor recognition limits apply. `--force` conflicts with these flags.
+Pass code as one quoted argument. LF and TAB need a bracketed paste. Other
+ASCII control bytes are refused. On tmux 3.7 and 3.8 roost checks
+`bracket_paste_flag` in the action itself. A reported zero always refuses.
+On 3.4 through 3.6 the server cannot report this mode. Roost accepts a
+recognized empty Claude Code or Codex composer as evidence there. Both
+programs enabled brackets whenever that editor was visible in terminal
+captures at startup, after a turn, after a dialog and after leaving a slash
+menu. A different build could keep the same editor while turning brackets
+off. On those servers a multiline or tabbed message to any other harness
+exits `10` before typing.
+
+Session sends use at most one paste and one Enter. On the three supported
+editors, roost looks for the draft before Enter and the empty box afterwards.
+A draft that stays put, an unreadable result or a dialog after paste can
+leave text behind and give exit `8` with `delivery: maybe`. Inspect the
+target before retrying.
+
+`--input-wait S` sets the input wait for this call, from 0 through 3600
+whole seconds. Zero checks once. Give the flags before the target.
+`--force` conflicts with these flags.
 
 ### Exit codes for `roost send`
 
@@ -792,7 +808,7 @@ usual editor recognition limits apply. `--force` conflicts with these flags.
 | exit | meaning | what to do |
 |------|---------|------------|
 | `9` | the pane is busy or its last recorded rest differs from `--expect-turn` | check the latest event and reply |
-| `10` | roost cannot confirm bracketed paste | check the editor and server version |
+| `10` | roost cannot confirm bracketed paste for a tab or line break | check the editor and server version |
 | `11` | session ID changed or is missing | select the conversation again |
 | `8` | guarded delivery stopped after input may have reached the pane | inspect the pane before retrying. The paste may still sit in the editor or the agent may already have received it |
 | `7` | the agent token could not be captured or the guard refused before issuing any terminal input | re-check the selection and capture a fresh token |

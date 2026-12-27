@@ -88,19 +88,43 @@ def input_row(raw, dim):
     return "".join(chunks), "".join(non_dim), dim
 
 
-def codex_input(raw_rows, y):
+# 2026-12-27, macOS, detached private 120x40 tmux servers. Recorded raw
+# output with pipe-pane before exec, compared DECSET/DECRST 2004 to capture
+# -pe and the cursor at first prompt, after a dialog, after closing slash
+# completion and after one local mock turn. Claude Code 2.1.358 (folder
+# trust) emitted h,l,h before the first editor. Codex 0.171.0 (/model)
+# emitted h. No reset spanned a visible empty composer at any checkpoint.
+# Each harness on each of 3.4 and 3.6 sent one three-line user message to
+# the loopback server after one paste-buffer -p -r and one Enter. The older
+# server fallback in roost-send-guard.sh depends on these renderings.
+def codex_input(raw_rows, x, y, after_paste=False):
     if not 0 <= y < len(raw_rows):
         return "unknown"
     # Inspect text only on the cursor's marker row. A marker in the transcript
     # or a cursor below the marker cannot establish that the composer is occupied.
+    # For the initial hold, keep that uncertainty. Only the session path
+    # requires a proved empty editor.
     # tmux can carry SGR across a full-width row, so reconstruct the style from
     # the start of the capture even though earlier text is not draft evidence.
     dim = False
-    for raw in raw_rows[:y + 1]:
+    marker = None
+    for index, raw in enumerate(raw_rows[:y + 1]):
         visible, non_dim, dim = input_row(raw.decode("utf-8"), dim)
+        if visible.startswith("› "):
+            marker = index
     # Codex 0.167.2 draws its ghost text in DIM. Use the cell styling even
     # when the hint is clipped or changed, and when a draft's cursor is at Home.
-    if visible.startswith("› ") and non_dim[2:].strip():
+    if visible.startswith("› "):
+        if non_dim[2:].strip():
+            return "occupied"
+        # The dim hint is drawn only in the empty composer. Require an
+        # actual hint at its origin. A blank line after a draft, a marker
+        # with no hint and a cursor on another row are inconclusive.
+        if x == 2 and visible[2:].strip():
+            return "empty"
+    elif after_paste and marker is not None and visible.startswith("  ") and non_dim.strip():
+        # A pasted block puts the cursor on the final indented continuation.
+        # Only use this to recognize the draft, never to infer emptiness.
         return "occupied"
     return "unknown"
 
@@ -136,7 +160,7 @@ def classify(harness, rows, x, y, borders, draft_rows=None):
     return "unknown"
 
 
-def snapshot(tmux, pane):
+def snapshot(tmux, pane, after_paste=False, session=False):
     fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{@agent_state}"
     try:
         r = subprocess.run(tmux + ["display-message", "-p", "-t", pane, fmt,
@@ -170,7 +194,7 @@ def snapshot(tmux, pane):
                 harness = name
         x, y, width = int(sx), int(sy), int(swidth)
         if harness == "codex":
-            return codex_input(lines[1:], y)
+            return codex_input(lines[1:], x, y, after_paste)
         raw_rows = [line.decode("utf-8", "replace") for line in lines[1:]]
         rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
         # Claude Code 2.1.322 draws a non-breaking space after its marker
@@ -187,6 +211,11 @@ def snapshot(tmux, pane):
             draft_rows = []
             dim = False
             for raw, visible in zip(raw_rows, rows):
+                # In 2.1.358 the inverse cursor cell can cover the first
+                # letter of a dim suggestion. Only remove that one letter
+                # when the remaining hint is visibly dim.
+                if session:
+                    raw = re.sub(r"^(.*?❯[ \u00a0])\x1b\[7m.(?=\x1b\[0;2m.)", r"\1", raw)
                 try:
                     _, non_dim, dim = input_row(raw, dim)
                 except ValueError:
@@ -201,4 +230,5 @@ def snapshot(tmux, pane):
 
 if __name__ == "__main__":
     # Explicit flag and socket: never fall back to the production server.
-    print(snapshot(["tmux", sys.argv[1], sys.argv[2]], sys.argv[3]))
+    print(snapshot(["tmux", sys.argv[1], sys.argv[2]], sys.argv[3],
+                   after_paste="--after-paste" in sys.argv[4:], session="--session" in sys.argv[4:]))

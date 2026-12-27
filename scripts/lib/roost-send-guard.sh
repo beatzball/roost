@@ -102,7 +102,7 @@ roost_send_expect_pin() {
   if [ -n "$expect_turn" ]; then
     # Forgetting a pane can remove its numbering without changing its
     # resting badge. A caller with recording off cannot verify a number.
-    if ! record_for "$1" || [ "$RF_STATE" != 0 ]; then return 9; fi
+    if ! record_for "$1" "$1" || [ "$RF_STATE" != 0 ]; then return 9; fi
     roost_record_scan "$RF_DIR/replies"
     [ "$ROOST_RECORD_MAX" = "$expect_turn" ] || return 9
   fi
@@ -118,7 +118,16 @@ roost_send_expect_format() {
     format="#{&&:$format,#{&&:$rest,#{&&:$reply,#{==:#{@roost-ended-turn},$session/$number}}}}"
   fi
   if [ "$brackets" = 1 ]; then
-    format="#{&&:$format,#{==:#{bracket_paste_flag},1}}"
+    # Only 3.4 through 3.6 lack the live flag. The empty-editor check for
+    # these two renderers is mandatory before paste (roost-input.py records
+    # the terminal traces). A real zero always wins, even on a backport.
+    local enabled='#{==:#{bracket_paste_flag},1}'
+    case "$GUARD_HARNESS" in
+      claude|codex)
+        local legacy='#{&&:#{==:#{bracket_paste_flag},},#{m/r:^3[.][456][a-z]?$,#{version}}}'
+        enabled="#{||:$enabled,$legacy}" ;;
+    esac
+    format="#{&&:$format,$enabled}"
   fi
   printf '%s' "$format"
 }

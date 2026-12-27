@@ -2452,7 +2452,7 @@ JSON
     when_idle=0
     from="" from_given=0
     guard_token="" guard_given=0
-    expect_session="" expect_turn="" expect_brackets=0 input_wait=""
+    expect_session="" expect_turn="" expect_brackets=0 input_wait="" session_reader=0
     send_extended=0 send_locked=0 send_json_failed=0
     # An EXIT trap also covers set -e, target resolution and signals. A
     # failed tmux acknowledgement after dispatch cannot promise zero bytes.
@@ -2594,9 +2594,12 @@ JSON
         send_inflight=0
       fi
       if [ "$rc" != 0 ]; then
-        if [ "$rc" = 7 ]; then
+        # For --agent-only a simultaneous stable-ID loss exits before
+        # send_guard_stop can disarm C-u. Keep its original in-flight bit
+        # until the refusal has been handled.
+        if [ "$rc" = 7 ] && [ -n "$expect_session" ]; then
           send_inflight=0
-          if [ -n "$expect_session" ] && [ "$send_pasted" = 0 ] && [ "$send_entered" = 0 ]; then
+          if [ "$send_pasted" = 0 ] && [ "$send_entered" = 0 ]; then
             roost_send_expect_refusal "$tgt" || send_expect_stop "$?"
           fi
         fi
@@ -2623,7 +2626,7 @@ JSON
       if [ "$force" = 1 ]; then echo "$usage_send" >&2; exit 2; fi
       # A tmux paste without active brackets turns LF into CR, so a multiline
       # message can submit during paste. Older supported tmux servers cannot
-      # expose bracket mode in the paste condition. Keep guarded text to one
+      # expose bracket mode in the paste condition. Keep --agent-only text to one
       # line and exclude other control keys before touching the editor.
       send_text_ok() {
         local LC_ALL=C
@@ -2631,12 +2634,13 @@ JSON
       }
       checked_text="$*"
       if [ -n "$expect_session" ]; then
-        case "$checked_text" in *$'\n'*) expect_brackets=1 ;; esac
+        case "$checked_text" in *$'\n'*|*$'\t'*) expect_brackets=1 ;; esac
         checked_text="${checked_text//$'\n'/}"
+        checked_text="${checked_text//$'\t'/}"
       fi
       if ! send_text_ok "$checked_text"; then
         if [ -n "$expect_session" ]; then
-          echo 'roost send: only LF is allowed as a control byte with --expect-session' >&2
+          echo 'roost send: only LF and TAB are allowed as control bytes with --expect-session' >&2
           exit 2
         fi
         echo 'roost send: guarded messages require one line of text without control characters — no input was delivered' >&2; exit 2
@@ -2647,6 +2651,11 @@ JSON
       tgt="$raw"
       if [ -n "$expect_session" ]; then roost_send_expect_pin "$tgt" || send_expect_stop "$?"; fi
       send_guard_require
+      # Use the pinned harness even if the reader fails or its pane options
+      # disappear. An unsupported harness still follows the ordinary policy.
+      if [ -n "$expect_session" ]; then
+        case "$GUARD_HARNESS" in claude|codex|pi) session_reader=1 ;; esac
+      fi
     else
       resolve_was send "$raw" || exit 2; raw="$RW_TARGET"
       # A target that matches nothing is refused HERE, with nothing typed
@@ -3231,7 +3240,7 @@ JSON
     # badge means a hook fired, so the harness is past any such dialog, and a
     # working agent may well have those words on its screen for another
     # reason. --force skips it, as it skips the badge.
-    if [ "$guard_given" = 0 ] && [ "$state" = "" ] && [ "$force" -eq 0 ]; then
+    if { [ "$guard_given" = 0 ] || [ -n "$expect_session" ]; } && [ "$state" = "" ] && [ "$force" -eq 0 ]; then
       [ -n "$(type -t roost_adapter_trust_dialog)" ] || . "$ROOST_HOME/scripts/lib/roost-adapters.sh"
       send_screen="$(roost_target_tmux capture-pane -p -t "$tgt" 2>/dev/null || true)"
       if roost_adapter_trust_dialog "$send_screen"; then
@@ -3252,11 +3261,22 @@ JSON
       roost_interrupted_pane "$tgt" || true
     fi
     # One initial-input gate (#251), also shared by the bare Enter below.
-    # Unknown renderers pass through. Once a key lands, the existing paste,
+    # Unknown renderers pass through for ordinary sends. Session sends need
+    # positive evidence before typing in a supported editor and check its
+    # submit separately below. Once a key lands, the existing paste,
     # retry, Enter and cleanup rules remain responsible for delivery.
+    send_editor_state() {
+      if [ "$session_reader" = 1 ]; then set -- --session "$@"; fi
+      python3 "$ROOST_HOME/scripts/roost-input.py" "$_SOCKET_FLAG" "$SOCKET" "$tgt" "$@" 2>/dev/null || true
+    }
+    send_input_held() {
+      [ "$1" = occupied ] || { [ "$session_reader" = 1 ] && [ "$1" != empty ]; }
+    }
     send_input_gate() {
-      [ "$force" = 0 ] && command -v python3 >/dev/null 2>&1 \
-        && [ -r "$ROOST_HOME/scripts/roost-input.py" ] || return 0
+      if [ "$session_reader" = 0 ]; then
+        [ "$force" = 0 ] && command -v python3 >/dev/null 2>&1 \
+          && [ -r "$ROOST_HOME/scripts/roost-input.py" ] || return 0
+      fi
       local input_deadline="" input_timeout input_state input_refresh=0
       while :; do
         roost_target_require send
@@ -3265,6 +3285,7 @@ JSON
         if [ -n "$input_deadline" ]; then
           if [ "$guard_given" = 1 ]; then
             send_guard_require
+            if [ -n "$expect_session" ]; then send_recheck paste; fi
           else
             roost_pending_refuse send "$raw" "$tgt" "$force" || exit 3
             input_state="$(roost_target_tmux display-message -p -t "$tgt" '#{@agent_state}' 2>/dev/null || true)"
@@ -3277,30 +3298,32 @@ JSON
         if ! roost_panelock_check; then
           echo "roost send: the send lock for '$raw' was taken from this send — nothing was typed" >&2; exit 1
         fi
-        input_state="$(python3 "$ROOST_HOME/scripts/roost-input.py" "$_SOCKET_FLAG" "$SOCKET" "$tgt" 2>/dev/null || true)"
-        if [ "$input_state" != occupied ] && [ "$input_refresh" = 1 ] && [ "$#" -gt 0 ]; then
+        input_state="$(send_editor_state)"
+        if ! send_input_held "$input_state" && [ "$input_refresh" = 1 ] && [ "$#" -gt 0 ]; then
           # The hold invalidated delivery and turn evidence. Refresh only
           # after release, then read again so this remains the last screen
           # check before the first key. A new draft rejoins the same bound.
           "$1"
           input_refresh=0
-          input_state="$(python3 "$ROOST_HOME/scripts/roost-input.py" "$_SOCKET_FLAG" "$SOCKET" "$tgt" 2>/dev/null || true)"
+          input_state="$(send_editor_state)"
         fi
-        [ "$input_state" = occupied ] || return 0
+        send_input_held "$input_state" || return 0
         input_refresh=1
+        local evidence="contains text"
+        if [ "$input_state" != occupied ]; then evidence="cannot be confirmed empty"; fi
         if [ -z "$input_deadline" ]; then
           input_timeout="$input_wait"
           if [ -z "$input_timeout" ]; then
             input_timeout="$(roost_panelock_timeout "$(roost_target_tmux show-options -gqv @roost-send-idle-timeout 2>/dev/null || true)" 300 3600)"
           fi
           input_deadline=$(( $(date +%s) + input_timeout ))
-          echo "roost send: waiting for '$raw': input box contains text" >&2
+          echo "roost send: waiting for '$raw': input box $evidence" >&2
         fi
         if [ "$(date +%s)" -ge "$input_deadline" ]; then
           roost_target_require send
           input_bound=@roost-send-idle-timeout
           if [ -n "$input_wait" ]; then input_bound=--input-wait; fi
-          echo "roost send: input box for '$raw' still contains text after ${input_timeout}s ($input_bound) — nothing was typed" >&2
+          echo "roost send: input box for '$raw' $evidence after ${input_timeout}s ($input_bound) — nothing was typed" >&2
           exit 6
         fi
         sleep 1
@@ -3336,11 +3359,14 @@ JSON
     # --agent-only: the guard already refuses `blocked` inside the same tmux
     # command as each key (scripts/lib/roost-send-guard.sh), which is
     # stronger than this.
+    # A pinned session also needs the screen check: a trust dialog can draw
+    # before the harness writes a badge, including between paste and Enter.
     send_recheck() {
-      [ "$force" = 0 ] && [ "$guard_given" = 0 ] || return 0
+      [ "$force" = 0 ] || return 0
+      [ "$guard_given" = 0 ] || [ -n "$expect_session" ] || return 0
       local st on why="" scr
       st="$(roost_target_tmux display-message -p -t "$tgt" '#{@agent_state}' 2>/dev/null || true)"
-      if [ "$st" = blocked ] && ! roost_unblock_pane "$tgt"; then
+      if [ "$st" = blocked ] && { [ -n "$expect_session" ] || ! roost_unblock_pane "$tgt"; }; then
         on="$(roost_target_tmux display-message -p -t "$tgt" '#{@roost-blocked-on}' 2>/dev/null || true)"
         case "$on" in
           'trust dialog: '*) why="is blocked — a trust dialog is open for ${on#trust dialog: }" ;;
@@ -3693,7 +3719,10 @@ JSON
         fi
         return "$rc"
       fi
-      send_inflight=1
+      # Ordinary numeric sends need the cleanup bit even when this client
+      # lost the paste acknowledgement. Only a delivery-tracked send records
+      # an unresolved dispatch here.
+      if [ "$send_extended" = 1 ]; then send_inflight=1; fi
       senderr="$(t "${paste[@]}" 2>&1 >/dev/null)"; rc=$?
       if [ "$rc" = 0 ]; then send_inflight=0; fi
       return "$rc"
@@ -4025,9 +4054,25 @@ JSON
     fi
     # And the last look at the badge and the screen (#311): a dialog that
     # drew since the paste stops the send here, with no Enter.
+    # A collapsed paste can leave the footer unchanged. Look for the draft
+    # in the composer before Enter, then for that editor to clear. Never
+    # retry an uncertain key into a newly drawn editor or a dialog.
+    if [ "$session_reader" = 1 ] && [ "$(send_editor_state --after-paste)" != occupied ]; then
+      send_recheck enter
+      send_guard_unknown
+    fi
     send_recheck enter
     # Once Enter lands the text is in: cleanup must not clear it.
     send_key Enter
+    if [ "$session_reader" = 1 ]; then
+      # Give the TUI time to redraw without sending a second Enter. A new
+      # footer, a hidden prompt or an unrelated screen change proves nothing.
+      for sample in 1 2 3 4 5; do
+        if [ "$(send_editor_state)" = empty ]; then break; fi
+        if [ "$sample" = 5 ]; then send_guard_unknown; fi
+        sleep 0.15 2>/dev/null || true
+      done
+    fi
 
     n="$retries"
     while [ "$n" -gt 0 ]; do

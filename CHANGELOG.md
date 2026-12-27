@@ -12,7 +12,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - `roost send --expect-session ID` checks the foreground agent before each
   paste and key, including jobs under a shell. `--expect-turn N` checks the
   recorded turn that ended, now exposed as `ended_turn` in `roost events`.
-  Multiline messages require confirmed bracketed paste. `--input-wait S`
+  Session sends wait for an empty Claude Code, Codex or Pi editor and
+  report uncertain delivery if the draft stays after Enter. LF and TAB
+  travel inside one paste, including in recognized empty Claude Code and
+  Codex editors on tmux 3.4 through 3.6. `--input-wait S`
   bounds a draft wait. Either new session or input flag opts `--json` into
   delivery reporting on success and failure (#386).
 

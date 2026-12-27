@@ -26,16 +26,20 @@ def draw():
     # that the existing transport delivered every byte exactly once.
     visible = "[Pasted text #1]" if len(line) > 1000 else line
     if harness == "codex":
-        row = "› " + visible if visible else ghost
+        row = "› " + visible.replace("\n", "\r\n  ") if visible else ghost
         screen = row + "\x1b[0m\r\n\r\n? for shortcuts"
-        cursor = "1;"
+        cursor = str(visible.count("\n") + 1) + ";"
     else:
         row = "❯ " + visible
         if harness == "claude" and not visible:
             row += '\x1b[2mTry "create a util logging.py that…"\x1b[0m'
         screen = border + "\r\n" + row + "\r\n" + border
         cursor = "2;"
-    sys.stdout.write("\x1b[2J\x1b[H" + screen + "\x1b[" + cursor + str(len(visible) + 3) + "H")
+    if Path(path + ".dialog").exists():
+        screen = Path(__file__).with_name("trust-codex.txt").read_text().replace("\n", "\r\n")
+    if Path(path + ".unknown").exists():
+        screen = "unreadable editor"
+    sys.stdout.write("\x1b[2J\x1b[H" + screen + "\x1b[" + cursor + str(len(visible.split("\n")[-1]) + 3) + "H")
     sys.stdout.flush()
 
 
@@ -68,6 +72,8 @@ try:
                 if ch == b"\x15":
                     line = ""
                 elif ch in (b"\r", b"\n"):
+                    if Path(path + ".swallow").exists():
+                        continue
                     with open(path, "a") as receipt:
                         receipt.write(json.dumps(line) + "\n")
                     if len(sys.argv) > 2:

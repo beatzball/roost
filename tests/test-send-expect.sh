@@ -29,16 +29,19 @@ int main(int argc, char **argv) {
 }
 C
 cc -o "$work/codex" "$work/editor.c" || exit 1
+cp "$work/codex" "$work/claude" || exit 1
+cp "$work/codex" "$work/pi" || exit 1
+cp "$work/codex" "$work/copilot" || exit 1
 cat > "$work/job" <<'SH'
 set -m
-"$1/codex" /bin/bash "$1/run" "$@"
+"$1/$5" /bin/bash "$1/run" "$@"
 echo returned
 read -r line
 echo "$line" > "$1/shell"
 SH
 cat > "$work/run" <<'SH'
-/bin/bash -c '. "$1/scripts/lib/roost-identity.sh"; roost_identity_stamp "$ROOST_TEST_SOCK" "$TMUX_PANE" shared-session "$2" codex ""' reporter "$2" "$1/$3"
-ROOST_TEST_INPUT_HARNESS=codex ROOST_TEST_INPUT_BRACKETS="$4" python3 "$2/tests/fixtures/input-box.py" "$1/$3"
+/bin/bash -c '. "$1/scripts/lib/roost-identity.sh"; roost_identity_stamp "$ROOST_TEST_SOCK" "$TMUX_PANE" shared-session "$2" "$3" ""' reporter "$2" "$1/$3" "$5"
+ROOST_TEST_INPUT_HARNESS="$5" ROOST_TEST_INPUT_BRACKETS="$4" python3 "$2/tests/fixtures/input-box.py" "$1/$3"
 SH
 wait_for() {
   local i
@@ -51,131 +54,238 @@ wait_for() {
 }
 visible() { T capture-pane -p -t "$p" | grep -q "$1"; }
 launch() {
+  if [ -n "${p:-}" ]; then T kill-window -t "$p" || exit 1; fi
   : > "$work/err"
-  file="$work/$1"
+  file="$work/$address-$1"
   printf %s "${2:-}" > "$file.draft"
-  p="$(T new-window -dP -F '#{pane_id}' "exec /bin/bash '$work/job' '$work' '$root' '$1' '${3:-1}'")"
-  wait_for visible "${2:-Ask Codex}"
+  p="$(T new-window -dP -F '#{pane_id}' "exec /bin/bash '$work/job' '$work' '$root' '$address-$1' '${3:-1}' '${4:-codex}'")"
+  local ready="${2:-Ask Codex}"
+  if [ "${4:-codex}" != codex ] && [ -z "${2:-}" ]; then ready=❯; fi
+  wait_for visible "${ready%%$'\n'*}"
+  target="$p"
+  if [ "$address" = stable ]; then
+    target="$(TMUX_PANE="$p" "$root/bin/roost" whoami)" || exit 1
+    case "$target" in p-*) ;; *) exit 1 ;; esac
+  fi
 }
 send() { "$root/bin/roost" send --json --expect-session shared-session "$@" > "$work/out" 2> "$work/err"; }
 check() {
   assert_eq "$1" "$2" "$4 status"
-  assert_contains "$(cat "$work/out")" "\"delivery\":\"$3\"" "$4 delivery"
+  assert_eq "$(python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery"])' < "$work/out" 2>/dev/null)" "$3" "$4 one document"
+  if [ "$1" = 0 ]; then assert_eq "$(cat "$work/err")" "" "$4 quiet success"; fi
   if [ "$3" = none ]; then assert_file_absent "$file.keys" "$4 no bytes"; fi
 }
-launch busy draft
-# --input-wait alone is useful for a plain send and enables failure JSON.
-"$root/bin/roost" send --json --input-wait 0 "$p" hello > "$work/out" 2>"$work/err"
-check $? 6 none 'bounded ordinary send'
-"$root/bin/roost" send --json --expect-session wrong "$p" hello > "$work/out" 2>"$work/err"
-check $? 11 none 'wrong session before waiting'
+# A client can fail to report an accepted paste. The old send still owns
+# that draft and must clear it with C-u.
+mkdir "$work/shim"
+export REAL_TMUX="$(command -v tmux)"
+cat > "$work/shim/tmux" <<'SH'
+#!/bin/bash
+if [ "${3:-}" = paste-buffer ]; then
+  "$REAL_TMUX" "$@" || exit 1
+  exit 1
+fi
+exec "$REAL_TMUX" "$@"
+SH
+chmod +x "$work/shim/tmux"
+address=number
+launch ack
+PATH="$work/shim:$PATH" "$root/bin/roost" send "$target" lost >"$work/out" 2>"$work/err"
+assert_eq $? 1 'lost ordinary paste acknowledgement'
+assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e6c6f73741b5b3230317e15' 'ordinary cleanup sends C-u'
 
-send --expect-turn 0 "$p" hello
-check $? 2 none 'turn must be positive'
-send --input-wait -1 "$p" hello
-check $? 2 none 'wait must be nonnegative'
-send "$p" $'escape\033[201~'
-check $? 2 none 'literal paste terminator'
-T set -p -t "$p" @agent_state blocked
-send "$p" hello
-check $? 3 none 'dialog'
-T set -pu -t "$p" @agent_state
-send --input-wait 0 "$p" hello
-check $? 6 none 'immediate refusal'
-for change in session exit; do
-  launch "$change" draft
-  ( send --input-wait 5 "$p" hello; echo $? > "$file.rc" ) & sender=$!
-  wait_for grep -q 'waiting.*input box' "$work/err"
-  if [ "$change" = session ]; then
-    T set -p -t "$p" @roost-session other
-    : > "$file.draft"
-  else
-    kill -TERM "$(T display -pt "$p" '#{@roost-agent-process}' | cut -d- -f3)"
-    wait_for visible returned
-  fi
+# Run the same delivery and race checks through both address resolvers.
+delivery_cases() {
+  local address="$1"
+  launch busy draft
+  # --input-wait alone is useful for a plain send and enables failure JSON.
+  "$root/bin/roost" send --json --input-wait 0 "$target" hello > "$work/out" 2>"$work/err"
+  check $? 6 none 'bounded ordinary send'
+  "$root/bin/roost" send --json --expect-session wrong "$target" hello > "$work/out" 2>"$work/err"
+  check $? 11 none 'wrong session before waiting'
+
+  send --expect-turn 0 "$target" hello
+  check $? 2 none 'turn must be positive'
+  send --input-wait -1 "$target" hello
+  check $? 2 none 'wait must be nonnegative'
+  send "$target" $'escape\033[201~'
+  check $? 2 none 'literal paste terminator'
+  T set -p -t "$p" @agent_state blocked
+  send "$target" hello
+  check $? 3 none 'dialog'
+  T set -pu -t "$p" @agent_state
+  send --input-wait 0 "$target" hello
+  check $? 6 none 'immediate refusal'
+  for change in session exit; do
+    launch "$change" draft
+    ( send --input-wait 5 "$target" hello; echo $? > "$file.rc" ) & sender=$!
+    wait_for grep -q 'waiting.*input box' "$work/err"
+    if [ "$change" = session ]; then
+      T set -p -t "$p" @roost-session other
+      : > "$file.draft"
+    else
+      kill -TERM "$(T display -pt "$p" '#{@roost-agent-process}' | cut -d- -f3)"
+      wait_for visible returned
+    fi
+    wait "$sender"
+    if [ "$change" = session ]; then expected=11; else expected=7; fi
+    check "$(cat "$file.rc")" "$expected" none "$change during wait"
+    assert_file_absent "$work/shell" 'shell received no submission'
+  done
+  launch continuation $'human draft\nmore'
+  send --input-wait 0 "$target" hello
+  check $? 6 none 'cursor on second row of draft'
+  for harness in claude pi; do
+    launch "$harness" '' 1 "$harness"
+    : > "$file.unknown"
+    printf draft > "$file.draft"
+    wait_for visible unreadable
+    send --input-wait 0 "$target" hello
+    check $? 6 none "unknown $harness composer"
+  done
+  launch unsupported '' 1 copilot
+  : > "$file.unknown"
+  printf draft > "$file.draft"
+  wait_for visible unreadable
+  send --input-wait 0 "$target" hello
+  check $? 0 sent 'no reader on this harness'
+  assert_eq "$(cat "$file")" '"drafthello"' 'unimplemented reader retains pass-through'
+  launch unknown ''
+  : > "$file.unknown"
+  printf 'draft' > "$file.draft"
+  wait_for visible unreadable
+  send --input-wait 0 "$target" hello
+  check $? 6 none 'unknown editor in known harness'
+  launch trust ''
+  : > "$file.dialog"
+  printf 'draft' > "$file.draft"
+  wait_for visible 'Trust this'
+  send --input-wait 0 "$target" hello
+  check $? 3 none 'unbadged trust prompt'
+  launch late-trust ''
+  T set -g @roost-send-enter-delay 1
+  ( send "$target" hello; echo $? > "$file.rc" ) & sender=$!
+  wait_for test -s "$file.keys"
+  : > "$file.dialog"
+  printf 'draft' > "$file.draft"
+  wait_for visible 'Trust this'
   wait "$sender"
-  if [ "$change" = session ]; then expected=11; else expected=7; fi
-  check "$(cat "$file.rc")" "$expected" none "$change during wait"
-  assert_file_absent "$work/shell" 'shell received no submission'
-done
-launch plain '' 0
-send "$p" $'one\ntwo\nthree'
-check $? 10 none 'brackets disabled'
-send "$p" single
-check $? 0 sent 'single line with brackets disabled'
-assert_eq "$(cat "$file")" '"single"' 'single line reached the same editor'
-launch multi
-if [ "$(T display -pt "$p" '#{bracket_paste_flag}')" = 1 ]; then
-  send "$p" $'one\ntwo\nthree'
+  check "$(cat "$file.rc")" 8 maybe 'unbadged trust after paste'
+  assert_file_absent "$file" 'no Enter into trust prompt'
+  T set -g @roost-send-enter-delay 0.2
+  for badge in done unbadged; do
+    launch "swallow-$badge"
+    : > "$file.swallow"
+    if [ "$badge" = done ]; then T set -p -t "$p" @agent_state done; fi
+    send "$target" swallowed
+    check $? 8 maybe "ignored Enter $badge"
+    assert_file_absent "$file" 'draft stayed in editor'
+    assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e7377616c6c6f7765641b5b3230317e0d' 'one paste and one Enter'
+  done
+  launch plain '' 0
+  if [ "$(T display -pt "$p" '#{bracket_paste_flag}')" = 0 ]; then
+    send "$target" $'one\ntwo\nthree'
+    check $? 10 none 'brackets disabled'
+    send "$target" $'one\ttwo'
+    check $? 10 none 'tab refused without brackets'
+  fi
+  send "$target" single
+  check $? 0 sent 'single line with brackets disabled'
+  assert_eq "$(cat "$file")" '"single"' 'single line reached the same editor'
+  launch tabs
+  send "$target" $'one\ttwo'
+  check $? 0 sent 'tab inside brackets'
+  assert_eq "$(cat "$file")" '"one\ttwo"' 'the tab survives'
+  launch multi
+  mode="$(T display -pt "$p" '#{bracket_paste_flag}')"
+  send "$target" $'one\ntwo\nthree'
   check $? 0 sent 'bracketed paste'
   assert_eq "$(cat "$file")" '"one\ntwo\nthree"' 'one submission'
-  launch switch draft
-  ( send --input-wait 5 "$p" $'a\nb'; echo $? > "$file.rc" ) & sender=$!
+  assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e6f6e650a74776f0a74687265651b5b3230317e0d' 'one raw LF block with one CR'
+  launch claude-multi '' 1 claude
+  send --input-wait 0 "$target" $'one\ntwo\nthree'
+  check $? 0 sent 'measured Claude editor'
+  assert_eq "$(cat "$file")" '"one\ntwo\nthree"' 'Claude gets a single submission'
+  if [ "$mode" = 1 ]; then
+    launch switch draft
+    ( send --input-wait 5 "$target" $'a\nb'; echo $? > "$file.rc" ) & sender=$!
+    wait_for grep -q 'waiting.*input box' "$work/err"
+    # The editor can reset its terminal modes while the box is occupied.
+    printf '\033[?2004l' > "$(T display -pt "$p" '#{pane_tty}')"
+    : > "$file.draft"
+    wait "$sender"
+    check "$(cat "$file.rc")" 10 none 'brackets disabled during wait'
+  else
+    launch no-reader '' 1 copilot
+    send --input-wait 0 "$target" $'one\ntwo\nthree'
+    check $? 10 none 'no mode or reader evidence'
+    launch unmeasured ''
+    : > "$file.unknown"
+    printf draft > "$file.draft"
+    wait_for visible unreadable
+    send --input-wait 0 "$target" $'one\ntwo\nthree'
+    check $? 6 none 'no measured editor on an old server'
+  fi
+  # The hook accepts only a socket ending in /roost. This name is a link
+  # inside this test's directory to tests/lib.sh's private server.
+  [ -L "$work/roost" ] || ln -s "$ROOST_TEST_SOCK" "$work/roost"
+  server="$(T display -p '#{pid}')"
+  report() {
+    env TMUX="$work/roost,$server,0" TMUX_PANE="$p" "$root/scripts/roost-agent-state" "$@"
+  }
+  rest() {
+    report working </dev/null
+    printf '%s' '{"last_assistant_message":"answer"}' | report done --stop-hook
+  }
+  launch turn
+  report working </dev/null
+  send --expect-turn 1 "$target" hello
+  check $? 9 none 'busy turn'
+  printf '%s' '{"last_assistant_message":"answer"}' | report done --stop-hook
+  send --expect-turn 2 "$target" hello
+  check $? 9 none 'different turn'
+  T set -p -t "$p" @roost-reply-turn 2
+  send --expect-turn 1 "$target" hello
+  check $? 9 none 'reply changed before badge'
+  T set -p -t "$p" @roost-reply-turn 1
+  send --expect-turn 1 "$target" hello
+  check $? 0 sent 'matching resting turn'
+  launch turn-race draft
+  rest
+  ( send --expect-turn 1 --input-wait 5 "$target" hello; echo $? > "$file.rc" ) & sender=$!
   wait_for grep -q 'waiting.*input box' "$work/err"
-  # The editor can reset its terminal modes while the box is occupied.
-  printf '\033[?2004l' > "$(T display -pt "$p" '#{pane_tty}')"
+  report working </dev/null
   : > "$file.draft"
   wait "$sender"
-  check "$(cat "$file.rc")" 10 none 'brackets disabled during wait'
-else
-  send "$p" $'one\ntwo\nthree'
-  check $? 10 none 'unknown bracket mode'
-fi
-# The hook accepts only a socket ending in /roost. This name is a link
-# inside this test's directory to tests/lib.sh's private server.
-ln -s "$ROOST_TEST_SOCK" "$work/roost"
-server="$(T display -p '#{pid}')"
-report() {
-  env TMUX="$work/roost,$server,0" TMUX_PANE="$p" "$root/scripts/roost-agent-state" "$@"
-}
-rest() {
-  report working </dev/null
-  printf '%s' '{"last_assistant_message":"answer"}' | report done --stop-hook
-}
-launch turn
-report working </dev/null
-send --expect-turn 1 "$p" hello
-check $? 9 none 'busy turn'
-printf '%s' '{"last_assistant_message":"answer"}' | report done --stop-hook
-send --expect-turn 2 "$p" hello
-check $? 9 none 'different turn'
-T set -p -t "$p" @roost-reply-turn 2
-send --expect-turn 1 "$p" hello
-check $? 9 none 'reply changed before badge'
-T set -p -t "$p" @roost-reply-turn 1
-send --expect-turn 1 "$p" hello
-check $? 0 sent 'matching resting turn'
-launch turn-race draft
-rest
-( send --expect-turn 1 --input-wait 5 "$p" hello; echo $? > "$file.rc" ) & sender=$!
-wait_for grep -q 'waiting.*input box' "$work/err"
-report working </dev/null
-: > "$file.draft"
-wait "$sender"
-check "$(cat "$file.rc")" 9 none 'new turn during wait'
-launch draft ''
-T set -g @roost-send-enter-delay 1
-( send "$p" hello; echo $? > "$file.rc" ) & sender=$!
-wait_for test -s "$file.keys"
-T set -p -t "$p" @roost-session other
-wait "$sender"
-check "$(cat "$file.rc")" 8 maybe 'session changed after paste'
-assert_file_absent "$file" 'no Enter into replacement conversation'
-launch guard-only ''
-"$root/bin/roost" send --agent-token "$p" >"$work/out" 2>"$work/err"
-assert_eq "$?" 7 'the same foreground job is ineligible for --agent-only'
-assert_file_absent "$file.keys" 'strict token probe leaves the terminal alone'
+  check "$(cat "$file.rc")" 9 none 'new turn during wait'
+  launch draft ''
+  T set -g @roost-send-enter-delay 1
+  ( send "$target" hello; echo $? > "$file.rc" ) & sender=$!
+  wait_for test -s "$file.keys"
+  T set -p -t "$p" @roost-session other
+  wait "$sender"
+  check "$(cat "$file.rc")" 8 maybe 'session changed after paste'
+  assert_file_absent "$file" 'no Enter into replacement conversation'
+  launch guard-only ''
+  "$root/bin/roost" send --agent-token "$target" >"$work/out" 2>"$work/err"
+  assert_eq "$?" 7 'the same foreground job is ineligible for --agent-only'
+  assert_file_absent "$file.keys" 'strict token probe leaves the terminal alone'
 
-launch success ''
-send --input-wait 0 "$p" hello
-check $? 0 sent 'foreground job'
-assert_eq "$(cat "$file")" '"hello"' 'submitted once'
-T set -p -t "$p" @agent_state done
-T set -g @roost-send-turn-timeout 1
-send "$p" timeout
-check $? 4 sent 'submitted but no new badge'
-T set -g @roost-send-turn-timeout 0
-"$root/bin/roost" send --json --expect-session shared-session "$p" again >&- 2>"$work/err"
-assert_eq "$?" 8 'stdout failure after Enter is uncertain'
-assert_contains "$(cat "$file")" '"again"' 'writer failed after submission'
+  launch success ''
+  send --input-wait 0 "$target" hello
+  check $? 0 sent 'foreground job'
+  assert_eq "$(cat "$file")" '"hello"' 'submitted once'
+  T set -p -t "$p" @agent_state done
+  T set -g @roost-send-turn-timeout 1
+  send "$target" timeout
+  check $? 4 sent 'submitted but no new badge'
+  T set -g @roost-send-turn-timeout 0
+  "$root/bin/roost" send --json --expect-session shared-session "$target" again >&- 2>"$work/err"
+  assert_eq "$?" 8 'stdout failure after Enter is uncertain'
+  assert_contains "$(cat "$file")" '"again"' 'writer failed after submission'
+  T set -g @roost-send-enter-delay 0.2
+}
+delivery_cases number
+delivery_cases stable
+
 [ "$ROOST_TESTS_FAIL" -eq 0 ]
