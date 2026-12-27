@@ -19,7 +19,10 @@ export BURST_LOG="$work/log"
 T -f /dev/null new-session -d 'exec sleep 120'
 T set -g @roost-home "$work"
 T source-file "$repo/tmux/roost.conf"
-[ "$(T show -gqv @roost-reap-supported)" = 1 ] || exit 0
+if [ "$(T show -gqv @roost-reap-supported)" != 1 ]; then
+  echo "  SKIP: burst exits require tmux 3.6 or newer"
+  exit 0
+fi
 T set -g remain-on-exit on
 T set -g remain-on-exit-format ''
 T set -g @roost-reap 1

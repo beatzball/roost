@@ -670,17 +670,24 @@ roost_events_reconcile() {
   fi
   roost_events__evidence "${4:-}" "${5:-}" "${6:-}" "${7:-}"
   lock="$dir/.reconcile"
-  if ! mkdir "$lock" 2>/dev/null; then
-    if roost_events__old "$lock" && mkdir "$lock.take" 2>/dev/null; then
+  # Only the CLI's reconcile needs the lock. Writers also source this file,
+  # sometimes while holding a pane lock. Sourcing panelock again resets its
+  # owner, so reuse the loaded helper. uutils can report two winners for
+  # plain mkdir (#270), including on the takeover guard and every retry.
+  if ! declare -F roost_panelock__create_dir >/dev/null; then
+    . "${BASH_SOURCE[0]%/*}/roost-panelock.sh" 2>/dev/null || return 0
+  fi
+  if ! roost_panelock__create_dir "$lock"; then
+    if roost_events__old "$lock" && roost_panelock__create_dir "$lock.take"; then
       if roost_events__old "$lock"; then
         rmdir "$lock" 2>/dev/null
-        mkdir "$lock" 2>/dev/null && k=held
+        roost_panelock__create_dir "$lock" && k=held
       fi
       rmdir "$lock.take" 2>/dev/null
     fi
     if [ "$k" != held ]; then
       k=0
-      until mkdir "$lock" 2>/dev/null; do
+      until roost_panelock__create_dir "$lock"; do
         k=$((k + 1))
         if [ "$k" -ge 50 ]; then
           roost_events__leave "$dir" "$boot" "$known"
