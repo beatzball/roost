@@ -187,9 +187,12 @@ kind=$(printf '%s\n' "$help" | awk -v w="$sub" '
   END { if (!n) print "none"; else if (f) print "sub"; else print "prompt" }
 ')
 
+# The TUI runs PermissionRequest directly. Its PID survives exec.
+# A daemon started by another client inherits that client's environment,
+# but cannot also be this process. Never mark a pass-through launch.
 case "$kind" in
   none) exec "$real" "$@" ;;
-  prompt) exec "$real" --no-daemon "$@" ;;
+  prompt) ROOST_CODEX_TUI=$$ exec "$real" --no-daemon "$@" ;;
 esac
 
 # A subcommand. Only resume and fork are interactive.
@@ -210,4 +213,4 @@ for a in "$@"; do
   [ "$i" = "$pos" ] && set -- "$@" --no-daemon
 done
 shift "$n"
-exec "$real" "$@"
+ROOST_CODEX_TUI=$$ exec "$real" "$@"

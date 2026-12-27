@@ -18,6 +18,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `roost answer` can approve a Codex command once or decline it (#389).
+  `roost dialog --json` checks the full command in the pane against the
+  hook request. Both require a Codex TUI started through roost's shim.
+
 - `roost send --expect-session ID` checks the foreground agent before each
   paste and key, including jobs under a shell. `--expect-turn N` checks the
   recorded turn that ended, now exposed as `ended_turn` in `roost events`.
@@ -46,6 +50,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
   list. Using roost has the hotkey to bind.
 
 ### Fixed
+
+- `roost answer` refuses a moved cursor, a resized pane or synchronized
+  input at the key. `roost send --expect-session` also checks synchronization
+  before pasting and submitting. Codex approval reads fully visible wrapped
+  commands and reasons, counts identical requests separately and can confirm
+  a running command or an interruption with the status line off (#389).
 
 - On Claude Code 2.1.358, `roost answer --deny` confirms the denial and
   exits 0. A local No or Escape also clears the blocked badge when roost

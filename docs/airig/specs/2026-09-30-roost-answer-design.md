@@ -953,3 +953,85 @@ Most likely first.
 - It does not fix F1 (#145) or F2.
 - It does not show the dialog to anyone. That is #93.
 - It does not make `answer` safe against an agent that wants to call it.
+
+## M11 — Codex command approval, 2026-12-27 (#389)
+
+Codex CLI 0.171.0, a throwaway tmux socket, a scratch project and trusted
+hooks, against a loopback Responses fixture (`tests/live/answer-codex.sh`).
+The fixture asks for one escalated `exec_command`. PermissionRequest names
+`Bash` and supplies the full command and justification in
+`tool_input.command` and `tool_input.description`, with session and turn IDs.
+The main call had no agent_id. The hook's parent PID matched the TUI that
+the shim exec'd. Two simultaneous isolated TUIs each published their own
+fingerprint. Approving one left the other record and screen in place.
+
+At 80×24 and 200×50 the local box ended at “Press enter to confirm or esc
+to cancel”. Above it were the title “Would you like to run the following
+command?”, Environment: local, Reason, the command after `$ `, then the
+one-time, standing and decline rows in order. A three-line command kept
+its line breaks with two spaces of indentation. A 115-character command
+wrapped at 80 columns and the standing choice pushed the decline row out
+of view. At 200 columns the same command fit. Compare every command line,
+including shell whitespace. Refuse a partial view, extra choices or quoted
+text followed by the composer. A capture alone cannot confirm closure.
+
+One `y` executed the marker and PostToolUse moved the pane to working,
+then Stop to done. Escape left the marker absent, showed the composer and
+fired Interrupt, leaving idle with the interrupted outcome. Neither key
+needed Enter. The second row (`p`) grants future permission.
+
+The managed daemon could not install in the scratch home. Two unshimmed
+clients connected to one explicit loopback app-server instead. Both showed
+the command. Their hooks named the server's pane, leaving the clients
+without a request. A plain blocked report must invalidate a previous
+request there, even if the command is identical. The shim marks only a
+local interactive launch with its exec PID. Require that parent and the
+main session again when reading the kept input. File, network, MCP and
+question prompts have no measured command box.
+
+
+## M12 — Dispatch and closure, 2026-12-28 (#389, review 1)
+
+Real TUIs on private sockets against the loopback fixtures in
+`tests/live/answer-smoke.sh` and `tests/live/answer-codex.sh`. Read
+`cursor_x/cursor_y/pane_width/pane_height/cursor_flag` in the same tmux
+queue as the pane capture. Coordinates are zero-based. Compare with the
+composer after a single key. These are positions from the runs, never
+constants to dispatch against.
+
+| Box | Open x/y/visible | Composer x/y/visible |
+|---|---|---|
+| Claude Code 2.1.358, 200×50, Bash | 1/44/0 | 2/47/0 |
+| Same, Edit | 1/45/0 | 2/47/0 |
+| Same, single-select question | 2/41/0 | 2/47/0 |
+| Codex 0.171.0, 80×24, first row | 80/23/0 | 2/20/1 |
+| Same, second row selected | 80/20/0 | 2/20/1 |
+| Same, status line disabled | 80/23/0 | 2/21/1 |
+| Codex 0.171.0, 200×50, first row | 200/49/0 | 2/46/1 |
+| Same, second row selected | 200/46/0 | 2/46/1 |
+| Same, status line disabled | 200/49/0 | 2/47/1 |
+
+At both widths the selected grant row had the composer's **same y**.
+Approval used `y` with that row selected at 80 columns. Escape declined
+from it at 200. Neither used Enter. At each size, 11/11 cases in the
+fixture returned a different cursor tuple: no justification, a wrapped
+justification, a 115-character command, a longer wrapped command with a
+short grant prefix, three lines, a blank interior line, a heredoc with
+two options, a short touch command, a moved selection, a sleeping tool
+and a denial with the status line off. In the narrow long case M11's
+first crop did not recur. Compare the complete wrapped command and
+optional reason like Claude's single request. Return the stored bytes.
+
+A local approval of `sleep 8` restored the composer while the badge and
+request stayed blocked. The one-time approval receipt, running line for
+that exact command and working hint were visible together. These and the
+composer confirm a slow approval while the original request is still up.
+With the status line off Escape returned the composer above just the
+shortcut hint. Interrupt still supplied the matching interrupted stamp.
+
+The key branch compares position, visibility and size with the locked
+sample, refuses synchronized panes and checks the same sole open request.
+Two byte-identical hooks in a turn count twice because Codex cannot name
+the call. A redraw preserving all the compared facts or a change after
+tmux queues the key can still race dispatch. Tmux cannot make a PTY
+write conditional on a TUI's internal request object.

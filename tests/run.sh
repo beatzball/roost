@@ -234,7 +234,7 @@ for t in test-*.sh; do
   mkdir -p "$test_home/home" || exit 1
   # Stable IDs are permanent even with shape and reply recording off. Give
   # each file its own ledger and keep inherited harness paths out of the run.
-  out="$(env -u TMUX -u TMUX_PANE -u ROOST_SOCKET -u ZDOTDIR \
+  out="$(env -u TMUX -u TMUX_PANE -u ROOST_SOCKET -u ZDOTDIR -u ROOST_EVENTS \
     ROOST_TEST_HOME="$test_home" HOME="$test_home/home" XDG_CONFIG_HOME="$test_home/config" \
     XDG_DATA_HOME="$test_home/data" XDG_STATE_HOME="$test_home/state" \
     COPILOT_HOME="$test_home/copilot" CODEX_HOME="$test_home/codex" \
@@ -261,6 +261,8 @@ done
 rec_leaked=""
 if [ -d "$rec_real" ]; then
   while IFS= read -r d; do
+    # events/why sits at this depth too, and has no pane socket.
+    [[ "${d#"$rec_real"/}" =~ ^[0-9]+-[0-9]+/[0-9]+$ ]] || continue
     sock=""
     [ -f "$d/socket" ] && IFS= read -r sock < "$d/socket"
     [ -S "$sock" ] || rec_leaked="$rec_leaked $d"
