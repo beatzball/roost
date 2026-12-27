@@ -735,3 +735,9 @@ roost_jsonout_status() {
   done
   printf '%s]}\n' "$doc"
 }
+
+# Failure reporting must work even if the ordinary string encoder failed.
+# All three words come from send's delivery tracker, never from the target.
+roost_jsonout_send_failure() {
+  printf '{"schema":%s,"command":"send","delivery":"%s"}\n' "$ROOST_JSON_SCHEMA" "$1"
+}

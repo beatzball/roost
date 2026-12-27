@@ -13,14 +13,24 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 
 
+# Codex 0.171.0 paints OSC 8 around URLs in the composer and history.
+# Remove the link metadata only, including on wrapped rows. Keep the label,
+# all SGR (the empty hint depends on it) and any unrecognized escape intact.
+OSC8 = re.compile(rb"\x1b\]8;[^;\x00-\x1f\x7f]*;[^\x00-\x1f\x7f]*(?:\x07|\x1b\\)")
+
+
 def renderer_borders(harness, raw_rows, width):
     """Only renderer-colored, full-pane rules can delimit an editor.
 
     Pi reserves a column for its cursor; Claude indents input by two columns.
     Human rules therefore cannot fill a renderer rule's full width. Color is
-    checked as well: Pi's measured muted borders are dim, Claude's are fg244.
+    checked as well: Pi uses dim borders, Claude the colors measured below.
     Themes/styles that do not match these measured renderings are unreadable.
     """
+    # Measured empty and Home-on-text via /theme on private tmux 3.6.
+    # Claude Code 2.1.358: dark and dark colorblind 244, light and light
+    # colorblind 245, both ANSI-only themes white (37). Auto follows the
+    # terminal. Codex 0.171.0: all 38 syntax themes retained the dim hint.
     dim, fg = False, None
     borders = []
     for row_no, raw in enumerate(raw_rows):
@@ -28,7 +38,7 @@ def renderer_borders(harness, raw_rows, width):
         for match in ANSI.finditer(raw):
             chunk = raw[offset:match.start()]
             visible += chunk
-            if chunk and not (dim if harness == "pi" else fg == 244):
+            if chunk and not (dim if harness == "pi" else fg in (244, 245, "white")):
                 proof = False
             seq = match.group()
             if seq.endswith("m"):
@@ -44,18 +54,18 @@ def renderer_borders(harness, raw_rows, width):
                         fg = params[i + 2]; i += 2
                     elif v == 38 and params[i + 1:i + 2] == [2]:
                         fg = None; i += 4
-                    elif 30 <= v <= 37 or 90 <= v <= 97: fg = v
+                    elif 30 <= v <= 37 or 90 <= v <= 97: fg = "white" if v == 37 else None
                     i += 1
             offset = match.end()
         chunk = raw[offset:]
         visible += chunk
-        if chunk and not (dim if harness == "pi" else fg == 244): proof = False
+        if chunk and not (dim if harness == "pi" else fg in (244, 245, "white")): proof = False
         if proof and width and visible == "─" * width:
             borders.append(row_no)
     return borders
 
 
-def sgr_dim(sgr, dim):
+def sgr_style(sgr, dim, inverse, fg):
     params = iter(int(value or 0) for value in sgr.split(";"))
     for attr in params:
         if attr in (38, 48, 58):
@@ -65,34 +75,70 @@ def sgr_dim(sgr, dim):
             if mode not in (2, 5):
                 raise ValueError("unsupported SGR color mode")
             for _ in range(3 if mode == 2 else 1):
-                if not 0 <= next(params, -1) <= 255:
+                value = next(params, -1)
+                if not 0 <= value <= 255:
                     raise ValueError("invalid SGR color payload")
+            if attr == 38:
+                fg = value if mode == 5 else None
+        elif attr in (0, 39) or 30 <= attr <= 37 or 90 <= attr <= 97:
+            fg = None
         elif attr == 2:
             dim = True
-        elif attr in (0, 22):
+        if attr in (0, 22):
             dim = False
-    return dim
+        if attr == 7:
+            inverse = True
+        elif attr in (0, 27):
+            inverse = False
+    return dim, inverse, fg
 
 
-def input_row(raw, dim):
+def input_row(raw, dim, claude_cursor=False):
     parts = SGR.split(raw)
     chunks = parts[::2]
     if any("\x1b" in chunk for chunk in chunks):
         raise ValueError("unsupported input escape sequence")
     non_dim = []
+    inverse, fg = False, None
+    cursor = None
     for chunk, sgr in zip(chunks, parts[1::2] + [None]):
         # Dim runs keep their character positions so the marker is always excluded.
         non_dim.append(" " * len(chunk) if dim else chunk)
+        if claude_cursor and chunk:
+            if inverse and len(chunk) == 1 and "".join(non_dim[:-1]) in ("❯ ", "❯\u00a0"):
+                cursor = len(non_dim) - 1
+            elif cursor is not None:
+                # A typed hint at Home also has an inverse first letter.
+                # Only the real suggestion continues in dim after the cell.
+                # The light renderer substitutes fg240 for dim. Restrict
+                # that treatment to the measured queue hint on this row.
+                light_queue = fg == 240 and chunks[cursor] + chunk == "Press up to edit queued messages"
+                if not inverse and (dim or light_queue):
+                    non_dim[cursor] = " "
+                    if light_queue:
+                        non_dim[-1] = " " * len(chunk)
+                cursor = None
         if sgr is not None:
-            dim = sgr_dim(sgr, dim)
+            dim, inverse, fg = sgr_style(sgr, dim, inverse, fg)
     return "".join(chunks), "".join(non_dim), dim
 
 
-def codex_input(raw_rows, y):
+# 2026-12-27, macOS, detached private 120x40 tmux servers. Recorded raw
+# output with pipe-pane before exec, compared DECSET/DECRST 2004 to capture
+# -pe and the cursor at first prompt, after a dialog, after closing slash
+# completion and after one local mock turn. Claude Code 2.1.358 (folder
+# trust) emitted h,l,h before the first editor. Codex 0.171.0 (/model)
+# emitted h. No reset spanned a visible empty composer at any checkpoint.
+# Each harness on each of 3.4 and 3.6 sent one three-line user message to
+# the loopback server after one paste-buffer -p -r and one Enter. The older
+# server fallback in roost-send-guard.sh depends on these renderings.
+def codex_input(raw_rows, x, y):
     if not 0 <= y < len(raw_rows):
         return "unknown"
     # Inspect text only on the cursor's marker row. A marker in the transcript
     # or a cursor below the marker cannot establish that the composer is occupied.
+    # For the initial hold, keep that uncertainty. Only the session path
+    # requires a proved empty editor.
     # tmux can carry SGR across a full-width row, so reconstruct the style from
     # the start of the capture even though earlier text is not draft evidence.
     dim = False
@@ -100,8 +146,14 @@ def codex_input(raw_rows, y):
         visible, non_dim, dim = input_row(raw.decode("utf-8"), dim)
     # Codex 0.167.2 draws its ghost text in DIM. Use the cell styling even
     # when the hint is clipped or changed, and when a draft's cursor is at Home.
-    if visible.startswith("› ") and non_dim[2:].strip():
-        return "occupied"
+    if visible.startswith("› "):
+        if non_dim[2:].strip():
+            return "occupied"
+        # The dim hint is drawn only in the empty composer. Require an
+        # actual hint at its origin. A blank line after a draft, a marker
+        # with no hint and a cursor on another row are inconclusive.
+        if x == 2 and visible[2:].strip():
+            return "empty"
     return "unknown"
 
 
@@ -136,18 +188,119 @@ def classify(harness, rows, x, y, borders, draft_rows=None):
     return "unknown"
 
 
-def snapshot(tmux, pane):
-    fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{@agent_state}"
+def own_draft(harness, raw_rows, x, y, width, text):
+    """The active editor must end at the cursor with our text.
+
+    Measured at 80x24 and 38x12. The start can scroll away. Claude Code
+    replaces the top rule with an up count, while Codex keeps the continuation
+    indent and a blank row below. A question can leave the entire paste on
+    screen elsewhere. Never search outside the focused block for a match.
+    """
+    rows = [ANSI.sub("", row).rstrip() for row in raw_rows]
+    if not 0 <= y < len(rows) or not 0 <= x < width:
+        return False
+    if harness == "codex":
+        if y + 1 >= len(rows) or rows[y + 1]:
+            return False
+        # A choice also uses ›. Codex indents choices and puts the cursor
+        # on its answer controls. Only a composer has this left margin.
+        start = y
+        while start >= 0 and not rows[start].startswith("› "):
+            if rows[start] and not rows[start].startswith("  "):
+                break
+            start -= 1
+        clipped = start < 0 or not rows[start].startswith("› ")
+        if clipped:
+            start += 1
+    else:
+        if harness not in ("claude", "pi"):
+            return False
+        rules = renderer_borders(harness, raw_rows, width)
+        if y + 1 not in rules:
+            return False
+        start = y
+        while start > 0 and start - 1 not in rules:
+            top = rows[start - 1]
+            if harness == "claude" and len(top) == width and re.fullmatch(r"─── ↑ [1-9][0-9]* more ─+", top):
+                break
+            start -= 1
+        if not start:
+            return False
+        clipped = start - 1 not in rules
+        if harness == "claude" and not clipped and not rows[start].startswith(("❯ ", "❯\u00a0")):
+            return False
+
+    margin = 0 if harness == "pi" else 2
+    if x < margin or start > y:
+        return False
+    body = rows[start:y + 1]
+    if margin:
+        if any(row and not row.startswith("  ") for row in body[0 if clipped else 1:]):
+            return False
+        body = [row[margin:] for row in body]
+    # Codex 0.171.0 puts the viewport arrow in the last column of
+    # the first input row when a block of short lines overflows vertically.
+    if harness == "codex" and len(rows[start]) == width and body[0].endswith("  ↑"):
+        body[0] = body[0][:-1].rstrip()
+        clipped = True
+    # The last row must finish at the cursor. A Home cursor in front of
+    # the same words is not evidence of this paste. tmux trims the final
+    # blank cell. Columns differ from character counts for tabs and wide
+    # Unicode, so leave those to the full text and frame checks below.
+    if body[-1].isascii() and "\t" not in text:
+        end = margin + len(body[-1])
+        if x - end not in (0, len(text) - len(text.rstrip(" "))):
+            return False
+    # Wraps and expanded tabs can move or add whitespace. Require
+    # all available text, including the last cursor row, not just a keyword.
+    tail = "".join("".join(body).split())
+    wanted = "".join(text.split())
+    if not tail or not wanted:
+        return False
+    if clipped and harness == "codex" and (len(body) < 2 or y < len(rows) - 6):
+        return False
+    if harness == "claude":
+        if any("Send or clear your message to answer" in row for row in rows[:start]):
+            return False
+    # Measured chips at the live cursor. Claude displays the LF count and
+    # a harness-assigned serial. Codex reports the character count. Pi's
+    # editor.js uses the line count (LFs + 1) or the size in UTF-16 units.
+    if not clipped:
+        count = text.count("\n")
+        if harness == "claude" and (count or len(text) > 1000):
+            suffix = re.escape(f"+{count}lines") if count else ""
+            if re.fullmatch(r"\[Pastedtext#[1-9][0-9]*" + suffix + r"\]", tail):
+                return True
+        if harness == "codex" and len(text) > 1000 and tail == f"[PastedContent{len(text)}chars]":
+            return True
+        if harness == "pi" and (count >= 10 or len(text) > 1000):
+            units = len(text.encode("utf-16-le")) // 2
+            size = f"+{count + 1}lines" if count >= 10 else f"{units}chars"
+            if re.fullmatch(r"\[paste#[1-9][0-9]*" + re.escape(size) + r"\]", tail):
+                return True
+    if clipped:
+        # Do not let a footer or choice prove a one-word reply. Short
+        # replies need their complete marker and the entire literal text.
+        return len(tail) >= 16 and wanted.endswith(tail)
+    return tail == wanted
+
+
+def snapshot(tmux, pane, pasted=None, outside_draft=False):
+    fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{pane_height}|#{@agent_state}"
     try:
-        r = subprocess.run(tmux + ["display-message", "-p", "-t", pane, fmt,
-                                  ";", "capture-pane", "-p", "-e", "-t", pane],
+        # Compare like-for-like with send's plain trust capture. The ANSI
+        # capture can retain trailing spaces dropped by capture-pane -p.
+        capture = ["capture-pane", "-p", "-t", pane]
+        if not outside_draft:
+            capture.append("-e")
+        r = subprocess.run(tmux + ["display-message", "-p", "-t", pane, fmt, ";"] + capture,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
         # Only LF separates terminal rows. str.splitlines() also splits a
         # person's literal Unicode line-separator characters, shifting the
         # cursor index onto a different row and potentially hiding a draft.
         lines = r.stdout.split(b"\n")
         fields = lines[0].decode("utf-8", "replace").split("|")
-        ident, dead, in_mode, sx, sy, command, harness, name, pid, swidth, state = fields
+        ident, dead, in_mode, sx, sy, command, harness, name, pid, swidth, sheight, state = fields
         if r.returncode or ident != pane or dead != "0":
             return "unknown"
         if in_mode != "0":
@@ -170,7 +323,32 @@ def snapshot(tmux, pane):
                 harness = name
         x, y, width = int(sx), int(sy), int(swidth)
         if harness == "codex":
-            return codex_input(lines[1:], y)
+            lines[1:] = [OSC8.sub(b"", row) for row in lines[1:]]
+        if outside_draft:
+            # A dialog choice starts with a marker too. Require the entire
+            # block at the cursor, including the two-column continuation
+            # margin, and leave any other matching rows for the adapter.
+            if harness != "codex":
+                return ""
+            original, text = sys.stdin.buffer.read().decode().split("\0", 1)
+            draft = text.split("\n")
+            wanted = ["› " + draft[0]] + ["  " + line for line in draft[1:]]
+            start = y + 1 - len(wanted)
+            if start < 0 or x != 2 + len(draft[-1]):
+                return ""
+            screen = [row.decode() for row in lines[1:]]
+            if "\n".join(screen).rstrip("\n") != original or screen[start:y + 1] != wanted:
+                return ""
+            return "\n".join(screen[:start] + ["[composer]"] + screen[y + 1:])
+        if pasted is not None:
+            raw_rows = [line.decode("utf-8") for line in lines[1:]]
+            if own_draft(harness, raw_rows, x, y, width, pasted):
+                # Use the cursor and size from this very capture. Fetching
+                # them again could bind Enter to a question drawn meanwhile.
+                return f"matched {x}/{y}/{width}/{int(sheight)}"
+            return "unknown"
+        if harness == "codex":
+            return codex_input(lines[1:], x, y)
         raw_rows = [line.decode("utf-8", "replace") for line in lines[1:]]
         rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
         # Claude Code 2.1.322 draws a non-breaking space after its marker
@@ -187,8 +365,12 @@ def snapshot(tmux, pane):
             draft_rows = []
             dim = False
             for raw, visible in zip(raw_rows, rows):
+                # In 2.1.358 the inverse cursor cell can cover the first
+                # letter of a dim suggestion. Only remove that one letter
+                # when the remaining hint is visibly dim.
+                # The queued hint has an intervening foreground reset.
                 try:
-                    _, non_dim, dim = input_row(raw, dim)
+                    _, non_dim, dim = input_row(raw, dim, claude_cursor=True)
                 except ValueError:
                     # With uncertain styling, keep visible text as draft evidence.
                     non_dim, dim = visible, False
@@ -196,9 +378,11 @@ def snapshot(tmux, pane):
         result = classify(harness, rows, x, y, borders, draft_rows)
         return result
     except (ValueError, IndexError, OSError, subprocess.SubprocessError):
-        return "unknown"
+        return "" if outside_draft else "unknown"
 
 
 if __name__ == "__main__":
     # Explicit flag and socket: never fall back to the production server.
-    print(snapshot(["tmux", sys.argv[1], sys.argv[2]], sys.argv[3]))
+    tmux = ["tmux", sys.argv[1], sys.argv[2]]
+    pasted = sys.stdin.buffer.read().decode() if "--after-paste" in sys.argv[4:] else None
+    print(snapshot(tmux, sys.argv[3], pasted=pasted, outside_draft="--outside-draft" in sys.argv[4:]))

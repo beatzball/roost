@@ -74,6 +74,30 @@ for line in sys.stdin:
     print("null" if v is None else v)' "$1"
 }
 
+# Pi, OpenCode and Copilot publish the answer in a separate process before
+# the badge. A later empty completion must never reuse that pointer.
+published="$(new_pane)"
+export ROOST_EVENTS="$work/published"
+tmux -S "$s" set -p -t "$published" @roost-session example
+hook "$published" working
+as_pane "$published" "$ROOST" reply 'one'
+hook "$published" done
+assert_eq "$(tmux -S "$s" show -pqv -t "$published" @roost-ended-turn)" example/1 "done exposes the same guard number"
+hook "$published" working
+hook "$published" done
+assert_eq "$("$ROOST" events --pane "$published" | field ended_turn | paste -sd, -)" "null,1,null,null" \
+  "reply before done names its own turn once"
+
+hook "$published" working
+hook "$published" idle --interrupted
+assert_eq "$("$ROOST" events --pane "$published" | field ended_turn | tail -1)" "2" \
+  "an interrupt files the empty turn under its own number"
+hook "$published" working
+assert_eq "$(tmux -S "$s" show -pqv -t "$published" @roost-ended-turn)" "" "a prompt revokes the resting turn"
+hook "$published" done --stop-hook '{"last_assistant_message":"second"}'
+assert_eq "$("$ROOST" events --pane "$published" | field ended_turn | tail -1)" "3" \
+  "an inline Stop after a published reply still names its own turn"
+unset ROOST_EVENTS
 # --- 1. a pane through working, blocked, done and error ----------------------
 
 p1="$(new_pane)"; require_pane "$p1" "p1"
@@ -118,6 +142,9 @@ cursors="$(field cursor < "$work/all")"
 bad_cur="$(printf '%s\n' "$cursors" | grep -v '^[0-9][0-9]*-[0-9][0-9]*:[0-9][0-9]*:[0-9][0-9]*$' || true)"
 assert_eq "$bad_cur" "" "every line carries a cursor"
 assert_eq "$(printf '%s\n' "$cursors" | sort -u | wc -l | tr -d ' ')" "7" "...and no two lines share one"
+
+assert_eq "$(field ended_turn < "$work/all" | paste -sd, -)" "null,null,null,null,1,null,null" \
+  "only the recorded Stop names an ended turn"
 
 # Privacy: the reply went into the Stop payload and must not reach the log.
 grep -rq 'SECRET-REPLY-TEXT' "$EVDIR"; assert_eq "$?" 1 "no reply text is written to the log"

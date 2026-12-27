@@ -1201,11 +1201,11 @@ no dialog, also fires Interrupt and no Stop.
 - **Claude Code** has no event for the ANSWER. It does write the decline into
   its own transcript — `tool_result` "The user doesn't want to proceed with this
   tool use…" with `toolDenialKind: "user-rejected"`, then
-  `[Request interrupted by user for tool use]`, then `system turn_duration` —
+  `[Request interrupted by user for tool use]`, then `system turn_duration` on 2.1.270 —
   so the dialog hooks record `transcript_path` beside their stamp
   (`--permission-request-hook`, `--notification-hook`), and `send`, `read` and
   `wait-done` call `scripts/lib/roost-unblock.sh` before believing `blocked`.
-  It clears only when those three records are the newest conversation records
+  It clears only when the decline records are the newest conversation records
   in the transcript and none is older than the stamp; it only ever UNSETS, and
   records `@roost-unblocked`. An old decline under a newer prompt — the screen-based
   first attempt's fatal case — stays blocked, and is a test.
@@ -1213,6 +1213,21 @@ no dialog, also fires Interrupt and no Stop.
   `cancelled`, which the adapter already clears on.
 - **`roost doctor`** names any pane that has read `blocked` for 10 minutes
   with no dialog text on its screen, as "may be stuck". Read-only.
+
+**2026-12-27, Claude Code 2.1.358 (#400).** On a private tmux server with
+the fake Messages API from `tests/live/answer-smoke.sh`, Bash, Edit and Write
+each ended the same way for No, Escape and `roost answer --deny`. The
+rejection and tool interrupt above ended the conversation. There was no
+`turn_duration`. After the interrupt came prompt and mode metadata,
+`api-request-route` and sometimes `cost-state`. AskUserQuestion offered
+Escape to cancel and had no No row. Escape and `--deny` produced the same
+pair there too.
+
+With the main agent still working, Escape on its background child's Bash
+request wrote a different rejection to the child's transcript, followed by
+another model call. The main transcript recorded no rejection pair.
+`SubagentStop` retired the child's request before the main agent asked for
+permission. The main prompt stayed blocked and took its own approval.
 
 **What is still not covered, most serious first.**
 

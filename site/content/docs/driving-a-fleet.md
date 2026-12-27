@@ -701,7 +701,7 @@ The bound is `@roost-send-idle-timeout`, 300 seconds by default, at most 3600;
 `0` checks once without waiting. Timeout exits `6` and types nothing.
 `--force` skips this check. Bare Enter uses the same check.
 
-Unreadable editors pass through immediately, including shells, opencode,
+By default, unreadable editors pass through immediately, including shells, opencode,
 copilot, unknown renderers, and systems without the Python 3 reader.
 Themes or clipped editors the reader cannot recognize also pass through.
 This checks only before the first key: someone can start typing between the
@@ -748,12 +748,91 @@ single line of text without terminal control bytes. A newline or other ASCII
 control byte exits `2` before typing because an unbracketed paste can treat a
 newline as Enter. To refer to multiline notes, send their path in one line.
 
+### Send to a session or queue after a turn
+
+Use the pane ID and `session_id` you saw together in `status --json`. For
+a queued message, take `ended_turn` from a `done` or `idle` event for that
+session. Read that turn's reply before deciding to continue.
+
+```sh
+roost send --json --expect-session "$session_id" --input-wait 30 %12 "Try again"
+roost send --json --expect-session "$session_id" --expect-turn 7 %12 "Next item"
+```
+
+`--expect-turn` requires `--expect-session`. The pane must still be at
+`done` or `idle` after that recorded turn when roost pastes and when it
+presses Enter. A new prompt invalidates the number. A pane that has yet to
+report a turn end through updated hooks needs to finish a turn first.
+
+`--expect-session` accepts an agent running under a shell when the agent
+leads its foreground process group. Before each action, roost checks the
+reported process, its birth time and terminal ownership with `ps`. In the
+tmux queue, the condition on the action checks the original pane process,
+foreground command name, identity stamp and session. A shell or an unknown
+command fails that check. A shell can switch to a same-name job after
+`ps` returns, and tmux cannot compare that job's PID at the key. A person
+can also start typing after the last input check and mix text with the
+message. Use `--agent-only` when you require the agent to own the pane PID.
+
+With `--expect-session`, roost waits for a **confirmed empty editor** in
+Claude Code, Codex and Pi. A cursor on a continuation row, an unfamiliar
+theme or a missing Python reader can hold the send just like a draft.
+OpenCode and Copilot have no editor reader, so this check passes through
+on them. A trust prompt on an unbadged pane still stops a session send.
+
+Pass code as one quoted argument. LF and TAB need a bracketed paste. Other
+ASCII control bytes are refused. Roost sends the tab byte to the terminal.
+In loopback tests Claude Code expanded a tab at the start of a line to
+four spaces, including on direct paste. Codex preserved it. Both agents
+trimmed the trailing line break in a three-line reply.
+
+In empty and occupied editors on tmux 3.6, roost recognized all six built-in
+Claude Code 2.1.358 palettes, plus Auto on a dark terminal. Codex 0.171.0
+kept the same editor hint across all 38 built-in syntax themes.
+
+On tmux 3.7 and 3.8 roost checks
+`bracket_paste_flag` in the action itself. A reported zero always refuses.
+On 3.4 through 3.6 the server cannot report this mode. Roost accepts a
+recognized empty Claude Code or Codex composer as evidence there. Both
+programs enabled brackets whenever that editor was visible in terminal
+captures at startup, after a turn, after a dialog and after leaving a slash
+menu. A different build could keep the same editor while turning brackets
+off. On those servers a multiline or tabbed message to any other harness
+exits `10` before typing.
+
+Session sends use at most one paste and one Enter. In Claude Code, Codex
+and Pi, roost checks the end of the pasted text at the cursor. A long draft
+can scroll off the top. Roost can still match its visible end or the
+agent’s folded paste marker. In Codex it reads the visible label of a
+terminal hyperlink, including when the link wraps across rows.
+
+Tmux checks the cursor row, column and pane size again as it dispatches
+Enter. A question can take focus while the badge still says `working`.
+If the cursor moves during a redraw, roost takes a few more looks and
+requires a fresh match before it can send the key. A resize stops Enter.
+Roost cannot see a question the agent has opened internally but has yet
+to draw, or a change that leaves the cursor and pane size identical
+between the snapshot and the key.
+
+After Enter, roost needs to see an empty editor to confirm submission.
+Claude Code’s queued message hint counts as empty. If either check is
+inconclusive, roost exits `8` with `delivery: maybe`. The text may still
+be in the editor or the agent may already have it, for example if a question
+replaced the editor immediately after submission. Inspect the pane before retrying.
+
+`--input-wait S` sets the input wait for this call, from 0 through 3600
+whole seconds. Zero checks once. Give the flags before the target.
+`--force` conflicts with these flags.
+
 ### Exit codes for `roost send`
 
 `roost send` verifies its own submit rather than trusting a fire-and-forget `send-keys`, and its exit code says what went wrong:
 
 | exit | meaning | what to do |
 |------|---------|------------|
+| `9` | the pane is busy or its last recorded rest differs from `--expect-turn` | check the latest event and reply |
+| `10` | roost cannot confirm bracketed paste for a tab or line break | check the editor and server version |
+| `11` | session ID changed or is missing | select the conversation again |
 | `8` | guarded delivery stopped after input may have reached the pane | inspect the pane before retrying. The paste may still sit in the editor or the agent may already have received it |
 | `7` | the agent token could not be captured or the guard refused before issuing any terminal input | re-check the selection and capture a fresh token |
 | `6` | the input box still contained text, or `--when-idle` still read ⏳ **working**, at the bound (`@roost-send-idle-timeout`). **Nothing** was typed | retry later, or raise the bound |
@@ -1133,7 +1212,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 - **Raw values, not human ones.** Timestamps are epoch seconds. States are names (`working`, `blocked`, `done`, `asking`, `error`, `idle`), not badges.
 - **stderr does not change.** Every notice the plain command prints on stderr, it still prints there. Read the document from stdout only.
 - **Strings are valid UTF-8, and `lossy` says when `text` may not be what the agent wrote.** An agent's reply is stored as raw bytes. If those bytes are not valid UTF-8, each broken sequence becomes U+FFFD (`�`) and the document says `"lossy": true`. On **tmux 3.4 and 3.5a** it can also be `true` for another reason; see below.
-- **Failures print nothing on stdout by default.** See the delivery report for `answer` and the outcomes of `wait-done`. A missing target, or `whoami` outside roost, exits with the same status and the same stderr as the plain command, and stdout is empty. Check the exit status first.
+- **Failures print nothing on stdout by default.** The session and input-wait flags on `send` opt into a delivery document on failure. See the delivery report for `answer` and the outcomes of `wait-done`. A missing target, or `whoami` outside roost, exits with the same status and the same stderr as the plain command, and stdout is empty. Check the exit status first.
 - **Key order and spacing are not part of the contract.** Parse the JSON; do not compare text.
 
 ### What counts as a change to `schema`
@@ -1265,7 +1344,16 @@ A main reply is `"stale": false, "final": false`: it is this turn's answer, not 
 | `sent_by` | string or `null` | who sent the prompt, as kept beside the turn: the `--from` label, else a stable `pane:ID` or `human` (see "Who sent it"). `null` whenever `turn` is `null`: with no turn there is nothing to keep it beside |
 | `waited` | integer | **only with `--when-idle`**: how many seconds the send was held while the target read `working`. `0` when it was not busy. Absent without the flag, so a plain `send --json` prints exactly what it printed before |
 
-A send that fails prints **nothing** on stdout and keeps its exit status, as every `--json` command does — including exit `4`, where the text was delivered but no turn began, and exit `6`, where the input or `--when-idle` wait gave up. Read the exit status first.
+With `--expect-session` or `--input-wait`, `--json` adds `delivery` on
+success and writes a short document on failure, for example
+`{"schema":1,"command":"send","delivery":"none"}`. Only `none` confirms
+that roost sent no input. `sent` means roost submitted the text (including
+exit `4` if no new turn started). `maybe` covers uncertain delivery,
+including a draft left after paste. Check the pane before retrying. If
+output fails after submission, exit `8` can arrive without a readable
+document. Treat missing or unreadable output as uncertain.
+
+Without those flags, a send that fails prints **nothing** on stdout and keeps its exit status — including exit `4`, where the text was delivered but no turn began, and exit `6`, where the input or `--when-idle` wait gave up. Read the exit status first.
 
 A `turn` of `null` with `started` of `true` is the ordinary shape when replies are not being recorded: roost proved the agent acted, but has no numbering to name the turn with.
 
@@ -1301,7 +1389,7 @@ It exits 0 even when `recorded` is `false`, as the plain command always has. Put
 | `exit_command` | string or `null` | the text roost typed to ask the agent to exit; `null` when nothing was typed (no badge, `--force`, the agent had already left, or only a shell was left in the pane) |
 | `forced` | bool | `--force` was given |
 
-A close that fails prints **nothing** on stdout, as every `--json` command does. Read the exit status first.
+A close that fails prints **nothing** on stdout. Read the exit status first.
 
 ### `roost dialog --json TGT`
 
@@ -1404,6 +1492,7 @@ It prints one JSON object per line. It needs no `--json`: there is no English fo
 | `from` | string or `null` | the state before; `null` for a pane no hook had stamped. For `closed`, the pane's last state. On a `fanout-*` line, the worker's or fan-out's state before (below) |
 | `to` | string or `null` | the state now. `null` when the pane has no state: roost cleared a 🛑 after a declined dialog, or the pane closed. On a `fanout-*` line, a worker's or fan-out's state, which can be a word a pane never has (`adding`, `unbadged`, `gone`) |
 | `turn` | integer or `null` | the turn this belongs to, numbered as `roost send` numbers them; `null` when replies are not recorded, and on `closed` |
+| `ended_turn` | integer or `null` | the recorded turn that ended, or `null` when unknown or still running. Use this for `send --expect-turn`. On adapters that publish a reply before the state change, including Pi, `turn` can already name the next prompt. Older lines may omit this field |
 | `reason` | string | for `blocked`, what the dialog asks for (`Bash: npm test`); for `error`, why; for `asking`, which rule matched: `question` (the reply ends on a question), `peck` (it holds a peck's closing line) or `ask` (the agent ran `roost ask`); for a 🛑 roost cleared, `the dialog was declined or dismissed`; for `closed`, how the pane closed (the table below); on a `fanout-*` line, the fan-out ID, then a space and the worker for a worker's line; otherwise `""`. Never any prompt or reply text |
 | `exit_status` | integer or `null` | on `closed` only. The program's exit code when known, including `0` for success |
 | `exit_signal` | string or `null` | on `closed` only. The signal name when known, such as `TERM` or `KILL` |

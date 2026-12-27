@@ -115,6 +115,7 @@ guard_check() {
 }
 
 D="$(mktemp -d /tmp/amx.XXXX)"
+export ROOST_RECORD_DIR="$D/records"
 # Saved shapes (#191) go under this run's temp dir: saving is always on for a
 # real user, so a roost verb here would otherwise write the fleet shape into
 # the real ~/.local/state/roost/shapes. Exported before the server starts, so
@@ -414,6 +415,8 @@ sleep 1
 screen "$p" | grep -q 'Do you want to' && [ "$(pstate "$p")" = blocked ] \
   && ok "stale: the dialog is still open, so nothing was sent" \
   || { dump "$p"; no "stale: the dialog is gone after a refusal"; }
+[ -n "$fp" ] && [ -n "$(find "$ROOST_RECORD_DIR" -name "dialog.$fp" -print -quit)" ] \
+  || die "deny: missing private request before the key"
 out="$(A "$p" --deny 2>"$D/err")"; rc=$?
 [ "$rc" = 0 ] && ok "deny: roost answer --deny exits 0" \
   || { dump "$p"; no "deny: exit $rc: $(cat "$D/err")"; }
@@ -421,6 +424,10 @@ grep -q "denying '$p': Bash: mkdir answer-smoke-d1" "$D/err" \
   && ok "deny: it said on stderr what it was denying" || no "deny: stderr was: $(cat "$D/err")"
 [ -z "$(pstate "$p")" ] && ok "deny: the badge was cleared from Claude's transcript" \
   || no "deny: the badge reads '$(pstate "$p")'"
+[ -z "$(X show-options -pqv -t "$p" @roost-dialogs)" ] &&
+  [ -z "$(X show-options -pqv -t "$p" @roost-dialog)" ] &&
+  [ -z "$(find "$ROOST_RECORD_DIR" -name "dialog.$fp" -print -quit)" ] \
+  && ok "deny: the request and its private file were retired" || no "deny: request still kept"
 [ ! -d "$PROJ/answer-smoke-d1" ] && ok "deny: the denied command did not run" \
   || no "deny: the directory exists — the deny approved it"
 
