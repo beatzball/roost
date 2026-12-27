@@ -270,6 +270,23 @@ delivery_cases() {
       assert_file_absent "$file" "no Enter on changed $movement"
     fi
   done
+  launch synced
+  T split-window -d -t "$p" 'cat'
+  T set -w -t "$p" synchronize-panes on
+  send "$target" blue
+  check $? 7 none 'synchronized paste'
+  T set -w -t "$p" synchronize-panes off
+  launch late-sync
+  T split-window -d -t "$p" 'cat'
+  T set -g @roost-send-enter-delay 1
+  ( send "$target" blue; echo $? > "$file.rc" ) & sender=$!
+  wait_for test -s "$file.keys"
+  T set -w -t "$p" synchronize-panes on
+  wait "$sender"
+  check "$(cat "$file.rc")" 8 maybe 'sync enabled after paste'
+  assert_file_absent "$file" "no Enter into synchronized panes"
+  T set -w -t "$p" synchronize-panes off
+  T set -g @roost-send-enter-delay 0.2
   launch links
   : > "$file.links"
   send "$target" "https://example.org/short"

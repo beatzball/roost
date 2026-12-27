@@ -535,7 +535,7 @@ clear_ap() {
   tmux -S "$s" set-option -pu -t "$ap" @roost-session 2>/dev/null
 }
 # The TUI's own child: what a codex started with --no-daemon runs.
-tui() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" bash -c '"$0" "$1"' "$HOOK" "$1"; }
+tui() { printf '%s' "$2" | env TMUX="$s,0,0" TMUX_PANE="$ap" bash -c 'export ROOST_CODEX_TUI=$$; "$0" "$1"; :' "$HOOK" "$1"; }
 clear_ap
 tui UserPromptSubmit "$UPS_PAYLOAD"
 assert_eq "$(pstate "$ap")|$(opt_ap @roost-session)" "working|01a04fb5-68ef-7020-b6e6-87058953ee62" \

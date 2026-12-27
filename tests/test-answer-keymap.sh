@@ -5,8 +5,7 @@
 # row and every refusal is checked here directly.
 #
 # The rows are docs/airig/specs/2026-09-30-roost-answer-design.md §5, measured
-# on Claude Code 2.1.283, and Edit on 2.1.309. codex's rows (M3) are measured but held back until
-# #145 is understood, so codex is refused here like a harness with no map.
+# on Claude Code 2.1.283, and Edit on 2.1.309. Codex commands are M11.
 set -u
 . "$(dirname "$0")/lib.sh"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -58,11 +57,13 @@ assert_eq "$(row claude question option 2 x)" "refused: option 2 is not one of t
   "Claude question, an option count that is not a digit is no options at all"
 assert_eq "$(row claude permission option 2 0)" "refused: this is a permission prompt. Use --approve or --deny" \
   "Claude permission, --option: refused, and says what to use"
+for action_key in approve:y deny:Escape; do
+  assert_eq "$(row codex permission "${action_key%:*}" 1 0)" "${action_key#*:}|Press enter to confirm or esc to cancel|Would you like to run the following command?" "Codex $action_key"
+done
+assert_eq "$(row codex permission option 2 0)" "refused: this is a permission prompt. Use --approve or --deny" "no standing permission"
 for a in approve deny option; do
   assert_eq "$(row claude other "$a" 1 0)" "refused: no measured keys for this claude dialog. Answer at the pane" \
     "Claude kind other, $a: no measured keys"
-  assert_eq "$(row codex permission "$a" 1 0)" "refused: no measured keys for this codex dialog. Answer at the pane" \
-    "codex permission, $a: no row in this cut (#145)"
   assert_eq "$(row codex other "$a" 1 0)" "refused: no measured keys for this codex dialog. Answer at the pane" \
     "codex kind other, $a: no measured keys"
   for h in opencode copilot pi; do

@@ -4464,7 +4464,7 @@ JSON
     esac
     unknown_dialog() {
       case "${1:-}" in
-        multiple_requests|subagent)
+        multiple_requests|subagent|unknown_pane|screen_mismatch|incomplete|unsupported_prompt)
           printf '{"schema":%s,"command":"dialog","reason":"%s"}\n' "$ROOST_JSON_SCHEMA" "$1" ;;
       esac
       echo "roost dialog: request unknown" >&2
@@ -4482,7 +4482,7 @@ JSON
     active="${snapshot#*|0|0|blocked||||}"
     record="${active%%|*}"
     requests="${active#*|}"
-    roost_answer_dialog_parse "$record" || unknown_dialog
+    roost_answer_dialog_parse "$record" || unknown_dialog unknown_pane
     . "$ROOST_HOME/scripts/lib/roost-record.sh"
     roost_record_root
     roost_record_pane_dir "$boot" "$pane" || unknown_dialog
@@ -4544,10 +4544,11 @@ JSON
     # Only a proven refusal allows retry. A failed tmux client may have
     # lost the acknowledgement after send-keys, before writing the nonce.
     delivery=none
+    answer_reason=""
     ans_exit() {
       local rc=$?
       if [ "$json" = 1 ] && [ "$rc" != 0 ]; then
-        printf '{"schema":%s,"command":"answer","delivery":"%s"}\n' "$ROOST_JSON_SCHEMA" "$delivery"
+        printf '{"schema":%s,"command":"answer","delivery":"%s"%s}\n' "$ROOST_JSON_SCHEMA" "$delivery" "$answer_reason"
       fi
       if [ "$delivery" = sent ] && [ -n "${confirmed:-}" ]; then
         . "$ROOST_HOME/scripts/lib/roost-record.sh"
@@ -4754,6 +4755,7 @@ EOF
       state="$(roost_target_tmux show-options -pqv -t "$pane" @agent_state 2>/dev/null || true)"
     fi
     if [ "$state" != blocked ]; then
+      answer_reason=',"reason":"not_blocked"'
       echo "roost answer: '$raw' is not blocked (it reads ${state:-no badge}). There is nothing to answer" >&2
       exit 6
     fi
@@ -4771,6 +4773,7 @@ EOF
     published="$drec"
     published_fp="${published%% *}"
     if ! roost_answer_dialog_parse "$drec"; then
+      answer_reason=',"reason":"unknown_pane"'
       echo "roost answer: '$raw' has no dialog record, so roost cannot tell which dialog this is" >&2
       if [ "$expect_given" -eq 1 ]; then exit 7; fi
       exit 8
@@ -4795,6 +4798,18 @@ EOF
     # Step 7, the key map. A dialog kind or harness with no measured row is
     # refused here, before the screen is even looked at.
     if ! roost_answer_keys "$ROOST_DIALOG_HARNESS" "$ROOST_DIALOG_KIND" "$action" "$opt_n" "$ROOST_DIALOG_OPTIONS"; then
+      if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
+        answer_reason=',"reason":"unsupported_prompt"'
+        # A child's tool may have kind other. Preserve the more specific
+        # ownership refusal even though no row exists for that tool.
+        if [ "$ROOST_DIALOG_KIND" = other ] && [ -n "$answer_dir" ]; then
+          why="$(roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open")" || {
+            case "$why" in
+              multiple_requests|subagent) answer_reason=",\"reason\":\"$why\"" ;;
+            esac
+          }
+        fi
+      fi
       echo "roost answer: $ROOST_ANSWER_REFUSAL" >&2
       exit 8
     fi
@@ -4888,7 +4903,7 @@ EOF
     case "$src" in 0) delivery=sent ;; 1) delivery=none ;; esac
     if [ "$src" -eq 1 ]; then
       roost_target_require answer
-      echo "roost answer: '$raw' changed before the key was sent (a new dialog, an answer at the pane, or copy mode). Nothing was sent" >&2
+      echo "roost answer: '$raw' changed before the key was sent (a new dialog, a moved cursor, a resize, synchronized panes, a local answer, or copy mode). Nothing was sent" >&2
       exit 7
     elif [ "$src" -ne 0 ]; then
       echo "roost answer: the key may have been sent to '$raw'. Do NOT answer again. Check the pane" >&2
@@ -4979,6 +4994,24 @@ EOF
       if [ "${crest%%|*}" = 1 ]; then gone=1; break; fi
       crest="${crest#*|}"
       now_state="${crest%%|*}"; cdrec="${crest#*|}"
+      if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
+        # A sibling's tool result can change the badge with the box still
+        # up. Require the live composer (including its cursor) in all cases.
+        # For a long-running tool PostToolUse has not yet cleared blocked.
+        if ! roost_answer_capture "$pane" ||
+           ! printf '%s\n' "$screen" | ROOST_ANSWER_POSITION="$answer_geometry" python3 -B \
+             "$ROOST_HOME/scripts/lib/roost-dialog.py" "" "" "" composer 2>/dev/null; then
+          screen_at=""
+          sleep 0.05; i=$((i + 1)); continue
+        fi
+        # Only Interrupt writes this pair. An unrelated idle badge
+        # cannot confirm Escape.
+        if [ "$action" = deny ] && [ "$now_state" = idle ] &&
+           [ "$(roost_target_tmux display-message -p -t "$pane" '#{==:#{@roost-ended},#{@agent_since} interrupted}' 2>/dev/null)" = 1 ]; then
+          confirmed=state
+          break
+        fi
+      fi
       if [ "$action" = deny ]; then
         case "$now_state" in
           working|done|asking) wrong="it went on working: the dialog was approved, not by this call"; break ;;
@@ -4999,7 +5032,15 @@ EOF
         if [ "$kept" = 1 ] && [ "$legacy_screen" = 0 ]; then
           # A blank capture or an unrecognized footer cannot confirm a
           # question. Require a different measured box or the input prompt.
-          if roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed >/dev/null; then closed=1; fi
+          if [ "$ROOST_DIALOG_HARNESS" = codex ]; then
+            # The receipt, running hint and composer must be simultaneous.
+            if [ "$cdrec" = "$published" ] &&
+               roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed "$screen" "$codex_session" >/dev/null; then
+              closed=1
+            fi
+          elif roost_dialog_read "$pane" "$answer_dir" "$published" "$answer_open" closed >/dev/null; then
+            closed=1
+          fi
         else
           answer_screen="$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
           roost_answer_legacy_marked "$answer_screen" || closed=1

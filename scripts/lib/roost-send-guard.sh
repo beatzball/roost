@@ -136,6 +136,10 @@ roost_send_expect_pin() {
 # working. Bind the end stamp to both the session and the live resting badge.
 roost_send_expect_format() {
   local format="$1" session="$2" number="$3" brackets="$4"
+  # A session pins one foreground job. A synchronized window would
+  # deliver the same bytes to unexamined siblings. This format runs in
+  # the key queue for both the paste and the eventual Enter.
+  format="#{&&:#{==:#{synchronize-panes},0},$format}"
   local rest='#{m/r:^(done|idle)$,#{@agent_state}}'
   local reply="#{||:#{==:#{@agent_state},idle},#{==:#{@roost-reply-turn},$number}}"
   if [ -n "$number" ]; then

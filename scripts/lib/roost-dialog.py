@@ -1,4 +1,4 @@
-"""Identify the one kept request consistent with the visible Claude box (M10).
+"""Identify the one kept request consistent with the visible Claude or Codex box (M10/M11).
 
 Only the terminal capture travels on stdin. The pane options and arguments
 contain identifiers, never a tool input. Do not print diagnostics: even a
@@ -174,7 +174,7 @@ def read(directory, record):
 
 
 def refuse(reason, mode):
-    if mode == "json":
+    if mode in ("json", "fingerprint"):
         print(reason)
     return 6
 
@@ -213,9 +213,100 @@ def ended(directory, scope, members):
     return 0
 
 
+def codex_command(rows, request):
+    """M12. The hook supplies the bytes. Compare the TUI's wrapped fields."""
+    if request["tool_name"] != "Bash" or request["kind"] != "permission":
+        return False
+    inp = request["tool_input"]
+    command = inp.get("command")
+    reason = inp.get("description") or ""
+    if not isinstance(command, str) or not compact(command) or not isinstance(reason, str):
+        return False
+    # A model can quote the entire box in its output. Codex draws the
+    # approval at the bottom, replacing the composer and status line.
+    title = "  Would you like to run the following command?"
+    if rows.count(title) != 1:
+        return False
+    box = rows[rows.index(title):]
+    if (box[:4] != [title, "", "  Environment: local", ""]
+            or box[-2:] != ["", "  Press enter to confirm or esc to cancel"]):
+        return False
+    # A word wrap and an explicit line break have the same rendering.
+    # Only the comparison discards whitespace. The caller sees the exact
+    # command from the one live request, including any interior blank lines.
+    i = 4
+    if reason:
+        if not box[i].startswith("  Reason: "):
+            return False
+        i += 1
+        while i < len(box) and box[i].startswith("  "):
+            i += 1
+        if i >= len(box) or box[i] or compact("".join(box[4:i])) != compact("Reason:" + reason):
+            return False
+        i += 1
+    if i >= len(box) or not box[i].startswith("  $ "):
+        return False
+    # Read the numbered rows from the bottom. There are two empty rows
+    # after the command, with any additional blank lines belonging to it.
+    first = next((k for k in range(i + 1, len(box))
+                  if box[k] in ("› 1. Yes, proceed (y)", "  1. Yes, proceed (y)")), None)
+    if first is None or first < i + 3 or box[first-2:first] != ["", ""]:
+        return False
+    if any(row and not row.startswith("  ") for row in box[i+1:first-2]):
+        return False
+    if compact("".join(box[i:first-2])) != compact("$" + command):
+        return False
+    # The standing grant can wrap. It repeats a prefix, never proof of
+    # the command. A clipped row or an extra choice is not this layout.
+    choices = []
+    marks = 0
+    for row in box[first:-2]:
+        if row.startswith(("  ", "› ")) and row[2:].startswith(str(len(choices) + 1) + ". "):
+            marks += row.startswith("› ")
+            choices.append(row[5:])
+        elif choices and row.startswith("     "):
+            choices[-1] += row[5:]
+        else:
+            return False
+    if marks != 1 or len(choices) not in (2, 3):
+        return False
+    if len(choices) == 3:
+        standing = "Yes, and don't ask again for commands that start with `"
+        if not re.fullmatch(re.escape(compact(standing)) + r".+`\(p\)", compact(choices[1])):
+            return False
+    return (choices[0] == "Yes, proceed (y)"
+            and choices[-1] == "No, and tell Codex what to do differently (esc)")
+
+
+def codex_composer(rows, x, y):
+    """M12. Measure from the live insertion point, not quoted text."""
+    if x != 2 or not 1 <= y < len(rows) or not rows[y].startswith("› ") or rows[y-1]:
+        return False
+    tail = rows[y+1:]
+    # A status row and shortcut hint, just the hint, or neither. The
+    # pane capture retains every physical row, even an empty final row.
+    return (len(tail) <= 3 and all(not row or row.startswith("  ") for row in tail)
+            and all("Press enter to confirm" not in row for row in rows[y:]))
+
+
+def codex_running(rows, request):
+    """A busy composer alone cannot prove which tool was approved."""
+    command = request["tool_input"]["command"]
+    receipt = "✔ You approved codex to run " + command + " this time"
+    running = "• Running " + command
+    return (rows.count(receipt) == 1 and rows.count(running) == 1
+            and rows.index(receipt) < rows.index(running)
+            and any(row.startswith("• Working (") and "esc to interrupt" in row
+                    for row in rows[rows.index(running) + 1:]))
+
+
 def main(directory, latest, records, mode="json"):
     if mode == "ended":
         return ended(directory, latest, records)
+    if mode == "composer":
+        x, y, _, height, cursor_on = map(int, os.environ["ROOST_ANSWER_POSITION"].split("/"))
+        rows = sys.stdin.buffer.read().decode("utf-8").splitlines()
+        return 0 if cursor_on and len(rows) == height and codex_composer(rows, x, y) else 6
     # The pane is not an address for an individual agent. A local key
     # can advance Claude's queue without any change to the hook records.
     if records and (records.count("|") != 1 or not records.endswith("|")):
@@ -229,9 +320,26 @@ def main(directory, latest, records, mode="json"):
     # these measured key maps. Older unknown kinds cannot prove ownership.
     if request.get("_subagent"):
         return refuse("subagent", mode)
+    if request["harness"] == "codex":
+        if not request["complete"]:
+            return refuse("incomplete", mode)
+        if request["kind"] != "permission":
+            return refuse("unsupported_prompt", mode)
     if request["kind"] not in ("permission", "question") or not request["complete"]:
         return 6
     rows = sys.stdin.buffer.read().decode("utf-8").rstrip().split("\n")
+    if request["harness"] == "codex":
+        session = os.environ.get("ROOST_DIALOG_SESSION", "")
+        if (not records or not request.get("_local") or not session
+                or request.get("_session") != hashlib.sha256(session.encode()).hexdigest()):
+            return refuse("unknown_pane", mode)
+        if mode == "closed":
+            # The caller separately establishes the composer and requires
+            # the same outstanding request. A partial repaint proves nothing.
+            return 0 if codex_running(rows, request) else 6
+        if not codex_command(rows, request):
+            return refuse("screen_mismatch", mode)
+        return emit(request, mode)
     if mode == "closed":
         # The input line sits between two rules. A cropped choices list,
         # an empty pane and a redraw do not prove the key landed.
@@ -260,6 +368,11 @@ def main(directory, latest, records, mode="json"):
         return 6 if same else 0
     if not same:
         return 6
+    return emit(request, mode)
+
+
+def emit(request, mode):
+    request.pop("_local", None)
     request.pop("_cwd", None)
     request.pop("_subagent", None)
     request.pop("_session", None)
