@@ -681,7 +681,13 @@ roost_pending__one() {
   if pane_cmd_wired; then argv=("$ROOST_HOME/scripts/roost-pane-shell" "${argv[@]}"); fi
   clear=()
   for o in $ROOST_RESUME_CLEAR; do clear+=(set-option -pu -t "$pane" "$o" ';'); done
+  local old_dialog
+  old_dialog="$(t display -p -t "$pane" '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' 2>/dev/null || true)"
   t "${clear[@]}" display -p -t "$pane" '' >/dev/null 2>&1 || true
+  if [ -n "${old_dialog#* }" ]; then
+    . "$ROOST_HOME/scripts/lib/roost-record.sh"
+    roost_record_dialog_cleared "$pane" "$old_dialog"
+  fi
   # remain-on-exit failed: a resume that exits non-zero leaves a dead pane
   # saying why (T13), never a vanished one.
   t set-option -p -t "$pane" remain-on-exit failed 2>/dev/null || true

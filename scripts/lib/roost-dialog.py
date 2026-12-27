@@ -1,0 +1,275 @@
+"""Identify the one kept request consistent with the visible Claude box (M10).
+
+Only the terminal capture travels on stdin. The pane options and arguments
+contain identifiers, never a tool input. Do not print diagnostics: even a
+decoder's exception can reproduce a line of the request.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import zlib
+
+
+def rule(row, glyph):
+    return len(row) >= 20 and row == glyph * len(row)
+
+
+def compact(text):
+    # With exactly one open main request, wrap points and explicit newlines
+    # need no disambiguation. Only the comparison loses whitespace.
+    return "".join(text.split())
+
+
+def numbered(rows, start, end, indent):
+    """The focus row is the first. Return the labels with their continuation rows."""
+    items = []
+    for line in rows[start:end]:
+        prefix = indent + ("❯ " if not items else "  ") + str(len(items) + 1) + ". "
+        if line.startswith(prefix):
+            items.append([line[len(prefix):]])
+        elif items and line.startswith(indent + "     "):
+            items[-1].append(line[len(indent) + 5:])
+        else:
+            return []
+    return items
+
+
+def permission(rows):
+    if len(rows) < 10 or not re.fullmatch(
+        r" tab to amend · (?:ctrl\+x ctrl\+k twice to stop background agents · )?esc to cancel", rows[-1]
+    ) or rows[-2]:
+        return
+    # Start at the end. A command quoted in the transcript (and the pending
+    # tool list) is outside these rules. Never search the whole pane for it.
+    prompt = next((i for i in range(len(rows)-3, 1, -1)
+                   if rows[i].startswith(" Do you want to ")), None)
+    if prompt is None or rows[prompt-1] or not rule(rows[prompt-2], "╌"):
+        return
+    choices = numbered(rows, prompt+1, len(rows)-2, " ")
+    if not 2 <= len(choices) <= 4 or choices[0] != ["Yes"] or choices[-1] != ["No"]:
+        return
+    if any(not opt[0].startswith("Yes, ") for opt in choices[1:-1]):
+        return
+    head = re.fullmatch(r" (Bash command|Edit file|Create file|Overwrite file)", rows[1])
+    if not head or rows[3] or not rule(rows[4], "╌"):
+        return
+    title, question = head[1], rows[prompt]
+    body = rows[5:prompt-2]
+    if not body:
+        return
+    if title == "Bash command" and question == " Do you want to proceed?":
+        if len(body) == 1 and body[0].startswith(" "):
+            command = body[0][1:]
+        elif body[0].startswith(" │ ") and all(row.startswith(" │ ") for row in body):
+            # Claude wraps before the space and carries that space to the
+            # next line. Only remove the border here. Preserve the original
+            # shell whitespace in the private request and public JSON.
+            command = "".join(row[3:] for row in body)
+        else:
+            return
+        if command and not command.startswith("(value cannot be shown in full"):
+            return ("Bash", command)
+    if not rows[2].startswith(" "):
+        return
+    name = rows[2][1:]
+    if title == "Edit file" and question == " Do you want to make this edit to " + name + "?":
+        return ("Edit", name)
+    if title == "Overwrite file" and question == " Do you want to overwrite " + name + "?":
+        return ("Write", name)
+    if title == "Create file" and question == " Do you want to create " + name + "?":
+        return ("Write", name)
+
+
+def question(rows):
+    if len(rows) < 9 or rows[-1] != "  ↑/↓ to navigate · enter to select · esc to cancel":
+        return
+    if rows[-2] or not rows[1].startswith("  Ask · ") or rows[2] or not rows[3].startswith("  "):
+        return
+    end = 4
+    if rows[3].startswith("  │ "):
+        while end < len(rows) and rows[end].startswith("  │ "):
+            end += 1
+        text = "".join(row[4:] for row in rows[3:end])
+    else:
+        text = rows[3][2:]
+    opts = numbered(rows, end, len(rows)-2, "  ")
+    if not 3 <= len(opts) <= 5 or opts[-1] != ["Type something else"]:
+        return
+    return ("AskUserQuestion", rows[1][8:], text, opts[:-1])
+
+
+def running_or_idle(rows):
+    """M6: an input prompt with either no footer or the running hint."""
+    if rows and re.fullmatch(
+        r"  (?:⏸ manual mode on · )?esc to interrupt(?: · ← for agents)?", rows[-1]
+    ):
+        rows = rows[:-1]
+    return (len(rows) >= 3 and rows[-2].startswith(("❯\xa0", "❯ "))
+            and rule(rows[-3], "─") and rule(rows[-1], "─"))
+
+
+def visible(rows):
+    # A missing header, a partially redrawn pane and copy mode give no
+    # evidence. Accept only the final box, never an earlier prompt above it.
+    # At 200 columns the transcript sidebar can open partway through
+    # the turn. Its vertical divider follows every row of the active box.
+    start = next((i for i in range(len(rows)-1, -1, -1)
+                  if rule(rows[i].split("│", 1)[0], "─")), None)
+    if start is None:
+        return
+    width = len(rows[start].split("│", 1)[0])
+    if rows[start][width:]:
+        if not all(row[width:width+1] == "│" for row in rows[start:]):
+            return
+        rows = [row[:width] for row in rows]
+    rows = [row.rstrip(" ") for row in rows[start:]]
+    if len(rows) < 2:
+        return
+    # The header can expose a sibling even if one hook has yet to finish.
+    if re.search(r" +\d+ of \d+$", rows[1]):
+        return ("multiple_requests",)
+    if " · from the " in rows[1]:
+        return ("subagent",)
+    return question(rows) or permission(rows)
+
+
+def matches(box, request):
+    if box is None or request["tool_name"] != box[0] or request["harness"] != "claude":
+        return False
+    tool, value = box[:2]
+    inp = request["tool_input"]
+    if tool == "Bash":
+        return compact(inp["command"]) == compact(value)
+    if tool in ("Write", "Edit"):
+        path = inp["file_path"]
+        if path == value:
+            return True
+        cwd = request.get("_cwd")
+        return bool(cwd and os.path.isabs(cwd) and os.path.isabs(path)
+                    and os.path.relpath(path, cwd) == value)
+    if request["kind"] != "question":
+        return False
+    q, = inp["questions"]
+    if q["multiSelect"] is not False or compact(q["question"]) != compact(box[2]) or q["header"] != value:
+        return False
+    opts = [[o["label"]] + ([o["description"]] if o.get("description") else []) for o in q["options"]]
+    return [compact("".join(o)) for o in opts] == [compact("".join(o)) for o in box[3]]
+
+
+def read(directory, record):
+    fp, harness, kind, _, digest = record.split()
+    if not re.fullmatch("[a-f0-9]{12}", fp):
+        raise ValueError
+    with open(os.path.join(directory, "dialog." + fp), encoding="ascii") as f:
+        data = json.load(f)
+    if (data["fingerprint"], data["harness"], data["kind"], data["digest"]) != (fp, harness, kind, digest):
+        raise ValueError
+    if data["complete"]:
+        canon = json.dumps([data["tool_name"], data["tool_input"]], sort_keys=True, separators=(",", ":"))
+        if "%08x" % (zlib.crc32(canon.encode()) & 0xffffffff) != digest:
+            raise ValueError
+    return data
+
+
+def refuse(reason, mode):
+    if mode == "json":
+        print(reason)
+    return 6
+
+
+def ended(directory, scope, members):
+    """Return just the tokens owned by the actor that definitely ended."""
+    event = json.load(sys.stdin)
+    if scope == "session":
+        if event.get("agent_id"):
+            return 6
+        field, owner = "_session", event.get("session_id")
+    elif scope == "agent":
+        field, owner = "_actor", event.get("agent_id")
+    else:
+        return 6
+    if not isinstance(owner, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", owner):
+        return 6
+    owner = hashlib.sha256(owner.encode("ascii")).hexdigest()
+    # A settings source may supply the same stop twice. Tokens are pane
+    # private and random. The hook removes only these keys in one CAS.
+    tokens = []
+    for entry in members.split("|"):
+        if not entry:
+            continue
+        public, _ = entry.rsplit(" ", 1)
+        try:
+            request = read(directory, public)
+        except (OSError, ValueError, KeyError, TypeError):
+            # One missing record should not strand a different, proven
+            # member. Leave the unreadable one alone for a lifecycle clear.
+            continue
+        if request["harness"] == "claude" and request.get(field) == owner:
+            tokens.append(request["fingerprint"])
+    if tokens:
+        print("|" + "|".join(tokens) + "|")
+    return 0
+
+
+def main(directory, latest, records, mode="json"):
+    if mode == "ended":
+        return ended(directory, latest, records)
+    # The pane is not an address for an individual agent. A local key
+    # can advance Claude's queue without any change to the hook records.
+    if records and (records.count("|") != 1 or not records.endswith("|")):
+        return refuse("multiple_requests", mode)
+    if records:
+        public, actor = records[:-1].rsplit(" ", 1)
+        if public != latest or not re.fullmatch("[a-f0-9]{64}", actor):
+            return 6
+    request = read(directory, latest)
+    # Before the explicit actor bit, only a main call received one of
+    # these measured key maps. Older unknown kinds cannot prove ownership.
+    if request.get("_subagent"):
+        return refuse("subagent", mode)
+    if request["kind"] not in ("permission", "question") or not request["complete"]:
+        return 6
+    rows = sys.stdin.buffer.read().decode("utf-8").rstrip().split("\n")
+    if mode == "closed":
+        # The input line sits between two rules. A cropped choices list,
+        # an empty pane and a redraw do not prove the key landed.
+        # A clipped box can be drawn below a previous input line.
+        # Only the measured running hint may follow the bottom rule.
+        if running_or_idle(rows):
+            return 0
+    box = visible(rows)
+    if not box:
+        # M1/M2 predate this reader. Only answer knows their key maps.
+        # Old marker words in the transcript must never rescue a cropped
+        # current prompt or a sibling whose title lacks a full top rule.
+        if mode == "fingerprint" and rows:
+            footer = rows[-1].strip()
+            if (footer in ("Esc to cancel · Tab to amend",
+                           "Enter to select · ↑/↓ to navigate · Esc to cancel")
+                    and not any(" · from the " in row or re.search(r"\b\d+ of \d+\b", row)
+                                for row in rows)):
+                print("legacy")
+                return 0
+        return 6
+    if box[0] in ("subagent", "multiple_requests"):
+        return refuse(box[0], mode)
+    same = matches(box, request)
+    if mode == "closed":
+        return 6 if same else 0
+    if not same:
+        return 6
+    request.pop("_cwd", None)
+    request.pop("_subagent", None)
+    request.pop("_session", None)
+    request.pop("_actor", None)
+    print(request["fingerprint"] if mode == "fingerprint" else json.dumps(request, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError):
+        sys.exit(6)

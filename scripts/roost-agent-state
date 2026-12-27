@@ -216,6 +216,20 @@ roost_self_socket
 sock="$ROOST_SELF_SOCK"
 [ -n "$sock" ] || exit 0
 
+# Reserve the pane before reading stdin or walking the process tree. The
+# server orders admissions. A hook can block on EOF indefinitely, and the
+# permissions API gives us no monotonic counter to sort by on its return.
+# A failed admission can still badge the pane, but cannot name a request.
+current_writer="" dialog_writer=""
+if [ "$permission_request_hook" = 1 ]; then
+  dialog_writer="$$-$RANDOM-$RANDOM"
+  if ! tmux -S "$sock" set-option -p -t "$TMUX_PANE" @roost-dialog-writer "$dialog_writer" \; \
+       set-option -pa -t "$TMUX_PANE" @roost-dialog-admissions "$dialog_writer|" 2>/dev/null; then
+    dialog_writer=""
+    tmux -S "$sock" set-option -p -t "$TMUX_PANE" @roost-dialog-writer unknown 2>/dev/null || true
+  fi
+fi
+
 # THE REPORT FILTER (#105, step 4 of docs/airig/specs/2026-09-29-turn-over-
 # design.md, §4). A report counts only when it comes from inside the pane's
 # own process tree: this script's parent is walked up with `ps -o ppid=`
@@ -304,6 +318,32 @@ report_admit() {
     out) report_refuse "$2" ;;
     *) verified=0 ;;
   esac
+}
+
+# A denied permission need never produce a tool result. An agent ending
+# is proof about its own outstanding requests, even when its Start was
+# missed or the count overflowed. The stable snapshot and private ownership
+# fields are independent of the counting options and of the pane badge.
+end_dialogs_for() {
+  local roster retired tries boot
+  roster="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" \
+    '#{start_time}-#{pid} #{@roost-dialogs}' 2>/dev/null || true)"
+  [ -n "${roster#* }" ] && [ "$roster" != "${roster#* }" ] || return 0
+  . "$SELF_DIR/lib/roost-record.sh"
+  roost_record_root
+  roost_record_pane_dir "${roster%% *}" "$TMUX_PANE" || return 0
+  retired="$(printf '%s' "$2" | python3 -B "$SELF_DIR/lib/roost-dialog.py" \
+    "$ROOST_RECORD_PANE_DIR" "$1" "${roster#* }" ended 2>/dev/null)" || return 0
+  [ -n "$retired" ] || return 0
+  boot="${roster%% *}"
+  for tries in 1 2 3; do
+    roost_record_tool_finished "$sock" "$TMUX_PANE" "$roster" "$retired" && return 0
+    [ "$?" = 2 ] || return 0
+    roster="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" \
+      '#{start_time}-#{pid} #{@roost-dialogs}' 2>/dev/null || true)"
+    [ "${roster%% *}" = "$boot" ] || return 0
+  done
+  return 0
 }
 
 # A Claude SUBAGENT started or stopped (Phase 0 lane D of the fleet board).
@@ -408,6 +448,7 @@ if isinstance(t, str) and t and isinstance(a, str) and 0 < len(a) <= 64 and all(
   fi
   case "$sid" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789]*) exit 0 ;; esac
   [ "${#sid}" -le 64 ] || exit 0
+  if [ "$op" = stop ]; then end_dialogs_for agent "$payload"; fi
   # One read, for the two decisions tmux cannot make in a format: how many ids
   # are listed (the cap), and whether the count is above that (the overflow
   # rule for a stop). Unset options read as empty, so a pane that has never
@@ -577,6 +618,14 @@ if [ "${1:-}" = "--session-end-hook" ]; then
   se_state="${cur%%|*}"; cur="${cur#*|}"
   se_since="${cur%%|*}"; cur="${cur#*|}"
   se_bg="${cur%%|*}"; se_own="${cur#*|}"
+  # A blocked main tool can also be interrupted by exiting Claude.
+  # Match only the session stamped on the request. Keep the held-turn
+  # protocol and badge untouched, including on an old process reporting late.
+  if [ "$se_state" = blocked ]; then
+    report_admit "$se_ppid" died
+    end_dialogs_for session "$payload"
+    exit 0
+  fi
   [ "$se_state" = working ] || exit 0
   case "$se_since" in ''|*[!0123456789]*) exit 0 ;; esac
   # Held for THIS stamp, with a count the hook wrote (digits, or `?`): the
@@ -758,7 +807,10 @@ case "$state" in blocked|working|done|error|asking) ;; *) state="idle" ;; esac
 if [ "$stop_hook" = 1 ] || [ "$stop_failure_hook" = 1 ] || [ "$interrupted_hook" = 1 ] \
    || [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ] || [ "$prompt_hook" = 1 ] \
    || [ -n "$ask_flag" ]; then
-  report_admit "$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{pane_pid}' 2>/dev/null || true)" "$state"
+  # The permission reader needs the record key before it publishes the
+  # dialog. Carry it on the ancestry read to avoid a second tmux client.
+  report_info="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{pane_pid}|#{start_time}-#{pid}' 2>/dev/null || true)"
+  report_admit "${report_info%%|*}" "$state"
 fi
 
 # Why a pane is error, for `roost wait-done` and `read`. Only an adapter sets
@@ -1292,7 +1344,10 @@ sys.stdout.write("kind:" + (e if ok else ""))' 2>/dev/null || true)"
       else "" end' 2>/dev/null || true)"
   fi
   case "$kind" in
-    subagent) exit 0 ;;
+    subagent)
+      # A child can leave on StopFailure without the ordinary stop.
+      end_dialogs_for agent "$payload"
+      exit 0 ;;
     kind:*) kind="${kind#kind:}" ;;
     *) kind="" ;;
   esac
@@ -1388,10 +1443,31 @@ case "$dialog_harness" in claude|codex) ;; *) dialog_harness="" ;; esac
 if { [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ]; } \
    && [ "$state" = "blocked" ] && [ ! -t 0 ]; then
   payload="$(cat 2>/dev/null || true)"
+  # An earlier reader can wake after a replacement or after the
+  # replacement finished. Its request can still be open. Admission
+  # membership allows the file to join the set, while only the current
+  # writer can publish the badge, description and transcript.
+  if [ "$permission_request_hook" = 1 ]; then
+    current_writer="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" 'writer #{@roost-dialog-writer}' 2>/dev/null || true)"
+  fi
+  # Publish by fingerprint. The request exists before tmux can name it,
+  # and a losing duplicate can discard only its own file (#387).
+  request_dir=""
+  if [ "$permission_request_hook" = 1 ] && [ -n "$dialog_harness" ] && command -v python3 >/dev/null 2>&1; then
+    . "$SELF_DIR/lib/roost-record.sh"
+    roost_record_root
+    if [ -n "$ROOST_RECORD_ROOT" ]; then
+      request_boot="${report_info#*|}"
+      if roost_record_pane_dir "$request_boot" "$TMUX_PANE" && [ ! -L "$ROOST_RECORD_PANE_DIR" ] &&
+         roost_record_ensure "$ROOST_RECORD_PANE_DIR" "$sock" 2>/dev/null; then
+        request_dir="$ROOST_RECORD_PANE_DIR"
+      fi
+    fi
+  fi
   fields=""
   if command -v python3 >/dev/null 2>&1; then
     fields="$(printf '%s' "$payload" | python3 -c '
-import sys, json, os, zlib
+import sys, json, os, zlib, hashlib
 # Spelled out rather than written as a regex range: bash 3.2 matches a range by
 # the locale collation and python str.isalnum() is unicode-aware, so both of
 # the short forms accept characters this must not.
@@ -1468,7 +1544,45 @@ elif name_ok and isinstance(inp, dict) and not (isinstance(sub, str) and sub):
         kind = "permission"
 canon = json.dumps([name, inp], sort_keys=True, separators=(",", ":"))
 digest = "%08x" % (zlib.crc32(canon.encode("utf-8", "replace")) & 0xffffffff)
-sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "$dialog_harness" "$elicitation_hook" 2>/dev/null || true)"
+fp = os.urandom(6).hex()
+# Distinct callers can ask for the same bytes. Hash the actor as well.
+actor = sub if isinstance(sub, str) else ""
+# The AskUserQuestion result adds answers and annotations. Only its
+# original questions identify the request on both sides.
+key = canon
+if name == "AskUserQuestion" and isinstance(inp, dict) and "questions" in inp:
+    key = json.dumps(inp["questions"], sort_keys=True)
+role = hashlib.sha256((actor + "\0" + key).encode("ascii")).hexdigest()
+sys.stdout.write("%s %d %s %s %s\n" % (kind, opts, digest, fp, role))
+# Reuse this parse. Only the directory is passed on argv. Keep the input
+# out of tmux, including its command strings, and out of exception reports.
+directory = sys.argv[3]
+if directory and name_ok and isinstance(inp, dict) and harness in ("claude", "codex"):
+    path = os.path.join(directory, "dialog." + fp)
+    try:
+        if os.stat(directory).st_mode & 0o077 or os.path.islink(directory):
+            raise OSError("pane record is not private")
+        request = dict(schema=1, command="dialog", fingerprint=fp, digest=digest,
+                       harness=harness, kind=kind, tool_name=name, tool_input=inp,
+                       complete=not form, _subagent=bool(actor), _cwd=d.get("cwd"))
+        # Ownership is for the lifecycle hooks only. Keep bounded digests
+        # in the private copy and strip them again before public output.
+        for attr, owner in (("_actor", actor), ("_session", d.get("session_id"))):
+            if isinstance(owner, str) and 0 < len(owner) <= 64:
+                request[attr] = hashlib.sha256(owner.encode("utf-8", "replace")).hexdigest()
+        data = json.dumps(request, separators=(",", ":"))
+        if len(data) + 1 > 262144:
+            request.update(complete=False, tool_input=None)
+            data = json.dumps(request, separators=(",", ":"))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(data + "\n")
+        except (OSError, ValueError):
+            os.unlink(path)
+    except (OSError, ValueError, RecursionError):
+        pass
+' "$dialog_harness" "$elicitation_hook" "$request_dir" 2>/dev/null || true)"
   elif command -v jq >/dev/null 2>&1; then
     # \A and \z, not ^ and $: in jq's regex engine $ also matches before a
     # trailing newline, the same trap the StopFailure reader above documents.
@@ -1560,8 +1674,8 @@ sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "
   # check; hex and digits are spelled out because bash 3.2 matches a range by
   # the locale's collation.
   if [ "$permission_request_hook" = 1 ] && [ -n "$dialog_harness" ]; then
-    d_kind="" d_opts="" d_digest="" d_token=""
-    read -r d_kind d_opts d_digest d_token _ <<EOF || true
+    d_kind="" d_opts="" d_digest="" d_token="" d_role=""
+    read -r d_kind d_opts d_digest d_token d_role _ <<EOF || true
 $dialog_line
 EOF
     # The jq reader printed no digest and no token: the digest is cksum's CRC
@@ -1826,23 +1940,49 @@ verified_wr() {
 # with no gap in which another hook could move it. STAMP_ENTRY holds it; it
 # is captured, never printed, because a codex hook's stdout is codex's to read.
 roost_stamp_blocked() {
-  local wr
+  local wr owns replace keep registered after_membership
   wr=(if-shell -F -t "$TMUX_PANE" "#{==:#{@agent_state},blocked}" ""
         "set-option -p -t $TMUX_PANE @roost-block-entry '$1-$$'"
       ';')
   if [ "$permission_request_hook" = 1 ]; then
+    # The writer check and publication share one tmux command. A read in
+    # bash followed by an unconditional stamp reopens the race (#387).
+    registered="#{m:*$dialog_writer|*,#{@roost-dialog-admissions}}"
+    owns="#{&&:$registered,#{==:#{@roost-dialog-writer},$dialog_writer}}"
+    if [ -z "$dialog_writer" ]; then owns=0; registered=0; fi
     if [ -n "$dialog" ]; then
-      wr+=(if-shell -F -t "$TMUX_PANE" \
-            "#{?#{&&:#{==:#{@agent_state},blocked},#{m:* $dialog_tail,#{@roost-dialog}}},,1}" \
-            "set-option -p -t $TMUX_PANE @roost-dialog '$dialog' ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce"
-          ';')
+      # M10: the last hook is not necessarily on screen. Keep a set of
+      # open records, independent of their arrival order. A duplicate from
+      # another settings source has the same actor and input.
+      keep=""
+      if [ -n "${request_dir:-}" ] && [ -f "$request_dir/dialog.$d_token" ] &&
+         [ "${#d_role}" = 64 ] && [[ "$d_role" != *[!0123456789abcdef]* ]]; then
+        replace="#{?#{&&:#{==:#{@agent_state},blocked},#{m:* $dialog_tail $d_role|*,#{@roost-dialogs}}},,1}"
+        keep=" ; set-option -pa -t $TMUX_PANE @roost-dialogs '$dialog $d_role|'"
+      else
+        replace="#{?#{&&:#{==:#{@agent_state},blocked},#{m:* $dialog_tail,#{@roost-dialog}}},,1}"
+      fi
+      wr+=(if-shell -F -t "$TMUX_PANE" "#{&&:$owns,$replace}" \
+            "set-option -p -t $TMUX_PANE @roost-dialog '$dialog'$keep ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce" "")
     else
-      wr+=(set-option -pu -t "$TMUX_PANE" @roost-dialog
-          ';' set-option -pu -t "$TMUX_PANE" @roost-answered
-          ';' set-option -pu -t "$TMUX_PANE" @roost-answer-nonce
-          ';')
+      wr+=(if-shell -F -t "$TMUX_PANE" "$owns" \
+            "set-option -pu -t $TMUX_PANE @roost-dialog-admissions ; set-option -pu -t $TMUX_PANE @roost-dialogs ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce" "")
     fi
+    if [ -n "${keep:-}" ]; then
+      # Two real hooks can arrive milliseconds apart (M10). An earlier
+      # reader that lost the badge still owns its own admission. Append
+      # exactly once, under the same server-side duplicate check.
+      wr+=(';' if-shell -F -t "$TMUX_PANE" "#{&&:$registered,#{&&:#{?$owns,,1},$replace}}" \
+            "${keep# ; }" "")
+    fi
+    wr+=(';' if-shell -F -t "$TMUX_PANE" "$owns" \
+          "set-option -pu -t $TMUX_PANE @roost-dialog-writer" ""
+        ';' set-option -pF -t "$TMUX_PANE" @roost-dialog-admissions \
+          "#{s/$dialog_writer[|]//:@roost-dialog-admissions}" ';')
   fi
+  # Save the boundary so a superseded admission can publish its open
+  # membership without overwriting the winning description.
+  after_membership="${#wr[@]}"
   # @roost-ended goes with every stamp but an interrupt's (#95): it says how
   # the PREVIOUS turn ended, and a reader trusts it only while its first word
   # equals @agent_since -- which a turn that starts and ends in the same
@@ -1871,9 +2011,35 @@ roost_stamp_blocked() {
     fi
   fi
   STAMP_ENTRY=""
+  # Read both sides in the stamp itself. The old winner and our proposed
+  # fingerprint are the only files we own, even with parallel requests.
+  if [ "$permission_request_hook" = 1 ]; then
+    if [ "${current_writer:-}" != "writer $dialog_writer" ]; then
+      wr=("${wr[@]:0:$after_membership}")
+    fi
+    wr=(display-message -p -t "$TMUX_PANE" 'old #{@roost-dialog}' ';'
+        "${wr[@]}" ';' display-message -p -t "$TMUX_PANE" 'live #{@roost-dialog}~#{@roost-dialogs}')
+  fi
   if [ "$notify_defer" = 1 ]; then
     wr+=(';' display-message -p -t "$TMUX_PANE" '#{@roost-block-entry}')
+  fi
+  if [ "$notify_defer" = 1 ] || [ "$permission_request_hook" = 1 ]; then
     STAMP_ENTRY="$(tmux -S "$sock" "${wr[@]}" 2>/dev/null || true)"
+    if [ "$permission_request_hook" = 1 ]; then
+      local old live
+      old="${STAMP_ENTRY%%$'\n'*}"; old="${old#old }"
+      STAMP_ENTRY="${STAMP_ENTRY#*$'\n'}"
+      live="${STAMP_ENTRY%%$'\n'*}"; live="${live#live }"
+      STAMP_ENTRY="${STAMP_ENTRY#*$'\n'}"
+      if [ -n "${request_dir:-}" ]; then
+        # A stale writer sees the same record on both sides. Retire
+        # only our candidate in that case. Never unlink the winning file.
+        case "$live" in
+          "$dialog~"*|*"~$dialog "*|*"|$dialog "*) ;;
+          *) roost_record_drop_dialog "$request_boot" "$TMUX_PANE" "$dialog" ;;
+        esac
+      fi
+    fi
   else
     tmux -S "$sock" "${wr[@]}" 2>/dev/null || true
   fi
@@ -2158,14 +2324,39 @@ if [ "$tool_hook" = 1 ] && [ "$prev" = "blocked" ] && [ ! -t 0 ]; then
   payload="$(cat 2>/dev/null || true)"
   sub=""
   if command -v python3 >/dev/null 2>&1; then
-    sub="$(printf '%s' "$payload" | python3 -c \
-      'import sys,json
+    roster="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{start_time}-#{pid} #{@roost-dialogs}' 2>/dev/null || true)"
+    sub="$(printf '%s' "$payload" | python3 -c '
+import sys, json, hashlib
 try:
     d = json.load(sys.stdin)
 except Exception:
     d = None
-a = d.get("agent_id") if isinstance(d, dict) else None
-sys.stdout.write("subagent" if isinstance(a, str) and a else "")' 2>/dev/null || true)"
+actor = d.get("agent_id") if isinstance(d, dict) else ""
+actor = actor if isinstance(actor, str) else ""
+if isinstance(d, dict) and d.get("tool_name") and isinstance(d.get("tool_input"), dict):
+    canon = json.dumps([d["tool_name"], d["tool_input"]], sort_keys=True, separators=(",", ":"))
+    if d["tool_name"] == "AskUserQuestion" and "questions" in d["tool_input"]:
+        canon = json.dumps(d["tool_input"]["questions"], sort_keys=True)
+    print("subagent" if actor else "main", hashlib.sha256((actor + "\0" + canon).encode("ascii")).hexdigest())
+elif actor:
+    print("subagent")' 2>/dev/null || true)"
+    tool_tag="${sub##* }"
+    # Claude can omit a description from PostToolUse, and the tool
+    # behind an elicitation has different input from the form. Keep the
+    # original main-tool clear for one main request. With siblings, or
+    # a child result, require a specific match before retiring anything.
+    members="${roster#* }"
+    case "$members" in
+      *'|'*'|'*|*" claude other "*) ;;
+      *) [ "${sub%% *}" = subagent ] || members="" ;;
+    esac
+    if [ -n "$members" ] && [ "${#tool_tag}" -eq 64 ]; then
+      . "$SELF_DIR/lib/roost-record.sh"
+      if roost_record_tool_finished "$sock" "$TMUX_PANE" "$roster" "$tool_tag"; then exit 0; fi
+      # This was the last open request, even when a child owned it.
+      sub=main
+    fi
+    sub="${sub%% *}"
   elif command -v jq >/dev/null 2>&1; then
     sub="$(printf '%s' "$payload" | jq -r 'if type == "object" and (.agent_id | type) == "string" and .agent_id != ""
       then "subagent" else "" end' 2>/dev/null || true)"
@@ -2653,11 +2844,17 @@ else
     # processes than the two separate unsets it replaced (review). tmux stops
     # a command list at its first error, and an unset of an option that is
     # not set is not an error, so each unset still runs.
-    tmux -S "$sock" set-option -pu -t "$TMUX_PANE" @roost-blocked-on \; \
+    ended_dialog="$(tmux -S "$sock" display -p -t "$TMUX_PANE" '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' \; \
+      set-option -pu -t "$TMUX_PANE" @roost-blocked-on \; \
       set-option -pu -t "$TMUX_PANE" @roost-stop-swallowed \; \
+      set-option -pu -t "$TMUX_PANE" @roost-dialog-admissions \; set-option -pu -t "$TMUX_PANE" @roost-dialogs \; \
       set-option -pu -t "$TMUX_PANE" @roost-dialog \; \
       set-option -pu -t "$TMUX_PANE" @roost-answered \; \
-      set-option -pu -t "$TMUX_PANE" @roost-answer-nonce 2>/dev/null || true
+      set-option -pu -t "$TMUX_PANE" @roost-answer-nonce 2>/dev/null || true)"
+    if [ -n "${ended_dialog#* }" ]; then
+      . "$SELF_DIR/lib/roost-record.sh"
+      roost_record_dialog_cleared "$TMUX_PANE" "$ended_dialog"
+    fi
   fi
   if [ "$stop_while_blocked" = 1 ]; then
     # A held Stop (#97) ALWAYS comes through here: stop_while_blocked is set
@@ -2732,11 +2929,15 @@ else
     # stamp that ends the turn, so the else branch unsets it and the
     # swallowed branch, whose turn has not ended, keeps it for the next Stop.
     verified_wr "$now"
-    tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
+    ended_dialog="$(tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
       "#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}" \
       "set-option -p -t $TMUX_PANE @roost-stop-swallowed 1" \
-      "set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
-      2>/dev/null || true
+      "display-message -p -t $TMUX_PANE '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' ; set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog-admissions ; set-option -pu -t $TMUX_PANE @roost-dialogs ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
+      2>/dev/null || true)"
+    if [ -n "$ended_dialog" ]; then
+      . "$SELF_DIR/lib/roost-record.sh"
+      roost_record_dialog_cleared "$TMUX_PANE" "$ended_dialog"
+    fi
   else
     # One command for the badge and the stamp, and with them, on a transition
     # to working, the transcript record (#95): the prompt hook's path when it

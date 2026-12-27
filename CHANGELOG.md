@@ -23,6 +23,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
   bounds a draft wait. Either new session or input flag opts `--json` into
   delivery reporting on success and failure (#386).
 
+- `roost dialog --json TGT` reads the full request behind a blocked pane,
+  including question options. When several requests are open or a subagent
+  owns the prompt, it reports the reason and `answer` refuses to send.
+  The private copy stays in the pane record while the dialog is open.
+  `roost answer --json` reports delivery even
+  when confirmation fails (#387).
+
 - `roost targets` prints where the other tabs and panes are in the client
   that has focus, so that a tool that puts letters on what can be clicked can
   put them there too (#378). `--neru` is a filter for
@@ -30,6 +37,15 @@ and this project uses [Semantic Versioning](https://semver.org/).
   list. Using roost has the hotkey to bind.
 
 ### Fixed
+
+- On Claude Code 2.1.358, `roost answer --deny` confirms the denial and
+  exits 0. A local No or Escape also clears the blocked badge when roost
+  reads the transcript (#400).
+
+- `roost answer` confirms a slow approval when Claude returns to the
+  input line with a running footer. It also accepts the earlier Claude
+  markers for one main request. A stopped child releases its private
+  requests so the next main request can be answered (#387).
 
 - When several roost command panes exit at the same moment, each one now
   closes and gets its closed line in `roost events`. tmux could lose one of
