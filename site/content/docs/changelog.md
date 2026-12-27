@@ -18,6 +18,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `roost send --expect-session ID` checks the foreground agent before each
+  paste and key, including jobs under a shell. `--expect-turn N` checks the
+  recorded turn that ended, now exposed as `ended_turn` in `roost events`.
+  Multiline messages require confirmed bracketed paste. `--input-wait S`
+  bounds a draft wait. Either new session or input flag opts `--json` into
+  delivery reporting on success and failure (#386).
+
 - `roost targets` prints where the other tabs and panes are in the client
   that has focus, so that a tool that puts letters on what can be clicked can
   put them there too (#378). `--neru` is a filter for

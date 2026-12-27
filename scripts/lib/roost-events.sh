@@ -251,7 +251,7 @@ roost_events__plain() {
   return 0
 }
 
-# roost_events_line TS SERVER PANE WINDOW SESSION_ID EVENT FROM TO TURN REASON [EXIT]
+# roost_events_line TS SERVER PANE WINDOW SESSION_ID EVENT FROM TO TURN REASON [EXIT [ENDED_TURN]]
 #   -> ROOST_EVENTS_LINE, one JSON object with no newline; 1 when it cannot be
 #   built under ROOST_EVENTS_LINE_MAX.
 #
@@ -272,6 +272,9 @@ roost_events_line() {
   ROOST_EVENTS_LINE=""
   case "$ts" in ''|*[!0-9]*) return 1 ;; esac
   case "$turn" in ''|*[!0-9]*|0*) j_turn=null ;; *) j_turn="$turn" ;; esac
+  local ended="${12:-}"
+  case "$ended" in ''|0*|*[!0-9]*) ended=null ;; esac
+  extra=",\"ended_turn\":$ended"
   if [ "$event" = closed ]; then
     if [ "$reason" = exited ] && roost_events__exit_ok "$exit_evidence"; then
       raw="${exit_evidence#*:}"
@@ -285,7 +288,7 @@ roost_events_line() {
         status="${raw#x}"; status="${status:-null}"
       fi
     fi
-    extra=",\"exit_status\":$status,\"exit_signal\":$signal"
+    extra+=",\"exit_status\":$status,\"exit_signal\":$signal"
   fi
   for cut in 160 40 0; do
     reason="${reason:0:$cut}"
@@ -362,7 +365,22 @@ roost_events_arm() {
   ROOST_EVENTS__FILED="${7:-}"
   ROOST_EVENTS__OLD_ON=""
   roost_events_dir
-  [ -n "$ROOST_EVENTS_DIR" ] || return 0
+  # Logging and recording can be switched off independently. Keep the
+  # normal no-records, no-log hook path free of extra tmux clients.
+  if [ -z "$ROOST_EVENTS_DIR" ]; then
+    roost_record_root
+    [ -n "$ROOST_RECORD_ROOT" ] || return 0
+  fi
+  # A new prompt invalidates the previous rest, even if the editor runs a
+  # whole turn within one @agent_since second. Remember the old reply number
+  # because an empty completion may leave it on the pane. Resuming a dialog
+  # stays within the same turn.
+  if [ "$4" = working ] && [ "$3" != blocked ]; then
+    tmux -S "$1" set-option -pu -t "$2" @roost-ended-turn \; \
+      set-option -pF -t "$2" @roost-before-turn 'before/#{@roost-reply-turn}' 2>/dev/null || true
+  fi
+  # Even with logging disabled a recorded turn can gate --expect-turn.
+  case "$4" in done|idle|asking) ;; *) [ -n "$ROOST_EVENTS_DIR" ] || return 0 ;; esac
   if [ "$4" = "$3" ]; then
     # A repeat can only be a blocked one (the call line checks), and only the
     # PermissionRequest hook says WHAT a dialog is about. The Notification for
@@ -450,9 +468,38 @@ roost_events__fire() {
 
   roost_events__turn "$boot" "$ROOST_EVENTS__PANE" "$to"
   turn="$ROOST_EVENTS_TURN"
+  local ended="" pointer
+  # Claude and Codex file inside the Stop hook. Pi, OpenCode and Copilot
+  # await roost reply before state done, so their legacy turn is already
+  # N+1. Only take the pointer if it changed since working and is the newest
+  # kept turn. An empty answer or a failed write must not recycle N.
+  if [ -n "$turn" ] && [ "$cur" = "$to" ]; then
+    case "$to" in
+      done|asking|idle)
+        if [ -n "${ROOST_RECORD_TURN:-}" ]; then
+          ended="$turn"
+        elif [ "$to" != idle ] && [ "$turn" -gt 1 ]; then
+          pointer="$(tmux -S "$ROOST_EVENTS__SOCK" display-message -p -t "$ROOST_EVENTS__PANE" \
+            '#{@roost-before-turn}/#{@roost-reply-turn}' 2>/dev/null || true)"
+          case "$pointer" in
+            "before/"*"/$((turn-1))")
+              if [ "${pointer%/*}" != "before/$((turn-1))" ]; then ended=$((turn-1)); fi ;;
+          esac
+        fi ;;
+      '') ended="${ROOST_EVENTS__FILED:-}" ;;
+    esac
+  fi
+  # Publish before the event, so a reader can immediately use its number.
+  # A hook that lost the race to working cannot reinstate the old rest.
+  if [ -n "$ended" ] && [ -n "$session" ] && { [ "$to" = done ] || [ "$to" = idle ]; }; then
+    tmux -S "$ROOST_EVENTS__SOCK" if-shell -F -t "$ROOST_EVENTS__PANE" \
+      "#{==:#{@agent_state}/#{@roost-session},$to/$session}" \
+      "set-option -p -t $ROOST_EVENTS__PANE @roost-ended-turn $session/$ended" '' 2>/dev/null || true
+  fi
+  [ -n "$ROOST_EVENTS_DIR" ] || return 0
   ts="$(date +%s)"
   roost_events_line "$ts" "$boot" "$ROOST_EVENTS__PANE" "$window" "$session" \
-    "$event" "$from" "$to" "$turn" "$reason" || return 0
+    "$event" "$from" "$to" "$turn" "$reason" "" "$ended" || return 0
   roost_events_write "$ROOST_EVENTS_LINE"
 }
 

@@ -2452,8 +2452,49 @@ JSON
     when_idle=0
     from="" from_given=0
     guard_token="" guard_given=0
-    usage_send='usage: roost send [--force | --agent-only TOKEN] [--json] [--when-idle] [--from LABEL] TGT TEXT...'
-    while [ "${2:-}" = "--force" ] || [ "${2:-}" = "--json" ] || [ "${2:-}" = "--when-idle" ] || [ "${2:-}" = "--from" ] || [ "${2:-}" = "--agent-only" ]; do
+    expect_session="" expect_turn="" expect_brackets=0 input_wait=""
+    send_extended=0 send_locked=0 send_json_failed=0
+    # An EXIT trap also covers set -e, target resolution and signals. A
+    # failed tmux acknowledgement after dispatch cannot promise zero bytes.
+    send_finish() {
+      local status=$? delivery=none
+      trap - EXIT
+      set +e
+      if [ "$send_pasted" = 1 ] || [ "$send_entered" = 1 ] || [ "$send_inflight" = 1 ]; then
+        delivery=maybe
+        case "$status" in 0|4) delivery=sent ;; *) status=8 ;; esac
+      fi
+      if [ "$send_locked" = 1 ]; then send_cleanup; fi
+      if [ "$status" != 0 ] && [ "$json" = 1 ] && [ "$send_json_failed" = 0 ]; then
+        . "$ROOST_HOME/scripts/lib/roost-jsonout.sh"
+        roost_jsonout_send_failure "$delivery" || true
+      fi
+      exit "$status"
+    }
+    usage_send='usage: roost send [--force | --agent-only TOKEN | --expect-session ID [--expect-turn N]] [--input-wait S] [--json] [--when-idle] [--from LABEL] TGT TEXT...'
+    while [ "$#" -ge 2 ]; do
+      case "$2" in
+        --expect-session|--expect-turn|--input-wait)
+          send_extended=1
+          trap send_finish EXIT
+          [ -n "${3:-}" ] || { echo "$usage_send" >&2; exit 2; }
+          case "$2" in
+            --expect-session)
+              [ -z "$expect_session" ] && [[ "$3" =~ ^[a-zA-Z0-9._:][a-zA-Z0-9._:-]{0,127}$ ]] || exit 2
+              expect_session="$3" ;;
+            --expect-turn)
+              [ -z "$expect_turn" ] && [[ "$3" =~ ^[1-9][0-9]{0,14}$ ]] || exit 2
+              expect_turn="$3" ;;
+            --input-wait)
+              [ -z "$input_wait" ] && [[ "$3" =~ ^[0-9]{1,4}$ ]] && [ "$3" -le 3600 ] || exit 2
+              input_wait=$((10#$3)) ;;
+          esac
+          shift 3
+          set -- send "$@"
+          continue ;;
+        --force|--json|--when-idle|--from|--agent-only) ;;
+        *) break ;;
+      esac
       if [ "$2" = "--force" ]; then
         if [ "$force" -eq 1 ]; then break; fi
         force=1
@@ -2510,6 +2551,14 @@ JSON
       shift 2
       set -- send "$@"
     done
+    if [ -n "$expect_session" ]; then
+      [ "$guard_given" = 0 ] || exit 2
+      guard_given=1
+    elif [ -n "$expect_turn" ]; then
+      echo "roost send: --expect-turn needs --expect-session" >&2
+      exit 2
+    fi
+    if [ "$send_extended" = 1 ] && [ "$force" = 1 ]; then echo "$usage_send" >&2; exit 2; fi
     need_arg "${2:-}" "$usage_send"; raw="$2"; shift 2
     send_target_lost() {
       [ "$send_entered" = 0 ] || return 1
@@ -2518,13 +2567,23 @@ JSON
       echo "roost send: text pasted into '$raw' but never submitted (the pane id changed or the pane went away)" >&2
       exit 1
     }
+    send_expect_stop() {
+      case "$1" in
+        3) echo "roost send: pane is blocked — no input was delivered" >&2 ;;
+        9) echo "roost send: cannot confirm rest after recorded turn $expect_turn — nothing was typed" >&2 ;;
+        10) ;;
+        11) echo "roost send: target has a different agent session — no input was delivered" >&2 ;;
+        *) send_guard_stop ;;
+      esac
+      exit "$1"
+    }
     send_guard_require() {
       [ "$guard_given" = 1 ] || return 0
       local action="${1:-}" rc=0
       # A signal while a terminal action is in flight can leave its outcome
       # unknown. In that case the EXIT trap must leave the terminal alone.
       if [ -n "$action" ]; then send_inflight=1; fi
-      roost_send_guard_action "$guard_token" "$tgt" "$action" "$RW_STABLE_ID" "$RW_STABLE_BOOT" || rc=$?
+      roost_send_guard_action "$guard_token" "$tgt" "$action" "$RW_STABLE_ID" "$RW_STABLE_BOOT" "$expect_session" "$expect_turn" "$expect_brackets" || rc=$?
       # 8 from the guard means the queue acknowledged the action, but the
       # follow-up identity probe could no longer confirm the recipient.
       if [ "$rc" = 0 ] || [ "$rc" = 8 ]; then
@@ -2535,6 +2594,12 @@ JSON
         send_inflight=0
       fi
       if [ "$rc" != 0 ]; then
+        if [ "$rc" = 7 ]; then
+          send_inflight=0
+          if [ -n "$expect_session" ] && [ "$send_pasted" = 0 ] && [ "$send_entered" = 0 ]; then
+            roost_send_expect_refusal "$tgt" || send_expect_stop "$?"
+          fi
+        fi
         if [ "$rc" != 1 ] && ! roost_target_matches; then
           send_target_lost || send_guard_unknown
         fi
@@ -2543,14 +2608,16 @@ JSON
       fi
     }
     send_key() {
+      if [ "$send_extended" = 1 ] && [ "$guard_given" = 0 ]; then send_inflight=1; fi
       if [ "$guard_given" = 1 ]; then
         send_guard_require "send-keys -t $tgt $1" "$1"
       elif [ -n "$RW_STABLE_ID" ]; then
         roost_target_action "send-keys -t $tgt $1" || { send_target_lost; return 1; }
       else
-        t send-keys -t "$tgt" "$1" 2>/dev/null || true
+        t send-keys -t "$tgt" "$1" 2>/dev/null || { [ "$send_extended" = 0 ] || exit 8; }
       fi
       if [ "$1" = Enter ]; then send_entered=1; fi
+      send_inflight=0
     }
     if [ "$guard_given" = 1 ]; then
       if [ "$force" = 1 ]; then echo "$usage_send" >&2; exit 2; fi
@@ -2562,13 +2629,23 @@ JSON
         local LC_ALL=C
         case "$1" in *[[:cntrl:]]*) return 1 ;; esac
       }
-      if ! send_text_ok "$*"; then
+      checked_text="$*"
+      if [ -n "$expect_session" ]; then
+        case "$checked_text" in *$'\n'*) expect_brackets=1 ;; esac
+        checked_text="${checked_text//$'\n'/}"
+      fi
+      if ! send_text_ok "$checked_text"; then
+        if [ -n "$expect_session" ]; then
+          echo 'roost send: only LF is allowed as a control byte with --expect-session' >&2
+          exit 2
+        fi
         echo 'roost send: guarded messages require one line of text without control characters — no input was delivered' >&2; exit 2
       fi
       send_guard_setup
       if roost_pane_id_target "$raw"; then resolve_was send "$raw" || exit 2; raw="$RW_TARGET"; fi
       send_guard_pane "$raw" || send_guard_stop
       tgt="$raw"
+      if [ -n "$expect_session" ]; then roost_send_expect_pin "$tgt" || send_expect_stop "$?"; fi
       send_guard_require
     else
       resolve_was send "$raw" || exit 2; raw="$RW_TARGET"
@@ -2670,7 +2747,7 @@ JSON
     # answered, the next send held on the occupied box and exited 6. So no
     # key at all on that way out; stderr says the draft may still be there.
     send_cleanup() {
-      if [ "$send_pasted" = 1 ] && [ "$send_entered" = 0 ] && [ "$send_guard_refused" = 0 ] \
+      if [ -z "$expect_session" ] && [ "$send_pasted" = 1 ] && [ "$send_entered" = 0 ] && [ "$send_guard_refused" = 0 ] \
         && [ "$send_inflight" = 0 ] && [ "$send_dialog_stop" = 0 ] && roost_panelock_check; then
         # This draft belongs to the pane that received the paste, even if
         # its address moved. The original socket, boot and lock protect C-u.
@@ -2704,7 +2781,11 @@ JSON
     # runs the EXIT trap, which is the one that cleans. 130 and 143 are the
     # statuses a shell killed by those signals reports anyway.
     send_traps() {
-      trap 'send_cleanup' EXIT
+      if [ "$send_extended" = 1 ]; then
+        send_locked=1
+      else
+        trap 'send_cleanup' EXIT
+      fi
       trap 'exit 130' INT
       trap 'exit 143' TERM
     }
@@ -2986,9 +3067,10 @@ JSON
     # plain send's document stays byte for byte what it was. An array, and
     # expanded with `${a[@]+...}`, because an empty "${a[@]}" under `set -u`
     # aborts bash 3.2.
-    send_waited_fields() {
+    send_json_fields() {
       send_waited_field=()
-      if [ "$when_idle" -eq 1 ]; then send_waited_field=(waited i "$idle_waited"); fi
+      if [ "$send_extended" = 1 ]; then send_waited_field=(delivery s sent); fi
+      if [ "$when_idle" -eq 1 ]; then send_waited_field+=(waited i "$idle_waited"); fi
     }
     if ! roost_target_matches; then
       roost_panelock_drop
@@ -3207,13 +3289,18 @@ JSON
         [ "$input_state" = occupied ] || return 0
         input_refresh=1
         if [ -z "$input_deadline" ]; then
-          input_timeout="$(roost_panelock_timeout "$(roost_target_tmux show-options -gqv @roost-send-idle-timeout 2>/dev/null || true)" 300 3600)"
+          input_timeout="$input_wait"
+          if [ -z "$input_timeout" ]; then
+            input_timeout="$(roost_panelock_timeout "$(roost_target_tmux show-options -gqv @roost-send-idle-timeout 2>/dev/null || true)" 300 3600)"
+          fi
           input_deadline=$(( $(date +%s) + input_timeout ))
           echo "roost send: waiting for '$raw': input box contains text" >&2
         fi
         if [ "$(date +%s)" -ge "$input_deadline" ]; then
           roost_target_require send
-          echo "roost send: input box for '$raw' still contains text after ${input_timeout}s (@roost-send-idle-timeout) — nothing was typed" >&2
+          input_bound=@roost-send-idle-timeout
+          if [ -n "$input_wait" ]; then input_bound=--input-wait; fi
+          echo "roost send: input box for '$raw' still contains text after ${input_timeout}s ($input_bound) — nothing was typed" >&2
           exit 6
         fi
         sleep 1
@@ -3312,14 +3399,14 @@ JSON
       # reason: no turn, so no turn to keep a label beside (#56).
       if [ "$json" -eq 1 ]; then
         . "$ROOST_HOME/scripts/lib/roost-jsonout.sh"
-        send_waited_fields
+        send_json_fields
         roost_jsonout_emit send target s "${RW_STABLE_INPUT:-$raw}" \
           pane z "$(roost_target_tmux display-message -p -t "$tgt" '#{pane_id}' 2>/dev/null || true)" \
           turn i "" started b 0 \
           state z "$(t display-message -p -t "$tgt" '#{@agent_state}' 2>/dev/null || true)" \
           sent_by z "" \
           ${send_waited_field[@]+"${send_waited_field[@]}"} \
-          || roost_jsonout_fail send
+          || { send_json_failed=1; roost_jsonout_fail send; }
       fi
       exit 0
     fi
@@ -3585,6 +3672,9 @@ JSON
     type_message() {
       local rc had_paste
       local -a paste=(paste-buffer -p -d -b "$ROOST_SEND_BUF" -t "$tgt")
+      # Preserve LF inside the brackets. The default separator translates
+      # it to CR, which some editors keep as a literal carriage return.
+      if [ "$expect_brackets" = 1 ]; then paste+=(-r); fi
       senderr="$(printf '%s' "$msg" | roost_target_tmux load-buffer -b "$ROOST_SEND_BUF" - 2>&1 >/dev/null)"; rc=$?
       if [ "$rc" = 2 ] && [ -n "$RW_STABLE_ID" ]; then send_target_lost; fi
       [ "$rc" -eq 0 ] || return "$rc"
@@ -3603,7 +3693,9 @@ JSON
         fi
         return "$rc"
       fi
+      send_inflight=1
       senderr="$(t "${paste[@]}" 2>&1 >/dev/null)"; rc=$?
+      if [ "$rc" = 0 ]; then send_inflight=0; fi
       return "$rc"
     }
 
@@ -3816,6 +3908,9 @@ JSON
     # paste does NOT auto-submit. The text lands in the input box and stays
     # there, and the pane's state does not change — so the submit loop is not
     # double-submitting anything.
+    # Never erase and re-paste a guarded draft. A TUI can collapse even a
+    # short multiline draft and the next keystroke may belong to a person.
+    if [ -n "$expect_session" ]; then verifiable=0; retries=0; fi
     if [ "$verifiable" = 1 ]; then
       waited=0
       until screen_has_head; do
@@ -4211,14 +4306,14 @@ JSON
       # must not be able to disagree about which pane was written to, and a
       # re-resolve a second later can answer differently if the window's active
       # pane has moved.
-      send_waited_fields
+      send_json_fields
       roost_jsonout_emit send target s "${RW_STABLE_INPUT:-$raw}" \
         pane z "$turn_pane" \
         turn i "$turn_num" started b "$turn_started" \
         state z "$(t display-message -p -t "$tgt" '#{@agent_state}' 2>/dev/null || true)" \
         sent_by z "$sent_by" \
         ${send_waited_field[@]+"${send_waited_field[@]}"} \
-        || roost_jsonout_fail send
+        || { send_json_failed=1; roost_jsonout_fail send; }
       exit 0
     fi
     if [ -n "$turn_num" ]; then printf '%s %s\n' "$turn_pane" "$turn_num"; fi

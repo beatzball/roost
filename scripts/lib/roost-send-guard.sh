@@ -15,7 +15,8 @@ roost_send_guard_args() {
   # name after ps returns, leaving the pane PID and all tmux metadata intact.
   # A dedicated agent owns the pane PID and leads its foreground group. A
   # tmux respawn then changes the pane PID in the final identity comparison.
-  [ "$GUARD_PANE_PID" = "${BASH_REMATCH[2]}" ] && [ "$GUARD_PANE_PID" = "$GUARD_PID" ] \
+  if [ -z "${3:-}" ] && [ "$GUARD_PANE_PID" != "$GUARD_PID" ]; then return 1; fi
+  [ "$GUARD_PANE_PID" = "${BASH_REMATCH[2]}" ] \
     && [ "$GUARD_PID" = "$GUARD_GROUP" ] && [ "$GUARD_PANE" = "$2" ] \
     && [ "$ROOST_CLOSE_HARNESS" = "$GUARD_HARNESS" ]
 }
@@ -43,7 +44,7 @@ roost_send_guard_query() {
 roost_send_guard_action() {
   local token="$1" pane="$2" action="${3:-}" stable_id="${4:-}" stable_boot="${5:-}" probe identity format claims rc=0
   local RW_TARGET RW_OLD RW_OLDBOOT RW_STABLE_INPUT RW_STABLE_ID RW_STABLE_BOOT RW_STABLE_MISSING
-  roost_send_guard_args "$token" "$pane" || return 7
+  roost_send_guard_args "$token" "$pane" "${6:-}" || return 7
   if [ -n "$stable_id" ]; then
     case "$token" in "v1/$stable_boot/$pane/"*) ;; *) return 7 ;; esac
     roost_pane_id_parse "$stable_id" && [ "$ROOST_PANE_ID" = "$stable_id" ] || return 7
@@ -65,6 +66,9 @@ roost_send_guard_action() {
   if [ -n "$stable_id" ]; then identity="#{&&:$identity,#{==:#{@roost-id},$stable_id}}"; fi
   format="#{&&:$identity,#{==:#{pane_in_mode}/#{pane_input_off},0/0}}"
   format="#{&&:$format,#{m/r:^(idle|done|asking|working|error)?$,#{@agent_state}}}"
+  if [ -n "${6:-}" ]; then
+    format="$(roost_send_expect_format "$format" "$6" "$7" "$8")"
+  fi
   # Keep the ordinary alias resolver's pane-local check and diagnostic above.
   # This final scan catches a claim added during the process probe. Each
   # visit to the intended pane emits 'a', and each live competing claim emits
@@ -84,4 +88,59 @@ roost_send_guard_action() {
   # delivery, preserve the uncertain outcome even after a final Enter. A
   # state change on the same agent (for example a new dialog) is allowed here.
   [ -z "$action" ] || roost_send_guard_query "$pane" "$probe" "$identity" || return 8
+}
+
+# Only --expect-session may accept a foreground job under a shell. ps can
+# check the exact job, but the last fact the tmux queue can compare for it
+# is its command name. Keep the dedicated-pane rule for --agent-only.
+roost_send_expect_pin() {
+  local snapshot session
+  snapshot="$(roost_target_tmux display-message -p -t "$1" "$ROOST_SEND_GUARD_FORMAT" 2>/dev/null)" || return 7
+  session="${snapshot#*/*/*/*/*/}"
+  [ "${session%%/*}" = "$expect_session" ] || return 11
+  guard_token="$snapshot"
+  if [ -n "$expect_turn" ]; then
+    # Forgetting a pane can remove its numbering without changing its
+    # resting badge. A caller with recording off cannot verify a number.
+    if ! record_for "$1" || [ "$RF_STATE" != 0 ]; then return 9; fi
+    roost_record_scan "$RF_DIR/replies"
+    [ "$ROOST_RECORD_MAX" = "$expect_turn" ] || return 9
+  fi
+}
+
+# A sidecar may be old, or a reply may be published while the agent is still
+# working. Bind the end stamp to both the session and the live resting badge.
+roost_send_expect_format() {
+  local format="$1" session="$2" number="$3" brackets="$4"
+  local rest='#{m/r:^(done|idle)$,#{@agent_state}}'
+  local reply="#{||:#{==:#{@agent_state},idle},#{==:#{@roost-reply-turn},$number}}"
+  if [ -n "$number" ]; then
+    format="#{&&:$format,#{&&:$rest,#{&&:$reply,#{==:#{@roost-ended-turn},$session/$number}}}}"
+  fi
+  if [ "$brackets" = 1 ]; then
+    format="#{&&:$format,#{==:#{bracket_paste_flag},1}}"
+  fi
+  printf '%s' "$format"
+}
+
+# Classify only a confirmed refusal. If the facts have moved again since
+# tmux refused the action, default to the identity refusal.
+roost_send_expect_refusal() {
+  local facts
+  facts="$(roost_target_tmux display-message -p -t "$1" "$ROOST_SEND_GUARD_FORMAT|#{@agent_state}|#{@roost-ended-turn}|#{@roost-reply-turn}|#{bracket_paste_flag}" 2>/dev/null)" || return 7
+  local session="${facts#*/*/*/*/*/}"
+  [ "${session%%/*}" = "$expect_session" ] || return 11
+  [ "${facts%%|*}" = "$guard_token" ] || return 7
+  case "${facts#*|}" in blocked\|*) return 3 ;; esac
+  if [ -n "$expect_turn" ]; then
+    case "${facts#*|}" in
+      "done|$expect_session/$expect_turn|$expect_turn|"*|"idle|$expect_session/$expect_turn|"*) ;;
+      *) return 9 ;;
+    esac
+  fi
+  if [ "$expect_brackets" = 1 ] && [ "${facts##*|}" != 1 ]; then
+    echo "roost send: cannot confirm bracketed paste for multiline input" >&2
+    return 10
+  fi
+  return 7
 }
