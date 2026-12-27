@@ -758,7 +758,10 @@ case "$state" in blocked|working|done|error|asking) ;; *) state="idle" ;; esac
 if [ "$stop_hook" = 1 ] || [ "$stop_failure_hook" = 1 ] || [ "$interrupted_hook" = 1 ] \
    || [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ] || [ "$prompt_hook" = 1 ] \
    || [ -n "$ask_flag" ]; then
-  report_admit "$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{pane_pid}' 2>/dev/null || true)" "$state"
+  # The permission reader needs the record key before it publishes the
+  # dialog. Carry it on the ancestry read to avoid a second tmux client.
+  report_info="$(tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{pane_pid}|#{start_time}-#{pid}' 2>/dev/null || true)"
+  report_admit "${report_info%%|*}" "$state"
 fi
 
 # Why a pane is error, for `roost wait-done` and `read`. Only an adapter sets
@@ -1388,6 +1391,20 @@ case "$dialog_harness" in claude|codex) ;; *) dialog_harness="" ;; esac
 if { [ "$notification_hook" = 1 ] || [ "$permission_request_hook" = 1 ]; } \
    && [ "$state" = "blocked" ] && [ ! -t 0 ]; then
   payload="$(cat 2>/dev/null || true)"
+  # Publish by fingerprint. The request exists before tmux can name it,
+  # and a losing duplicate can discard only its own file (#387).
+  request_dir=""
+  if [ "$permission_request_hook" = 1 ] && [ -n "$dialog_harness" ] && command -v python3 >/dev/null 2>&1; then
+    . "$SELF_DIR/lib/roost-record.sh"
+    roost_record_root
+    if [ -n "$ROOST_RECORD_ROOT" ]; then
+      request_boot="${report_info#*|}"
+      if roost_record_pane_dir "$request_boot" "$TMUX_PANE" && [ ! -L "$ROOST_RECORD_PANE_DIR" ] &&
+         roost_record_ensure "$ROOST_RECORD_PANE_DIR" "$sock" 2>/dev/null; then
+        request_dir="$ROOST_RECORD_PANE_DIR"
+      fi
+    fi
+  fi
   fields=""
   if command -v python3 >/dev/null 2>&1; then
     fields="$(printf '%s' "$payload" | python3 -c '
@@ -1468,7 +1485,32 @@ elif name_ok and isinstance(inp, dict) and not (isinstance(sub, str) and sub):
         kind = "permission"
 canon = json.dumps([name, inp], sort_keys=True, separators=(",", ":"))
 digest = "%08x" % (zlib.crc32(canon.encode("utf-8", "replace")) & 0xffffffff)
-sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, os.urandom(6).hex()))' "$dialog_harness" "$elicitation_hook" 2>/dev/null || true)"
+fp = os.urandom(6).hex()
+sys.stdout.write("%s %d %s %s\n" % (kind, opts, digest, fp))
+# Reuse this parse. Only the directory is passed on argv. Keep the input
+# out of tmux, including its command strings, and out of exception reports.
+directory = sys.argv[3]
+if directory and name_ok and isinstance(inp, dict) and harness in ("claude", "codex"):
+    path = os.path.join(directory, "dialog." + fp)
+    try:
+        if os.stat(directory).st_mode & 0o077 or os.path.islink(directory):
+            raise OSError("pane record is not private")
+        request = dict(schema=1, command="dialog", fingerprint=fp, digest=digest,
+                       harness=harness, kind=kind, tool_name=name, tool_input=inp,
+                       complete=not form)
+        data = json.dumps(request, separators=(",", ":"))
+        if len(data) + 1 > 262144:
+            request.update(complete=False, tool_input=None)
+            data = json.dumps(request, separators=(",", ":"))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(data + "\n")
+        except (OSError, ValueError):
+            os.unlink(path)
+    except (OSError, ValueError, RecursionError):
+        pass
+' "$dialog_harness" "$elicitation_hook" "$request_dir" 2>/dev/null || true)"
   elif command -v jq >/dev/null 2>&1; then
     # \A and \z, not ^ and $: in jq's regex engine $ also matches before a
     # trailing newline, the same trap the StopFailure reader above documents.
@@ -1871,9 +1913,28 @@ roost_stamp_blocked() {
     fi
   fi
   STAMP_ENTRY=""
+  # Read both sides in the stamp itself. The old winner and our proposed
+  # fingerprint are the only files we own, even with parallel requests.
+  if [ "$permission_request_hook" = 1 ]; then
+    wr=(display-message -p -t "$TMUX_PANE" 'old #{@roost-dialog}' ';'
+        "${wr[@]}" ';' display-message -p -t "$TMUX_PANE" 'live #{@roost-dialog}')
+  fi
   if [ "$notify_defer" = 1 ]; then
     wr+=(';' display-message -p -t "$TMUX_PANE" '#{@roost-block-entry}')
+  fi
+  if [ "$notify_defer" = 1 ] || [ "$permission_request_hook" = 1 ]; then
     STAMP_ENTRY="$(tmux -S "$sock" "${wr[@]}" 2>/dev/null || true)"
+    if [ "$permission_request_hook" = 1 ]; then
+      local old live
+      old="${STAMP_ENTRY%%$'\n'*}"; old="${old#old }"
+      STAMP_ENTRY="${STAMP_ENTRY#*$'\n'}"
+      live="${STAMP_ENTRY%%$'\n'*}"; live="${live#live }"
+      STAMP_ENTRY="${STAMP_ENTRY#*$'\n'}"
+      if [ -n "${request_dir:-}" ]; then
+        [ "$old" = "$live" ] || roost_record_drop_dialog "$request_boot" "$TMUX_PANE" "$old"
+        [ "$dialog" = "$live" ] || roost_record_drop_dialog "$request_boot" "$TMUX_PANE" "$dialog"
+      fi
+    fi
   else
     tmux -S "$sock" "${wr[@]}" 2>/dev/null || true
   fi
@@ -2653,11 +2714,16 @@ else
     # processes than the two separate unsets it replaced (review). tmux stops
     # a command list at its first error, and an unset of an option that is
     # not set is not an error, so each unset still runs.
-    tmux -S "$sock" set-option -pu -t "$TMUX_PANE" @roost-blocked-on \; \
+    ended_dialog="$(tmux -S "$sock" display -p -t "$TMUX_PANE" '#{start_time}-#{pid} #{@roost-dialog}' \; \
+      set-option -pu -t "$TMUX_PANE" @roost-blocked-on \; \
       set-option -pu -t "$TMUX_PANE" @roost-stop-swallowed \; \
       set-option -pu -t "$TMUX_PANE" @roost-dialog \; \
       set-option -pu -t "$TMUX_PANE" @roost-answered \; \
-      set-option -pu -t "$TMUX_PANE" @roost-answer-nonce 2>/dev/null || true
+      set-option -pu -t "$TMUX_PANE" @roost-answer-nonce 2>/dev/null || true)"
+    if [ -n "${ended_dialog#* }" ]; then
+      . "$SELF_DIR/lib/roost-record.sh"
+      roost_record_dialog_cleared "$TMUX_PANE" "$ended_dialog"
+    fi
   fi
   if [ "$stop_while_blocked" = 1 ]; then
     # A held Stop (#97) ALWAYS comes through here: stop_while_blocked is set
@@ -2732,11 +2798,15 @@ else
     # stamp that ends the turn, so the else branch unsets it and the
     # swallowed branch, whose turn has not ended, keeps it for the next Stop.
     verified_wr "$now"
-    tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
+    ended_dialog="$(tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
       "#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}" \
       "set-option -p -t $TMUX_PANE @roost-stop-swallowed 1" \
-      "set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
-      2>/dev/null || true
+      "display-message -p -t $TMUX_PANE '#{start_time}-#{pid} #{@roost-dialog}' ; set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
+      2>/dev/null || true)"
+    if [ -n "$ended_dialog" ]; then
+      . "$SELF_DIR/lib/roost-record.sh"
+      roost_record_dialog_cleared "$TMUX_PANE" "$ended_dialog"
+    fi
   else
     # One command for the badge and the stamp, and with them, on a transition
     # to working, the transcript record (#95): the prompt hook's path when it

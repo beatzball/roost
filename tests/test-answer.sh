@@ -296,7 +296,10 @@ T kill-window -t "$o"
 
 # --- 5. answered already -----------------------------------------------------
 a="$(open_dialog screen a)"; fp="$(fpof "$a")"
+request_file="$(find "$ROOST_RECORD_DIR" -name "dialog.$fp" | head -1)"
+[ -f "$request_file" ]; assert_true $? "private request before approval"
 ans --expect "$fp" "$a" --approve
+[ ! -e "$request_file" ]; assert_true $? "screen confirmation retires the request while the badge is still blocked"
 assert_eq "$rc,$out" "0,$a approve $fp" "approve on a slow tool: confirmed by the screen (M6)"
 assert_prefix "$(opt "$a" @roost-answered)" "$fp " "@roost-answered names this dialog"
 assert_contains "$(opt "$a" @roost-answered)" " approve program" "...with the action and where the call ran"
@@ -441,17 +444,17 @@ assert_contains "$(cat "$rec" 2>/dev/null)" " claude question option2 program fo
 assert_contains "$(cat "$rec" 2>/dev/null)" "AskUserQuestion: Which color do you want?" "...with the question as its description"
 
 # --- 6c. --json ---------------------------------------------------------------
-# One document on success, nothing on stdout for any failure, exit codes and
+# One document on success, delivery on failure, exit codes and
 # stderr as without the flag (the json-output design).
 j="$(open_dialog state j)"; fp="$(fpof "$j")"
 ans --json --expect "$fp" "$j" --approve
 assert_eq "$rc" 0 "--json: exit 0"
-assert_eq "$out" '{"schema":1,"command":"answer","target":"'"$j"'","pane":"'"$j"'","action":"approve","option":null,"fingerprint":"'"$fp"'","harness":"claude","kind":"permission","confirmed":"state","state":"working","forced":false}' \
+assert_eq "$out" '{"schema":1,"command":"answer","target":"'"$j"'","pane":"'"$j"'","action":"approve","option":null,"fingerprint":"'"$fp"'","harness":"claude","kind":"permission","confirmed":"state","state":"working","forced":false,"delivery":"sent"}' \
   "--json: the document of §3.3"
 python3 -c 'import json,sys; json.loads(sys.argv[1])' "$out"; assert_true $? "--json: it parses"
 jq_="$(open_dialog state jq ask)"; fp="$(fpof "$jq_")"
 ans --force --json --expect "$fp" main:dlg-jq --option 3
-assert_eq "$out" '{"schema":1,"command":"answer","target":"main:dlg-jq","pane":"'"$jq_"'","action":"option","option":3,"fingerprint":"'"$fp"'","harness":"claude","kind":"question","confirmed":"state","state":"working","forced":true}' \
+assert_eq "$out" '{"schema":1,"command":"answer","target":"main:dlg-jq","pane":"'"$jq_"'","action":"option","option":3,"fingerprint":"'"$fp"'","harness":"claude","kind":"question","confirmed":"state","state":"working","forced":true,"delivery":"sent"}' \
   "--json: an option, a window target and --force, in either flag order"
 jd="$(open_dialog decline jd)"; fp="$(fpof "$jd")"
 ans --json "$jd" --deny
@@ -461,10 +464,10 @@ jn="$(open_dialog none jn)"; fp="$(fpof "$jn")"
 ans --expect "$fp" "$jn" --deny >/dev/null; h_rc="$rc"; h_err="$err"
 jn2="$(open_dialog none jn2)"; fp2="$(fpof "$jn2")"
 ans --json --expect "$fp2" "$jn2" --deny
-assert_eq "$rc|$out" "10|" "--json: exit 10 prints nothing on stdout"
+assert_eq "$rc|$out" "10|{\"schema\":1,\"command\":\"answer\",\"delivery\":\"sent\"}" "--json: exit 10 reports the sent key"
 assert_eq "$h_rc" 10 "(the same case without --json is exit 10 too)"
 ans --json --expect 0123456789ab "$jn2" --approve
-assert_eq "$rc|$out" "7|" "--json: a refusal prints nothing on stdout, with its own exit code"
+assert_eq "$rc|$out" "7|{\"schema\":1,\"command\":\"answer\",\"delivery\":\"none\"}" "--json: a refusal reports no key, with its own exit code"
 ans --json --json --expect "$fp2" "$jn2" --approve; assert_eq "$rc" 1 "--json twice: not consumed, so a usage error"
 
 # --- 6d. a server and a client in the C locale --------------------------------

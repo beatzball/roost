@@ -813,6 +813,21 @@ deliberate about it:
 You can check the first two yourself with `prefix + =`, which lists tmux's
 buffers: a send should add nothing to it.
 
+### Privacy of an open dialog
+
+A tool request can include secrets, file contents and whole shell commands.
+The Claude Code and Codex permission hooks keep the tool name and input in
+`dialog.FINGERPRINT` in the pane’s private record directory (directory mode
+0700, file mode 0600). Treat the output of `roost dialog --json` as private.
+The short description in the badge and the answer history have their own lifetimes.
+
+Roost deletes the request when it sends an answer, sees the dialog end or
+another take its place, or closes the pane. Escape can fire no hook. In that
+case deletion waits until roost reads the decline in Claude’s transcript or
+the next hook clears the dialog. A crash or missed close can leave a file
+behind. `roost forget TGT` deletes the pane’s record, including its request.
+Setting `ROOST_RECORD_DIR` to the empty string disables this storage.
+
 ### Why a blocked target is refused
 
 `send` pastes your text, waits a beat, then presses Enter. If a permission
@@ -1019,7 +1034,7 @@ roost answer %3 --deny                              # No (Escape)
 So the loop for a program, or for you, is:
 
 1. Read `roost status --json`. Find a pane whose `dialog` is not `null` and whose `dialog.answered` is `null`.
-2. Show a person `dialog.kind`, `dialog.options` and what `roost read` or `roost screen` says the agent asked.
+2. Run `roost dialog --json TGT`. Show the person the full request. If the read fails or `complete` is false, answer at the pane.
 3. Run `roost answer --expect FINGERPRINT` with what the person chose.
 
 Flags go **before** the target, as with `send`. Exactly one action goes after it.
@@ -1068,7 +1083,7 @@ Each answer is kept, one line per answer, in the pane's record beside its replie
 
 ## Machine-readable output: `--json`
 
-The commands above print English for a person. A program that parses that English breaks the day a message is reworded. So nine commands also print a JSON document when you pass `--json`:
+The commands above print English for a person. A program that parses that English breaks the day a message is reworded. So ten commands also print a JSON document when you pass `--json`:
 
 ```sh
 roost status --json
@@ -1077,6 +1092,7 @@ roost read --json api            # flags go before the target, as with --render
 roost screen --json api 20
 roost send --json api "run the tests"   # flags go before the target, as with --force
 roost close --json %12             # flags go before the target, as with --force
+roost dialog --json %3
 roost answer --json --expect 3f9c1a2b7d4e %3 --approve
 roost state done --json          # the flag goes AFTER the state
 roost wait-done --json api 300   # flags go before the target
@@ -1092,7 +1108,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 - **Raw values, not human ones.** Timestamps are epoch seconds. States are names (`working`, `blocked`, `done`, `asking`, `error`, `idle`), not badges.
 - **stderr does not change.** Every notice the plain command prints on stderr, it still prints there. Read the document from stdout only.
 - **Strings are valid UTF-8, and `lossy` says when `text` may not be what the agent wrote.** An agent's reply is stored as raw bytes. If those bytes are not valid UTF-8, each broken sequence becomes U+FFFD (`�`) and the document says `"lossy": true`. On **tmux 3.4 and 3.5a** it can also be `true` for another reason; see below.
-- **Failures print nothing on stdout.** A missing target, or `whoami` outside roost, exits with the same status and the same stderr as the plain command, and stdout is empty. Check the exit status first.
+- **Failures print nothing on stdout by default.** See the delivery report for `answer` and the outcomes of `wait-done`. A missing target, or `whoami` outside roost, exits with the same status and the same stderr as the plain command, and stdout is empty. Check the exit status first.
 - **Key order and spacing are not part of the contract.** Parse the JSON; do not compare text.
 
 ### What counts as a change to `schema`
@@ -1262,10 +1278,25 @@ It exits 0 even when `recorded` is `false`, as the plain command always has. Put
 
 A close that fails prints **nothing** on stdout, as every `--json` command does. Read the exit status first.
 
+### `roost dialog --json TGT`
+
+Use a pane ID or a window with one blocked pane. The document includes
+`fingerprint`, `digest`, `harness`, `kind`, `tool_name`, `tool_input` and
+`complete`. For a question, `tool_input.questions` holds the question text
+and options. Pass the fingerprint you showed the person to `answer --expect`.
+
+The hook allows 256 KiB of compact, ASCII-escaped JSON for the request.
+Above that it sets `complete` to false and `tool_input` to null. An MCP form
+also reports `complete: false` because the hook sees only a description.
+Exit 6 means the request is unknown or already answered. This includes
+missing files, a fingerprint or digest mismatch, and a hook with only jq.
+Both the hook and the reader need Python 3 for this command.
+See [dialog privacy](#privacy-of-an-open-dialog) for retention.
+
 ### `roost answer --json`
 
 ```json
-{"schema":1,"command":"answer","target":"api","pane":"%3","action":"approve","option":null,"fingerprint":"3f9c1a2b7d4e","harness":"claude","kind":"permission","confirmed":"state","state":"working","forced":false}
+{"schema":1,"command":"answer","target":"api","pane":"%3","action":"approve","option":null,"fingerprint":"3f9c1a2b7d4e","harness":"claude","kind":"permission","confirmed":"state","state":"working","forced":false,"delivery":"sent"}
 ```
 
 | field | type | meaning |
@@ -1280,7 +1311,11 @@ A close that fails prints **nothing** on stdout, as every `--json` command does.
 | `state` | string or `null` | the badge when it landed; `null` after a deny, whose badge roost clears |
 | `forced` | bool | `--force` was given |
 
-An answer that fails prints **nothing** on stdout, as every `--json` command does — including exit `10`, where the key was sent. Read the exit status first.
+On failure after parsing `--json`, stdout carries `schema`, `command` and
+`delivery`. Only `none` means you can safely try again. `sent` means tmux
+accepted the keys, including on exit 10 when confirmation timed out.
+`maybe` means roost lost confirmation of the send itself. Check the pane
+before deciding what to do in either case.
 
 ### `roost wait-done --json`
 

@@ -1509,6 +1509,8 @@ roost_revive() {
     fi
     clear=()
     for o in $ROOST_RESUME_CLEAR; do clear+=(set-option -pu -t "$pane" "$o" ';'); done
+    local old_dialog
+    old_dialog="$(roost_resume__read display -p -t "$pane" '#{start_time}-#{pid} #{@roost-dialog}' 2>/dev/null || true)"
     # A roost command pane may have the reap hook's empty banner. Hand its
     # remain-on-exit options back to resume, with the normal failed-exit
     # banner. Leave format overrides on other panes alone.
@@ -1534,6 +1536,10 @@ roost_revive() {
       roost_resume__t set-option -p -t "$pane" remain-on-exit failed \; \
         if-shell -F -t "$pane" "$reap_test" "$reap_clear" 2>/dev/null || true
       roost_resume__t respawn-pane -k -t "$pane" -c "$dir" "${argv[@]}" 2>/dev/null || rc=1
+    fi
+    if [ -n "${old_dialog#* }" ]; then
+      . "$ROOST_HOME/scripts/lib/roost-record.sh"
+      roost_record_dialog_cleared "$pane" "$old_dialog"
     fi
     if [ "$rc" != 0 ]; then
       if [ -n "$ROOST_RESUME_PST" ]; then roost_resume__pend_changed "$claim"; else roost_resume_release "$claim"; fi

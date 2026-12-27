@@ -287,3 +287,22 @@ roost_answer_send() {
   }
   [ "$got" = "$nonce" ]
 }
+
+# A request can be large. Read by path, validate the whole record before
+# emitting a byte, then recheck tmux in the caller before releasing stdout.
+roost_dialog_read() {
+  python3 - "$1" "$2" 2>/dev/null <<'PY'
+import json, sys, zlib
+path, record = sys.argv[1:]
+fp, harness, kind, _, digest = record.split()
+with open(path) as f:
+    d = json.load(f)
+if (d["fingerprint"], d["harness"], d["kind"], d["digest"]) != (fp, harness, kind, digest):
+    sys.exit(1)
+if d["complete"]:
+    canon = json.dumps([d["tool_name"], d["tool_input"]], sort_keys=True, separators=(",", ":"))
+    if "%08x" % (zlib.crc32(canon.encode()) & 0xffffffff) != digest:
+        sys.exit(1)
+print(json.dumps(d, separators=(",", ":")))
+PY
+}

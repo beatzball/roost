@@ -18,6 +18,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `roost dialog --json TGT` reads the full request behind a blocked pane,
+  including question options. The private copy lives in the pane record
+  while the dialog is open. `roost answer --json` reports delivery even
+  when confirmation fails (#387).
+
 - `roost targets` prints where the other tabs and panes are in the client
   that has focus, so that a tool that puts letters on what can be clicked can
   put them there too (#378). `--neru` is a filter for

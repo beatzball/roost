@@ -375,9 +375,14 @@ roost_unblock_pane() {
   # the format instead of treating the braces as shell brace expansion.
   cond="#{&&:#{==:#{@agent_state},blocked},#{==:#{@agent_since},$since}}"
   if [ -n "${RW_STABLE_ID:-}" ]; then cond="$(roost_target_condition "$cond")"; fi
-  t if-shell -F -t "$pane" "$cond" \
-    "set-option -pu -t $pane @agent_state ; $reply_clear ; set-option -pu -t $pane @roost-reply-turn ; set-option -pu -t $pane @roost-transcript ; set-option -pu -t $pane @roost-blocked-on ; set-option -pu -t $pane @roost-stop-swallowed ; set-option -pu -t $pane @roost-dialog ; set-option -pu -t $pane @roost-answered ; set-option -pu -t $pane @roost-answer-nonce ; set-option -pu -t $pane @roost-background ; set-option -pu -t $pane @roost-background-types ; set-option -pu -t $pane @roost-background-session ; set-option -pu -t $pane @roost-ask ; set-option -p -t $pane @roost-ended '$since interrupted' ; set-option -p -t $pane @roost-unblocked '$ack'" \
-    2>/dev/null || { roost_unblock_drop_reply_copy "$pane" "$held_copy" "$copy_socket"; return 1; }
+  local removed_dialog
+  removed_dialog="$(t if-shell -F -t "$pane" "$cond" \
+    "display-message -p -t $pane '#{start_time}-#{pid} #{@roost-dialog}' ; set-option -pu -t $pane @agent_state ; $reply_clear ; set-option -pu -t $pane @roost-reply-turn ; set-option -pu -t $pane @roost-transcript ; set-option -pu -t $pane @roost-blocked-on ; set-option -pu -t $pane @roost-stop-swallowed ; set-option -pu -t $pane @roost-dialog ; set-option -pu -t $pane @roost-answered ; set-option -pu -t $pane @roost-answer-nonce ; set-option -pu -t $pane @roost-background ; set-option -pu -t $pane @roost-background-types ; set-option -pu -t $pane @roost-background-session ; set-option -pu -t $pane @roost-ask ; set-option -p -t $pane @roost-ended '$since interrupted' ; set-option -p -t $pane @roost-unblocked '$ack'" \
+    2>/dev/null)" || { roost_unblock_drop_reply_copy "$pane" "$held_copy" "$copy_socket"; return 1; }
+  if [ -n "$removed_dialog" ]; then
+    . "${BASH_SOURCE[0]%/*}/roost-record.sh"
+    roost_record_dialog_cleared "$pane" "$removed_dialog"
+  fi
   . "${BASH_SOURCE[0]%/*}/roost-events.sh" 2>/dev/null || true
   roost_events_unblocked "$pane" "$now" "$since" blocked "the dialog was declined or dismissed" "$ROOST_UNBLOCK_TOKEN" 2>/dev/null || true
   [ "$(roost_unblock_read show-options -pqv -t "$pane" @agent_state 2>/dev/null || true)" != "blocked" ] \
@@ -806,6 +811,12 @@ roost_died_pane() {
   fi
   cond="#{&&:#{==:#{@agent_state},$state},#{&&:#{==:#{@agent_since},$since},#{==:#{@roost-agent-job},$job}}}"
   if [ -n "${RW_STABLE_ID:-}" ]; then cond="$(roost_target_condition "$cond")"; fi
+  # Keep the clear in the caller's shell. Its readback is also where a
+  # replacement can take the pane, so only retire the fingerprint we saw.
+  local removed_dialog=""
+  if [ "$state" = blocked ]; then
+    removed_dialog="$(roost_unblock_read display-message -p -t "$pane" '#{start_time}-#{pid} #{@roost-dialog}' 2>/dev/null || true)"
+  fi
   t if-shell -F -t "$pane" "$cond" \
     "set-option -pu -t $pane @agent_state ; ${held_wr}set-option -pu -t $pane @roost-agent-job ; set-option -pu -t $pane @roost-transcript ; set-option -pu -t $pane @roost-blocked-on ; set-option -pu -t $pane @roost-stop-swallowed ; set-option -pu -t $pane @roost-dialog ; set-option -pu -t $pane @roost-answered ; set-option -pu -t $pane @roost-answer-nonce ; set-option -pu -t $pane @roost-background ; set-option -pu -t $pane @roost-background-types ; set-option -pu -t $pane @roost-background-session ; set-option -pu -t $pane @roost-ask ; set-option -p -t $pane @roost-ended '$since died' ; set-option -p -t $pane @roost-unblocked '$now since=$since by=$ROOST_UNBLOCK_TOKEN'$res_wr" \
     2>/dev/null || true
@@ -822,6 +833,10 @@ roost_died_pane() {
   if [ "${info##*|}" != "$now since=$since by=$ROOST_UNBLOCK_TOKEN" ]; then
     [ -z "$hint" ] || rm -f "$hint" 2>/dev/null || true
     return 1
+  fi
+  if [ -n "$removed_dialog" ]; then
+    . "${BASH_SOURCE[0]%/*}/roost-record.sh"
+    roost_record_dialog_cleared "$pane" "$removed_dialog"
   fi
   ours=0
   [ "$info" != "|$since died|$now since=$since by=$ROOST_UNBLOCK_TOKEN" ] || ours=1

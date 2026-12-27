@@ -889,3 +889,23 @@ roost_record_match() {
   esac
   return 0
 }
+
+# Remove only the fingerprint the caller saw. A new dialog can already own
+# this pane by the time the unlink runs. Never glob across in-flight hooks.
+roost_record_drop_dialog() (
+  local boot="$1" pane="$2" fp="${3%% *}"
+  local LC_ALL=C
+  case "$fp" in ''|*[!0123456789abcdef]*) return 0 ;; esac
+  [ "${#fp}" = 12 ] || return 0
+  roost_record_root
+  roost_record_pane_dir "$boot" "$pane" || return 0
+  rm -f "$ROOST_RECORD_PANE_DIR/dialog.$fp" 2>/dev/null || true
+)
+
+# The clear branch prints this pair before unsetting @roost-dialog. An
+# if-shell that refused the clear prints nothing, so keeps the request too.
+roost_record_dialog_cleared() {
+  case "$2" in
+    *" "*) roost_record_drop_dialog "${2%% *}" "$1" "${2#* }" ;;
+  esac
+}
