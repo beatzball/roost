@@ -1285,11 +1285,18 @@ Use a pane ID or a window with one blocked pane. The document includes
 `complete`. For a question, `tool_input.questions` holds the question text
 and options. Pass the fingerprint you showed the person to `answer --expect`.
 
+When several approvals are open, use the fingerprint returned by
+`dialog`. The most recent hook in `status` can describe a pending call.
+Roost checks the visible Claude Code box against the Bash command, the
+Edit or Write file name, or the single-choice question and its options.
+If the box is clipped, widen the pane and read again.
+
 The hook allows 256 KiB of compact, ASCII-escaped JSON for the request.
-Above that it sets `complete` to false and `tool_input` to null. An MCP form
-also reports `complete: false` because the hook sees only a description.
+Above that it omits the input. An MCP form supplies only a description.
+Neither gives the reader enough information to identify the box.
 Exit 6 means the request is unknown or already answered. This includes
-missing files, a fingerprint or digest mismatch, and a hook with only jq.
+missing files, a fingerprint or digest mismatch, a hook with only jq,
+an unfamiliar layout, and two requests that match the same box.
 Both the hook and the reader need Python 3 for this command.
 See [dialog privacy](#privacy-of-an-open-dialog) for retention.
 

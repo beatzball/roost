@@ -90,11 +90,19 @@ LOG="$work/keys.\$TAG"; TR="$work/tr.\$TAG.jsonl"
 : > "\$LOG"; : > "\$TR"
 draw() {
   printf '\033[2J\033[H'
-  if [ "\$DRAW" = question ]; then
-    # The shape of M2: the model's three options, then Claude's own two.
-    printf ' [ ] Color\nWhich color do you want?\n> 1. Red\n  2. Green\n  3. Blue\n  4. Type something.\n  5. Chat about this\nEnter to select - up/down to navigate - Esc to cancel\n'
+  if [ "\$TAG" = nar ]; then
+    printf ' Bash command\n\n   mkdir build-%s\n\n Do you want to proceed?\n > 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend' "\$TAG"
+  elif [ "\$DRAW" = question ]; then
+    # The measured M10 single-select box, including option descriptions.
+    printf '%s\n' '────────────────────────────────────────────────────────────────────'
+    printf '  Ask · Color\n\n  Which color do you want?\n  ❯ 1. Red\n       Red\n    2. Green\n       Green\n    3. Blue\n       Blue\n    4. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel'
   else
-    printf ' Bash command\n\n   mkdir build-%s\n\n Do you want to proceed?\n > 1. Yes\n   2. Yes, and always allow access\n   3. No\n\n Esc to cancel - Tab to amend\n' "\$TAG"
+    printf '%s\n' '────────────────────────────────────────────────────────────────────'
+    printf ' Bash command\n Run shell command\n\n'
+    printf '%s\n' '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌'
+    printf ' mkdir build-%s\n' "\$TAG"
+    printf '%s\n' '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌'
+    printf '\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to this project\n   3. No\n\n tab to amend · esc to cancel'
   fi
 }
 gone() { printf '\033[2J\033[H'; printf ' (the dialog has closed)\n'; }
@@ -148,7 +156,7 @@ open_dialog() {
   fi
   while [ "$i" -lt 100 ]; do
     if [ "$(opt "$p" @agent_state)" = blocked ] && [ -n "$(opt "$p" @roost-dialog)" ] \
-       && T capture-pane -p -J -t "$p" | grep -q 'Esc to cancel'; then
+       && T capture-pane -p -J -t "$p" | grep -qi 'esc to cancel'; then
       printf '%s' "$p"; return 0
     fi
     sleep 0.05; i=$((i + 1))
@@ -249,6 +257,14 @@ c="$(open_dialog state c3)"; fp="$(fpof "$c")"
 shellp="$(T new-window -d -P -F '#{pane_id}' -t main -n shell 'exec sleep 600')"
 from_pane "$shellp" --expect "$fp" "$c" --approve
 assert_eq "$rc,$out" "0,$c approve $fp" "a person's shell pane inside roost passes with no flag (Q1)"
+
+# A real fingerprint on a permission screen drawn for another command.
+wrong="$(open_dialog none mismatch)"
+TMUX="$s,0,0" TMUX_PANE="$wrong" "$HOOK" blocked --permission-request-hook < "$work/bash.w1"
+ans --json --expect "$(fpof "$wrong")" "$wrong" --approve
+assert_contains "$out" '"delivery":"none"' "a valid fingerprint with a sibling command is refused"
+assert_eq "$(keys mismatch)" "" "a command mismatch never receives a key"
+T kill-window -t "$wrong"
 
 # --- 4. the guards, each with an empty key log --------------------------------
 g="$(open_dialog none g)"; fp="$(fpof "$g")"
@@ -356,10 +372,14 @@ assert_eq "$(keys none)" "31" "...so a second key cannot go in"
 # control proves they really are split on screen; the answer still lands,
 # because the screen is read with wrapped lines joined.
 nw="$(T new-window -d -P -F '#{pane_id}' -t main -n narrow 'exec sleep 600')"
+# origin/main compatibility: the older hook had only markers. The
+# following test deliberately exercises that reader with records disabled.
 nar="$(open_dialog state nar bash "$nw" "-h -l 10")"
-T capture-pane -p -t "$nar" | grep -q 'Esc to cancel'; [ $? -ne 0 ]
+T capture-pane -p -t "$nar" | grep -qi 'esc to cancel'; [ $? -ne 0 ]
 assert_true $? "(control) in a 10-column pane the marker line is split across rows"
 fp="$(fpof "$nar")"
+T set -pu -t "$nar" @roost-dialogs
+rm -f "$ROOST_RECORD_DIR/$(T display -p '#{start_time}-#{pid}')/${nar#%}/dialog.$fp"
 ans --expect "$fp" "$nar" --approve
 assert_eq "$rc,$out" "0,$nar approve $fp" "a dialog whose marker lines wrap is still found and answered"
 T kill-window -t "$nw"
@@ -514,7 +534,7 @@ LC_ALL=C LANG=C tmux -S "$cs" set -g @roost-notify-backend none
 mkpayloads cl
 cp_="$(LC_ALL=C LANG=C tmux -S "$cs" new-window -d -P -F '#{pane_id}' -t main -n cl "$work/dialog state cl $work/bash.cl permission")"
 i=0
-while [ "$i" -lt 100 ] && ! LC_ALL=C LANG=C tmux -S "$cs" capture-pane -p -t "$cp_" | grep -q 'Esc to cancel'; do sleep 0.05; i=$((i + 1)); done
+while [ "$i" -lt 100 ] && ! LC_ALL=C LANG=C tmux -S "$cs" capture-pane -p -t "$cp_" | grep -qi 'esc to cancel'; do sleep 0.05; i=$((i + 1)); done
 cfp="$(LC_ALL=C LANG=C tmux -S "$cs" show-options -pqv -t "$cp_" @roost-dialog)"; cfp="${cfp%% *}"
 out="$(env -u TMUX -u TMUX_PANE LC_ALL=C LANG=C ROOST_SOCKET="$cs" "$ROOST" answer --expect "$cfp" "$cp_" --approve </dev/null 2>"$work/err")"; rc=$?
 assert_eq "$rc,$out" "0,$cp_ approve $cfp" "a C-locale server and client: a well-formed --approve answers"

@@ -233,6 +233,10 @@ roost_answer_marked() {
   if [ "$ROOST_ANSWER_MARK2" = "Do you want to" ]; then
     case "$1" in *"Do you want to proceed?"*"tab to amend"*"esc to cancel"*) return 0 ;; esac
   fi
+  roost_answer_legacy_marked "$1"
+}
+
+roost_answer_legacy_marked() {
   case "$1" in *"$ROOST_ANSWER_MARK1"*) ;; *) return 1 ;; esac
   case "$1" in *"$ROOST_ANSWER_MARK2"*) ;; *) return 1 ;; esac
 }
@@ -270,11 +274,17 @@ roost_answer_marked() {
 # fixed word and `pane:%N`/terminal/program, NONCE digits and a dot.
 roost_answer_send() {
   local pane="$1" fp="$2" key="$3" value="$4" nonce="$5" cond got command
-  cond="#{&&:#{==:#{@agent_state},blocked},#{&&:#{m:$fp *,#{@roost-dialog}},#{&&:#{?#{m:$fp *,#{@roost-answered}},,1},#{==:#{pane_in_mode},0}}}}"
+  local guard_fp="${published_fp:-$fp}"
+  cond="#{&&:#{==:#{@agent_state},blocked},#{&&:#{m:$guard_fp *,#{@roost-dialog}},#{&&:#{?#{m:$fp *,#{@roost-answered}},,1},#{==:#{pane_in_mode},0}}}}"
   command="send-keys -t $pane $key ; set-option -p -t $pane @roost-answered '$value' ; set-option -p -t $pane @roost-answer-nonce '$nonce'"
   # While a newer PermissionRequest is reading its payload the old
   # fingerprint can still be present. A queued prompt must not take its key.
   cond="#{&&:#{==:#{@roost-dialog-writer},},$cond}"
+  if [ -n "${answer_open:-}" ]; then
+    # The visible fingerprint can predate the latest hook. Require the
+    # same membership we just tested against the screen.
+    cond="#{&&:#{==:#{@roost-dialogs},$answer_open},$cond}"
+  fi
   if [ -n "${RW_STABLE_ID:-}" ]; then
     cond="$(roost_target_condition "$cond")"
     # These replies travel with the branch. In particular the pane may
@@ -297,23 +307,27 @@ roost_answer_send() {
   esac
 }
 
-# A request can be large. Read by path, validate the whole record before
-# emitting a byte, then recheck tmux in the caller before releasing stdout.
+# A transcript can quote any marker. With kept input both verbs use M10,
+# including a second sample under the lock. The capture travels on stdin.
 roost_dialog_read() {
-  python3 - "$1" "$2" 2>/dev/null <<'PY'
-import json, sys, zlib
-path, record = sys.argv[1:]
-fp, harness, kind, _, digest = record.split()
-with open(path) as f:
-    d = json.load(f)
-if (d["fingerprint"], d["harness"], d["kind"], d["digest"]) != (fp, harness, kind, digest):
-    sys.exit(1)
-if d["complete"]:
-    canon = json.dumps([d["tool_name"], d["tool_input"]], sort_keys=True, separators=(",", ":"))
-    if "%08x" % (zlib.crc32(canon.encode()) & 0xffffffff) != digest:
-        sys.exit(1)
-print(json.dumps(d, separators=(",", ":")))
-PY
+  local screen
+  screen="$(roost_target_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
+  printf '%s\n' "$screen" | python3 -B "$ROOST_HOME/scripts/lib/roost-dialog.py" \
+    "$2" "$3" "$4" "${5:-json}" 2>/dev/null
+}
+
+# The original answer verb has a marker check for callers without a
+# request reader. A missing member of a published set, on the other hand,
+# means we cannot rule out a second match.
+roost_answer_visible() {
+  local pane="$1" newest="$2" requests="$3" fp="$4" got
+  if [ -z "$requests" ] && [ ! -f "${answer_dir:-}/dialog.$fp" ]; then
+    roost_answer_legacy_marked "$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null || true)"
+    return
+  fi
+  [ -n "$answer_dir" ] || return 1
+  got="$(roost_dialog_read "$pane" "$answer_dir" "$newest" "$requests" fingerprint)" || return 1
+  [ "${got%% *}" = "$fp" ]
 }
 
 # A window selects its single blocked pane. An explicit pane address

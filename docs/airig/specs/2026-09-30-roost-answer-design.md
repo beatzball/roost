@@ -312,12 +312,47 @@ hook ran. In the paired reply the second permission hook followed the
 first result by 0.12 s. These times describe the fixture's deliberately
 staggered replies. The observable distinction is the order of the hooks.
 
-A digest change by itself still allows a normal main-agent replacement.
-If another Claude request overlaps a subagent prompt, the pane has no
-fingerprint safe to answer. Roost returns unknown throughout that queue.
-A repeated report of one open request keeps the original fingerprint.
-Version 2.1.358 displayed `Do you want to proceed?` with the footer
-`tab to amend · esc to cancel` on these Bash prompts.
+The first implementation treated overlapping main and child requests as
+unknown until the queue cleared. A third call showed why arrival order
+cannot identify the prompt. The main agent got a result and asked again
+while Claude still showed the child at position 2 of 3. The hooks ran in
+this order: main request, child request, main result, third request, child
+result, third result. The old reader returned the third command for the
+second box. The current reader compares all open requests with that box.
+A repeated report by one actor keeps the original fingerprint.
+
+#### Reading the box, 2026-12-27, Claude Code 2.1.358
+
+I captured the raw rows with tmux 3.6 at 200 × 50. The last solid horizontal
+rule above the footer separated the box from the transcript and pending
+calls. A sidebar sometimes put a vertical rule after every row. The
+permission box ended with a blank row and `tab to amend · esc to cancel`.
+With a background agent it could insert a stop-agents shortcut between
+those actions. The focused first choice was `1. Yes`, the last was
+`No`, and the intervening Yes choices depended on the tool.
+
+- Bash showed `Bash command`, a description, the command between dashed
+  rules, then `Do you want to proceed?`. A short command had one leading
+  column. The 275-character command occupied two rows. Each began with
+  ` │ `. Removing that border and joining the rest preserved the space
+  at the wrap. The 2,885-character command used 16 rows. At 75 × 18
+  Claude hid the top of the box. At 30 × 3 only a choice, a hidden-lines
+  count and the footer fit. Restoring the window restored the same request.
+  For 6,305 characters Claude withheld the value entirely.
+- Edit showed `Edit file`, the relative file name, the diff and
+  `Do you want to make this edit to FILE?`. Write showed `Create file`,
+  the name, the proposed lines and `Do you want to create FILE?`.
+  Two open changes to the same visible file are ambiguous.
+- A single-select question showed `Ask · Color`, a blank line, the
+  question, numbered labels with descriptions indented underneath, then
+  `Type something else`. Its footer was
+  `↑/↓ to navigate · enter to select · esc to cancel`. Option 2 sent
+  Green to the loopback server.
+
+The live fixture reads each box through the public verb and checks the
+tool result. It also runs two serial calls from one background agent.
+A clipped frame, an unmeasured layout or multiple matching requests
+returns unknown. A later read can use the same private request again.
 
 ### Found on the way, outside this issue
 

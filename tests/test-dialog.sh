@@ -23,10 +23,34 @@ export HOME="$CANARY/home" XDG_CONFIG_HOME="$CANARY/xdg-config" \
 export ROOST_RECORD_DIR="$sdir/records"
 export ROOST_EVENTS=""
 trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$sdir"' EXIT
-tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 'exec /bin/sh'
+# Use a process that redraws a whole screen on demand. No shell prompt
+# follows the footer, and the transcript can quote any number of requests.
+cat > "$sdir/screen" <<'SH'
+#!/bin/sh
+while read -r line; do
+  printf '\033[2J\033[H'
+  cat "$(dirname "$0")/visible"
+done
+SH
+chmod +x "$sdir/screen"
+tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 "exec $sdir/screen"
 pane="$(tmux -S "$s" display -p '#{pane_id}')"
-marks='printf "Do you want to proceed?\nEnter to select · Esc to cancel\n"'
-tmux -S "$s" send-keys -t "$pane" "$marks" Enter
+paint() {
+  cat > "$sdir/visible"
+  tmux -S "$s" send-keys -t "$pane" Enter
+  sleep 0.08
+}
+bash_box() {
+  python3 - "$1" <<'PY' | paint
+import sys, textwrap
+cmd = sys.argv[1]
+print("─"*200, " Bash command", " Run shell command", "", "╌"*200, sep="\n")
+wrap = textwrap.wrap(cmd, width=188)
+for i,w in enumerate(wrap):
+    print((" " if len(wrap)==1 else " │ " if not i else " │ ")+w)
+print("╌"*200,""," Do you want to proceed?"," ❯ 1. Yes","   2. Yes, and always allow access to this project","   3. No",""," tab to amend · esc to cancel",sep="\n")
+PY
+}
 tmux -S "$s" new-window -d -t main
 export ROOST_SOCKET="$s"
 unset TMUX TMUX_PANE
@@ -63,6 +87,7 @@ for ((i=0; i<100; i++)); do
 done
 pr '{"tool_name":"Bash","tool_input":{"command":"second live"}}' 8>&-
 winner="$(pdialog)"
+bash_box "second live"
 assert_contains "$(opt @roost-blocked-on)" "second live" "the later hook published its own description"
 dialog > "$sdir/winner"
 exec 8>&-
@@ -73,6 +98,7 @@ assert_eq "$(dialog)" "$(cat "$sdir/winner")" "late writer cannot remove the new
 assert_eq "$(find "$dir" -name 'dialog.*' | wc -l | tr -d ' ')" 1 "obsolete writer removes its own copy"
 reset
 pr "$first"
+bash_box "$(printf '%05000d' 0 | tr 0 x)"
 file="$(request)"
 dialog > "$sdir/out"
 assert_eq "$?" 0 "read the live request"
@@ -88,10 +114,25 @@ pr "$first"
 assert_eq "$(request)" "$file" "duplicate kept the fingerprint"
 assert_eq "$(dialog)" "$(cat "$sdir/out")" "duplicate kept the request"
 assert_eq "$(find "$dir" -name 'dialog.*' | wc -l | tr -d ' ')" 1 "no extra secret copy after a duplicate"
-pr '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}],"multiSelect":false}]}}'
-gone "replacement removes the old request"
+pr '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"Choice","options":[{"label":"A"},{"label":"B"}],"multiSelect":false}]}}'
+paint <<'SCREEN'
+────────────────────────────────────────────────────────────────
+  Ask · Choice
+
+  Which?
+  ❯ 1. A
+    2. B
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+SCREEN
 dialog | python3 -c 'import json,sys; d=json.load(sys.stdin); q=d["tool_input"]["questions"][0]; assert d["kind"]=="question" and q["question"]=="Which?" and q["options"][1]["label"]=="B"'
 assert_true $? "immediate replacement has its own question and options"
+sed 's/2. B/2. Wrong/' "$sdir/visible" > "$sdir/changed"
+cp "$sdir/visible" "$sdir/question"
+paint < "$sdir/changed"
+unknown "wrong question option"
+paint < "$sdir/question"
 real="$(pdialog)"
 tmux -S "$s" set -p -t "$pane" @roost-dialog "${real% *} 00000000"
 unknown "wrong digest reveals nothing"
@@ -140,27 +181,43 @@ gone "transcript recovery removes the declined request"
 reset
 printf '%s' '{"tool_name":"Bash","tool_input":{"command":"mkdir build"}}' |
   env TMUX="$s,0,0" TMUX_PANE="$pane" "$CODEX" PermissionRequest
-dialog | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["harness"]=="codex" and d["tool_input"]["command"]=="mkdir build"'
-assert_true $? "Codex keeps the command"
+unknown "unmeasured Codex prompt"
 reset
 python3 -c 'import json; print(json.dumps({"tool_name":"Write","tool_input":{"content":"y"*270000,"file_path":"/tmp/test"}}))' | hook blocked --permission-request-hook
-dialog | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["complete"] is False and d["tool_input"] is None'
-assert_true $? "over the limit, never present a prefix as complete"
+unknown "an omitted input cannot identify the visible file"
 reset
 ROOST_RECORD_DIR="$tr_path" pr "$first" 2>"$sdir/err"
 assert_eq "$(pstate)|$(cat "$sdir/err")" "blocked|" "storage failure leaves the badge and no error text"
 assert_contains "$(pdialog)" " claude permission " "storage failure still records the fingerprint"
 unknown "storage failure leaves the request unknown"
 reset
-child='{"tool_name":"Bash","agent_id":"agent-x","agent_type":"general-purpose","tool_input":{"command":"child"}}'
-for order in child main; do
-  if [ "$order" = child ]; then pr "$child"; pr "$first"; else pr "$first"; pr "$child"; fi
-  unknown "Claude queue ($order first) cannot identify the prompt"
-  pr "$first"
-  unknown "a duplicate cannot resolve the queue"
-  reset
-done
-pr "$first"
+main='{"tool_name":"Bash","tool_input":{"command":"mkdir main"}}'
+child='{"tool_name":"Bash","agent_id":"agent-x","tool_input":{"command":"mkdir child"}}'
+third='{"tool_name":"Bash","tool_input":{"command":"mkdir third"}}'
+pr "$main"
+pr "$child"
+pr "$third"
+bash_box "mkdir child"
+dialog | python3 -c 'import json,sys; assert json.load(sys.stdin)["tool_input"]["command"]=="mkdir child"'
+assert_true $? "a third hook cannot hide the visible child"
+pr '{"tool_name":"Bash","agent_id":"agent-y","tool_input":{"command":"mkdir child"}}'
+unknown "two actors with the same visible command are ambiguous"
+paint <<'SCREEN'
+Document quotes Do you want to proceed? tab to amend · esc to cancel
+SCREEN
+unknown "a paragraph about approval has no permission rows"
+bash_box "mkdir third"
+dialog | python3 -c 'import json,sys; assert json.load(sys.stdin)["tool_input"]["command"]=="mkdir third"'
+assert_true $? "a screen change needs no new hook"
+reset
+pr "$main"
+bash_box "mkdir main"
+tmux -S "$s" resize-window -t "$pane" -x 30 -y 3
+unknown "a clipped permission box hides the request"
+tmux -S "$s" resize-window -t "$pane" -x 200 -y 50
+bash_box "mkdir main"
+dialog > /dev/null
+assert_eq "$?" 0 "the full box returns without another hook"
 tmux -S "$s" split-window -d -t "$pane" 'exec sleep 600'
 address="$(tmux -S "$s" display -p -t "$pane" '#{session_name}:#{window_index}')"
 "$ROOST" dialog --json "$address.1" > "$sdir/sibling" 2>/dev/null
@@ -169,17 +226,14 @@ assert_eq "$?|$(wc -c < "$sdir/sibling" | tr -d ' ')" "6|0" "an idle sibling rev
 assert_eq "$?" 0 "a zero-padded pane resolves to its real ID"
 "$ROOST" dialog --json "$address.0" >/dev/null
 assert_eq "$?" 0 "an explicit blocked pane succeeds"
-tmux -S "$s" send-keys -t "$pane" 'printf "\033[2J\033[Hfixture running\n"' Enter
-for ((i=0; i<100; i++)); do
-  tmux -S "$s" capture-pane -p -t "$pane" | grep -q '^fixture running' && break
-  sleep 0.02
-done
+paint <<< "fixture running"
 file="$(request)"
 unknown "local approval removed the permission markers"
-gone "a closed permission request is retired"
+[ -f "$file" ]; assert_true $? "screen loss alone is not a close event"
 reset
+gone "the tool result retires the request"
 pr "$first"
-tmux -S "$s" send-keys -t "$pane" "$marks" Enter
+bash_box "$(printf '%05000d' 0 | tr 0 x)"
 sleep 0.2
 file="$(request)"
 "$ROOST" forget "$pane" >/dev/null

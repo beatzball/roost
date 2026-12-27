@@ -905,7 +905,43 @@ roost_record_drop_dialog() (
 # The clear branch prints this pair before unsetting @roost-dialog. An
 # if-shell that refused the clear prints nothing, so keeps the request too.
 roost_record_dialog_cleared() {
-  case "$2" in
-    *" "*) roost_record_drop_dialog "${2%% *}" "$1" "${2#* }" ;;
-  esac
+  local rest="${2#* }" item
+  [ "$rest" != "$2" ] || return 0
+  while [ -n "$rest" ]; do
+    item="${rest%%|*}"
+    [ -z "$item" ] || roost_record_drop_dialog "${2%% *}" "$1" "$item"
+    case "$rest" in *'|'*) rest="${rest#*|}" ;; *) break ;; esac
+  done
+}
+
+# PostToolUse is proof about one tool, not every permission on this pane.
+# Return 0 to keep blocked while another tool owns a request. Only fixed
+# words, numbers and hex checked below can reach the tmux command string.
+roost_record_tool_finished() {
+  local sock="$1" pane="$2" snapshot="$3" tag="$4" row scan kept="" found="" last="" readback cond
+  local before="${snapshot#* }"
+  . "${BASH_SOURCE[0]%/*}/roost-answer.sh"
+  scan="$before"
+  while [ -n "$scan" ]; do
+    row="${scan%%|*}"
+    [ "$row" != "$scan" ] || return 0
+    scan="${scan#*|}"
+    roost_answer_dialog_parse "${row% *}" || return 0
+    [[ "${row##* }" != *[!0123456789abcdef]* ]] || return 0
+    if [ "${row##* }" = "$tag" ] || [ "${row%% *}" = "$tag" ]; then
+      found="${row% *}"
+    else
+      kept="$kept$row|"
+      last="${row% *}"
+    fi
+  done
+  [ -n "$found" ] || return 0
+  # One remaining result follows the regular clear path. A concurrent
+  # permission stamp invalidates this snapshot and keeps its own record.
+  [ -n "$kept" ] || return 1
+  cond="#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-dialogs},$before}}"
+  readback="$(tmux -S "$sock" if-shell -F -t "$pane" "$cond" \
+    "set-option -p -t $pane @roost-dialogs '$kept' ; set-option -p -t $pane @roost-dialog '$last' ; set-option -pu -t $pane @roost-answered ; display-message -p retired" "" 2>/dev/null || true)"
+  [ "$readback" != retired ] || roost_record_drop_dialog "${snapshot%% *}" "$pane" "$found"
+  return 0
 }

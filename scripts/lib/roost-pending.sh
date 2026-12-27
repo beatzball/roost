@@ -682,7 +682,7 @@ roost_pending__one() {
   clear=()
   for o in $ROOST_RESUME_CLEAR; do clear+=(set-option -pu -t "$pane" "$o" ';'); done
   local old_dialog
-  old_dialog="$(t display -p -t "$pane" '#{start_time}-#{pid} #{@roost-dialog}' 2>/dev/null || true)"
+  old_dialog="$(t display -p -t "$pane" '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' 2>/dev/null || true)"
   t "${clear[@]}" display -p -t "$pane" '' >/dev/null 2>&1 || true
   if [ -n "${old_dialog#* }" ]; then
     . "$ROOST_HOME/scripts/lib/roost-record.sh"

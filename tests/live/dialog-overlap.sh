@@ -20,6 +20,10 @@ echo '{"theme":"dark"}' > "$CLAUDE_CONFIG_DIR/settings.json"
 unset CLAUDE_CONFIG_DIR
 echo '{"hasCompletedOnboarding":true,"theme":"dark"}' > "$HOME/.claude.json"
 claude --version
+if [ "${1:-}" = smoke ]; then
+  bash "$here/tests/live/answer-smoke.sh"
+  exit $?
+fi
 # Run the smoke fixture in a subshell so its EXIT guard runs before ours.
 (
   set +e
@@ -30,69 +34,120 @@ claude --version
   visible() {
     screen "$PANE" | grep -Eq "^ +mkdir probe-$1 *$"
   }
+  # Read through the shipped verb. A match has to carry the same
+  # command, including for the child (which has no answer key map).
+  check_command() {
+    local target="$1" name="$2" command="$3" fp
+    fp="$(R dialog --json "$target" 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if d["complete"] and d["tool_input"]["command"] == "mkdir probe-" + sys.argv[1]:
+    print(d["fingerprint"])' "$command" 2>/dev/null)"
+    if [ -n "$fp" ]; then ok "$name: visible $command is the request"; else no "$name: cannot identify $command"; fi
+  }
+
   verify() {
-    local name="$1" first="$2" second="$3" sequence
+    local name="$1" order="$2" mode="$3" word seq i key result keylog
+    shift 3
     start "$name"
     : > "$D/order"
-    ask "$PANE" "ROOST-SMOKE-$4-$first"
-    wait_screen "$PANE" 'Do you want to' 30 || { dump "$PANE"; die "$name: no dialog"; }
-    sleep 3
-    grep 'probe-' "$D/order"
-    visible "$first" || { dump "$PANE"; die "$name: $first was not first"; }
-    echo "$name: visible $first"
-    # A negative control before the fix: the newer hook can describe a
-    # different command from the one to which tmux would deliver this 1.
-    if [ "$4" = TEAM ]; then
-      grep -q "PermissionRequest .* probe-$second" "$D/order" || die "$name: no overlap"
-      R dialog --json "$PANE" > "$D/doc" 2>/dev/null
-      if [ "$?" != 6 ] || [ -s "$D/doc" ]; then
-        no "$name: returned a request for a queue"
-      else
-        ok "$name: queue unknown"
-      fi
-    else
-      grep -q "PermissionRequest .* probe-$second" "$D/order" && die "$name: new overlap"
-      R dialog --json "$PANE" | python3 -c 'import json,sys; assert json.load(sys.stdin)["tool_input"]["command"]=="mkdir probe-first"' &&
-        ok "serialized calls: first request readable" || no "first request unavailable"
-    fi
-    X send-keys -t "$PANE" 1
-    wait_screen "$PANE" "^ +mkdir probe-$second *$" 20 || { dump "$PANE"; die "$name: missing second prompt"; }
-    for i in {1..100}; do
-      [ -d "$PROJ/probe-$first" ] && break
-      sleep 0.1
+    ask "$PANE" "ROOST-SMOKE-$mode-$order"
+    for word in "$@"; do
+      wait_screen "$PANE" "^ +mkdir probe-$word *$" 25 || { dump "$PANE"; die "$name: missing $word"; }
+      # Leave time for both hooks. The measured order below, rather than
+      # this delay, decides whether an actual overlap was observed.
+      sleep 3
+      visible "$word" || { dump "$PANE"; die "$name: prompt changed"; }
+      echo "$name: visible $word"
+      screen "$PANE" | tail -18 | grep -E 'Bash command|mkdir probe-'
+      screen "$PANE" | grep -E '^[[:space:]]*(Do you want to|.*esc to cancel|[[:digit:]]+ of [[:digit:]])' | cut -c1-92
+      grep 'probe-' "$D/order"
+      check_command "$PANE" "$name" "$word"
+      # Never answer an unchecked command. Only these fixture mkdirs exist.
+      X send-keys -t "$PANE" 1
+      for i in {1..150}; do
+        [ -d "$PROJ/probe-$word" ] && grep -q "PostToolUse .* probe-$word" "$D/order" && break
+        sleep 0.1
+      done
+      [ -d "$PROJ/probe-$word" ] || die "$name: wrong key destination"
     done
-    [ -d "$PROJ/probe-$first" ] && [ ! -d "$PROJ/probe-$second" ] || die "$name: wrong key destination"
-    echo "$name: after one approval, visible $second"
-    sleep 1
-    if [ "$4" = TEAM ]; then
-      R dialog --json "$PANE" > "$D/doc" 2>/dev/null
-      [ "$?" = 6 ] && [ ! -s "$D/doc" ] && ok "$name: no hook for next in queue" ||
-        no "$name: queue changed without a new request"
-    fi
-    if [ "$4" = PAIR ]; then
-      R dialog --json "$PANE" | python3 -c 'import json,sys; assert json.load(sys.stdin)["tool_input"]["command"]=="mkdir probe-second"' &&
-        ok "serialized calls: second request readable" || no "second request unavailable"
-    fi
-    X send-keys -t "$PANE" 1
-    for i in {1..100}; do
-      [ -d "$PROJ/probe-$second" ] && grep -q "PostToolUse .* probe-$second" "$D/order" && break
-      sleep 0.1
-    done
-    grep 'probe-' "$D/order"
-    sequence="$(awk '/probe-/ {print $2, $NF}' "$D/order" | tr '\n' ' ')"
-    if [ "$4" = TEAM ]; then
-      expected="PermissionRequest probe-$first PermissionRequest probe-$second PostToolUse probe-$first PostToolUse probe-$second "
-    else
-      expected="PermissionRequest probe-$first PostToolUse probe-$first PermissionRequest probe-$second PostToolUse probe-$second "
-    fi
-    [ "$sequence" = "$expected" ] || die "$name: unexpected hook order"
+    seq="$(awk '/probe-/ {print $2, $NF}' "$D/order" | tr '\n' ' ')"
+    case "$order" in
+      third) expected="PermissionRequest probe-main PermissionRequest probe-child PostToolUse probe-main PermissionRequest probe-third PostToolUse probe-child PostToolUse probe-third " ;;
+      main|child) expected="PermissionRequest probe-$1 PermissionRequest probe-$2 PostToolUse probe-$1 PostToolUse probe-$2 " ;;
+      *) expected="PermissionRequest probe-first PostToolUse probe-first PermissionRequest probe-second PostToolUse probe-second " ;;
+    esac
+    [ "$seq" = "$expected" ] || die "$name: unexpected order: $seq"
     X kill-window -t "$PANE"
-    rmdir "$PROJ/probe-$first" "$PROJ/probe-$second" || die "missing probe directory"
-    ok "$name: permission order and both tool results"
+    for word in "$@"; do rmdir "$PROJ/probe-$word" || die "$name: missing result"; done
+    ok "$name: hook order and key destinations"
   }
-  verify paired first second PAIR
-  verify background child main TEAM
-  verify foreground main child TEAM
+  # Reproduce M10 on each version, then exercise the public key path.
+  boxes() {
+    local word expect choice rc i
+    echo "alpha" > "$PROJ/answer-smoke-edit.txt"
+    for word in BASH WRAP LONG EDIT WRITE ASK; do
+      start "$word"
+      if [ "$word" = EDIT ]; then
+        ask "$PANE" "ROOST-SMOKE-READ-r1"
+        wait_state "$PANE" done 30 || die "Edit needs the first read"
+      fi
+      : > "$D/api.log"
+      ask "$PANE" "ROOST-SMOKE-$word-a1"
+      wait_screen "$PANE" 'Do you want to|enter to select' 30 || { dump "$PANE"; die "$word: prompt missing"; }
+      sleep 1
+      if [ "$word" = LONG ]; then
+        X resize-window -t "$PANE" -x 75 -y 18
+        sleep 1
+        R dialog --json "$PANE" > "$D/doc" 2>/dev/null
+        [ "$?" = 6 ] && [ ! -s "$D/doc" ] && ok "clipped box unknown" || no "clipped request exposed"
+        X resize-window -t "$PANE" -x 200 -y 50
+        sleep 1
+      fi
+      R dialog --json "$PANE" > "$D/doc" 2>"$D/reason"
+      expect="$(python3 - "$D/doc" "$word" "$(cd -P "$PROJ" && pwd)" <<'BOX'
+import json, sys
+d = json.load(open(sys.argv[1]))
+word, project = sys.argv[2:]
+inp = d["tool_input"]
+if word == "BASH":
+    assert inp["command"] == "mkdir answer-smoke-a1"
+elif word in ("WRAP", "LONG"):
+    assert inp["command"] == "mkdir " + " ".join("part-%03d" % i for i in range(30 if word=="WRAP" else 320))
+elif word in ("EDIT", "WRITE"):
+    assert inp["file_path"] == project + ("/answer-smoke-edit.txt" if word=="EDIT" else "/probe-write.txt")
+else:
+    q, = inp["questions"]
+    assert q["question"] == "Which color do you want?" and [o["label"] for o in q["options"]] == ["Red","Green","Blue"]
+assert d["complete"]
+print(d["fingerprint"])
+BOX
+)" || { no "$word: dialog unavailable"; dump "$PANE"; X kill-window -t "$PANE"; continue; }
+      ok "$word: public request"
+      choice=(--approve)
+      [ "$word" != ASK ] || choice=(--option 2)
+      A --expect "$expect" "$PANE" "${choice[@]}" >/dev/null 2>"$D/error"
+      rc=$?
+      [ "$rc" = 0 ] && ok "$word: answer accepted" || { no "$word: answer $rc"; dump "$PANE"; }
+      # Edit has a completed Read in its history. Require the current
+      # tool result, not the preceding turn's "SMOKE DONE" on screen.
+      for i in {1..200}; do
+        grep -q '^RESULT ' "$D/api.log" && break
+        sleep 0.1
+      done
+      grep -q '^RESULT ' "$D/api.log" && ok "$word: tool result" || { no "$word: no result"; dump "$PANE"; }
+      if [ "$word" = ASK ]; then
+        grep '^RESULT ' "$D/api.log" | grep -q Green && ok 'Claude returned option 2' || no 'missing option 2'
+      fi
+      X kill-window -t "$PANE"
+    done
+  }
+  boxes
+  verify triple third TEAM main child third
+  verify paired first PAIR first second
+  verify background child TEAM child main
+  verify foreground main TEAM main child
+  verify serialized serial TEAM first second
   printf '%d passed, %d failed\n' "$pass" "$fail"
   exit "$fail"
 )

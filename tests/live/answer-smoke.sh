@@ -229,21 +229,29 @@ class H(http.server.BaseHTTPRequestHandler):
         for t in reversed(texts):
             if "TOOL_RESULT:" in t:
                 if order and "Async agent launched" in t:
+                    if order == "serial":
+                        break
                     time.sleep(1.2 if order == "child" else 0.05)
                     m = re.match(r"(MAIN)-(.*)", "MAIN-" + order)
+                    break
+                if order == "third" and any(b.get("input", {}).get("command") == "mkdir probe-main"
+                                            for j in msgs if j.get("role") == "assistant"
+                                            for b in j.get("content", []) if isinstance(b, dict)):
+                    order = "last"
+                    m = re.match(r"(MAIN)-(.*)", "MAIN-third")
                     break
                 say("RESULT " + " ".join(t.split())[:400])
                 blocks, what = [{"type": "text", "text": "SMOKE DONE"}], "final"
                 break
-            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
+            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT|WRITE|WRAP|LONG|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
             if found:
-                m = re.match(r"(BASH|ASK|READ|EDIT|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
+                m = re.match(r"(BASH|ASK|READ|EDIT|WRITE|WRAP|LONG|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
                 break
         if m:
             # tests/live/dialog-overlap.sh. Delay the fake response to
             # either agent, never its hook. The probe checks the actual
             # hook order and refuses a trial in which they did not overlap.
-            if m.group(1) == "PAIR":
+            if m.group(1) == "PAIR" or (m.group(1) == "CHILD" and order == "serial"):
                 blocks = [tool("Bash", {"command":"mkdir probe-" + x}) for x in ("first","second")]
                 stop, what = "tool_use", "pair"
             elif m.group(1) == "TEAM":
@@ -252,10 +260,19 @@ class H(http.server.BaseHTTPRequestHandler):
                                          "prompt":"ROOST-SMOKE-CHILD-one", "run_in_background":True})]
                 stop, what = "tool_use", "agent"
             elif m.group(1) in ("CHILD","MAIN"):
-                if m.group(1) == "CHILD" and order == "main":
+                if m.group(1) == "CHILD" and order in ("main", "third"):
                     time.sleep(1.5)
-                blocks = [tool("Bash", {"command":"mkdir probe-" + m.group(1).lower()})]
+                word = "third" if m.group(2) == "third" and order == "last" else m.group(1).lower()
+                blocks = [tool("Bash", {"command":"mkdir probe-" + word})]
                 stop, what = "tool_use", m.group(1)
+            elif m.group(1) in ("WRAP", "LONG"):
+                n = 30 if m.group(1) == "WRAP" else 320
+                cmd = "mkdir " + " ".join("part-%03d" % i for i in range(n))
+                blocks = [tool("Bash", {"command":cmd, "description":"Make test directories"})]
+                stop, what = "tool_use", "wrap"
+            elif m.group(1) == "WRITE" and "Write" in tools:
+                blocks = [tool("Write", {"file_path":PROJ + "/probe-write.txt", "content":"first line\nsecond line\n"})]
+                stop, what = "tool_use", "write"
             elif m.group(1) == "BASH" and "Bash" in tools:
                 blocks = [tool("Bash", {"command": "mkdir answer-smoke-" + m.group(2),
                                         "description": "Make the smoke directory"})]
@@ -421,7 +438,7 @@ rm -f "$PROJ/answer-smoke-edit.txt"
 printf '\n== a question ==\n'
 ask "$p" "ROOST-SMOKE-ASK-q1 please"
 wait_state "$p" blocked 60 || { dump "$p"; die "question: the pane never badged blocked"; }
-wait_screen "$p" 'Enter to select' 10 || { dump "$p"; die "question: no question on screen"; }
+wait_screen "$p" 'enter to select|Enter to select' 10 || { dump "$p"; die "question: no question on screen"; }
 [ "$(dialog "$p" kind)" = question ] && [ "$(dialog "$p" options)" = 3 ] \
   && ok "question: status --json says a question with 3 options is open" \
   || no "question: dialog.kind/options are '$(dialog "$p" kind)'/'$(dialog "$p" options)'"
