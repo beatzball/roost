@@ -29,6 +29,75 @@ fi
   set +e
   set -o pipefail
   . "$here/tests/live/answer-smoke.sh"
+  # bash tests/live/dialog-overlap.sh matrix 80x24 [repetitions]
+  # M13. Resize before the first request. Each trial starts a fresh TUI
+  # because a previous grant or denial can affect the next tool call.
+  matrix() {
+    local size="$1" word action trial fp i tag
+    local -a choice
+    case "$size" in
+      80x24|80x30|100x20|120x32|200x50) ;;
+      *) die "expected a measured M13 size" ;;
+    esac
+    for ((trial=1; trial<=${2:-5}; trial++)); do
+      for action in approve deny; do
+        for word in BASH WRAP LINES EDIT WRITE OVER ASK BORDER; do
+          tag="$size $trial $action $word"
+          # Only remove the specific outputs of the previous fixture.
+          rm -f "$PROJ/probe-write.txt"
+          rmdir "$PROJ/answer-smoke-a1" "$PROJ"/part-??? "$PROJ/apple" "$PROJ/berry" 2>/dev/null || true
+          start "$word"
+          X resize-window -t "$PANE" -x "${size%x*}" -y "${size#*x}"
+          if [ "$word" = EDIT ] || [ "$word" = OVER ]; then
+            echo alpha > "$PROJ/answer-smoke-edit.txt"
+            ask "$PANE" "ROOST-SMOKE-READ-r1"
+            wait_state "$PANE" "done" 30 || die "$tag: missing Read"
+          fi
+          : > "$D/api.log"
+          ask "$PANE" "ROOST-SMOKE-$word-a1"
+          wait_screen "$PANE" 'Do you want to|enter to select' 30 || { dump "$PANE"; die "$tag: prompt missing"; }
+          sleep .5
+          fp="$(R dialog --json "$PANE" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["complete"]
+print(d["fingerprint"])')" || { no "$tag: read"; dump "$PANE"; X kill-window -t "$PANE"; continue; }
+          choice=("--$action")
+          case "$action-$word" in approve-ASK|approve-BORDER) choice=(--option 2) ;; esac
+          if ! A --expect "$fp" "$PANE" "${choice[@]}" > "$D/out" 2>"$D/error"; then
+            no "$tag: answer"
+            cat "$D/error"
+            dump "$PANE"
+          elif [ "$action" = deny ]; then
+            ok "$tag"
+          else
+            for i in {1..200}; do
+              grep -q '^RESULT ' "$D/api.log" && break
+              sleep .1
+            done
+            case "$word" in
+              ASK|BORDER) grep -q '^RESULT .*Green' "$D/api.log" ;;
+              BASH) [ -d "$PROJ/answer-smoke-a1" ] ;;
+              WRAP) [ -d "$PROJ/part-029" ] ;;
+              LINES) [ -d "$PROJ/apple" ] && [ -d "$PROJ/berry" ] ;;
+              EDIT) grep -qx beta "$PROJ/answer-smoke-edit.txt" ;;
+              OVER) grep -qx 'updated text' "$PROJ/answer-smoke-edit.txt" ;;
+              WRITE) grep -qx 'second line' "$PROJ/probe-write.txt" ;;
+            esac && ok "$tag" || { no "$tag: result"; dump "$PANE"; }
+          fi
+          X kill-window -t "$PANE"
+        done
+      done
+    done
+  }
+  if [ "${1:-}" = matrix ]; then
+    # answer-smoke.sh shares its counters with ok, no and die.
+    pass=0
+    fail=0
+    matrix "$2" "${3:-5}"
+    printf '%d passed, %d failed\n' "$pass" "$fail"
+    exit "$fail"
+  fi
   # Claude lists both calls in the transcript. Only the command below
   # the last separator belongs to the prompt, so check the line by itself.
   visible() {

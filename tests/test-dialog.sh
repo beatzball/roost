@@ -12,6 +12,51 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 
+# M13. Replay the final box without the transcript or temporary project ID.
+python3 -B - "$HERE" <<'PY'
+import json
+import runpy
+import sys
+
+root = sys.argv[1]
+reader = runpy.run_path(root + "/scripts/lib/roost-dialog.py")
+visible, matches = reader["visible"], reader["matches"]
+with open(root + "/tests/live/claude-boxes.json", encoding="utf-8") as captures:
+    boxes = json.load(captures)
+assert len(boxes) == 45
+tools = dict(BASH="Bash", WRAP="Bash", LINES="Bash", EDIT="Edit", WRITE="Write",
+             OVER="Write", ASK="AskUserQuestion", BORDER="AskUserQuestion")
+for key, rows in boxes.items():
+    box = visible(rows)
+    assert box and box[0] == tools[key.split("-")[1]], key
+    assert not visible(rows[1:]) and not visible(rows[:-1]), key
+
+rows = boxes["80x24-WRAP"]
+request = {"tool_name": "Bash", "harness": "claude",
+           "tool_input": {"command": "mkdir " + " ".join("part-%03d" % i for i in range(30))}}
+assert matches(visible(rows), request)
+changed = [row.replace("part-015", "part-999") for row in rows]
+assert changed != rows and not matches(visible(changed), request)
+for key in ("80x24-BASH", "80x30-BASH"):
+    box = boxes[key]
+    prompt = box.index(" Do you want to proceed?")
+    for index in (3, prompt - 1):
+        # Deleting just one spacer, or adding one to the compact box,
+        # produces a hybrid that was never measured.
+        altered = box[:index] + (box[index+1:] if not box[index] else [""] + box[index:])
+        assert not visible(altered), (key, index)
+for key in ("80x24-WRAP", "100x20-WRAP", "80x30-WRAP", "120x32-WRAP", "200x50-WRAP"):
+    wrapped = boxes[key]
+    assert matches(visible(wrapped), request), key
+    for i, row in enumerate(wrapped):
+        if row.startswith(" │ "):
+            assert not matches(visible(wrapped[:i] + wrapped[i+1:]), request), (key, i)
+assert not matches(visible(rows + ["❯ quoted above"]), request)
+assert visible([rows[0], rows[1] + "  1 of 2"] + rows[2:]) == ("multiple_requests",)
+assert visible([rows[0], rows[1] + " · from the helper"] + rows[2:]) == ("subagent",)
+PY
+assert_true $? "M13: full and compact boxes, clipped rows and foreign titles"
+
 # Every home a hook or adapter could reach, at a canary nothing may write to
 # (the shape of tests/test-install.sh). Only the test record root is writable by the hook.
 sdir="$(mktemp -d /tmp/amx.XXXX)"; s="$sdir/roost"

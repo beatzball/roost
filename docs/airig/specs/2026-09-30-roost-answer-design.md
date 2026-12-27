@@ -1035,3 +1035,38 @@ Two byte-identical hooks in a turn count twice because Codex cannot name
 the call. A redraw preserving all the compared facts or a change after
 tmux queues the key can still race dispatch. Tmux cannot make a PTY
 write conditional on a TUI's internal request object.
+
+## M13 — Claude Code at opening size, 2026-12-27 (#408)
+
+Claude Code 2.1.358, private tmux sockets and the loopback API in
+`tests/live/answer-smoke.sh`. Each request opened at its final size.
+At 80 columns a short Bash request had no spacer at 24, 25, 26 or 27
+rows and both spacers at 28, 29 and 30. Opening tall and shrinking can
+keep the original spacing. The reader checks the two dividers together
+and compares the whole command between them to the one open request.
+
+| Opening size | Bash short, wrapped and multiline, Edit, Create, Overwrite | Short and long question |
+| --- | --- | --- |
+| 80×24, 100×20 | Neither spacer | Blank row below the header |
+| 80×30, 120×32, 200×50 | Blank above the first dashed rule and below the second | Blank row below the header |
+
+All 40 boxes fit, including the 30-directory command and the two-line
+question at 80×24. `tests/live/claude-boxes.json` keeps the last box of
+each capture and the five extra boundary probes, with the temporary
+project ID replaced. The parent reader refused 15/45 captures, all
+permissions at 20, 24, 25, 26 and 27 rows. Replay them with
+`bash tests/test-dialog.sh`.
+
+Run `bash tests/live/dialog-overlap.sh matrix 80x24` once per size,
+substituting the opening size above. Each of five rounds reads each
+request twice in fresh windows, once for approval (option 2 for questions)
+and once for denial. The test checks the fingerprint at dispatch and
+looks for the approved effect in the scratch project or the API result.
+Across the five sizes all 200 approvals or option selections and all 200
+denials passed, five of five per request, size and action.
+
+`bash tests/live/answer-codex.sh` holds Codex startup until tmux sets
+the window size. Five runs of the 11 M12 cases at 80×24, 100×20 and
+200×50 gave 165/165 successful reads and answers. All fit. This includes
+the moved selection and the slow command with the approval still pending
+in the hook after the box disappears.

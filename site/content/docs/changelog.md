@@ -56,6 +56,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `roost dialog` and `roost answer` recognize Claude Code permission
+  prompts opened in small panes such as 80×24. The whole command must
+  still be visible (#408).
+
 - `roost answer` refuses a moved cursor, a resized pane or synchronized
   input at the key. `roost send --expect-session` also checks synchronization
   before pasting and submitting. Codex approval reads fully visible wrapped
