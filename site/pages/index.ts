@@ -1276,7 +1276,7 @@ export class SplashPage extends LitroPage {
                 class="hero-video"
                 width="1440"
                 height="736"
-                poster="/demo/flock-hero-poster.jpg"
+                poster="/demo/flock-poster.webp"
                 muted
                 loop
                 playsinline
@@ -1397,9 +1397,10 @@ export class SplashPage extends LitroPage {
              hidden waits are cut and the caption says so.
 
              Unlike the hero it never plays by itself. preload="none" and no
-             autoplay mean the poster is the only request until a click, so
-             this section costs a visitor who scrolls past it one JPEG. It has
-             no loop: a 52-second take watched on purpose should stop at the
+             autoplay mean the poster is the only request until a click, and
+             the poster is the hero's own file (the take ends on the same
+             frame), so this section costs a visitor who scrolls past it
+             nothing extra. It has no loop: a 52-second take watched on purpose should stop at the
              end, and the native controls appear once it has started. -->
         <section class="block shot">
           <div class="wrap">
@@ -1413,7 +1414,7 @@ export class SplashPage extends LitroPage {
                 class="full-video"
                 width="1440"
                 height="736"
-                poster="/demo/flock-full-poster.jpg"
+                poster="/demo/flock-poster.webp"
                 muted
                 playsinline
                 preload="none"

@@ -127,7 +127,7 @@ variable font.
 
 ## The landing-page hero is a recording of live agents
 
-`public/demo/flock-hero.{webm,mp4}` and its poster are fifteen seconds cut from
+`public/demo/flock-hero.{webm,mp4}` are fifteen seconds cut from
 a [vhs](https://github.com/charmbracelet/vhs) recording of a real review flock:
 Claude Code leads, and Claude on Sonnet, Codex and opencode review its plan in
 parallel roost windows. Rebuild it from the repository root:
@@ -135,8 +135,16 @@ parallel roost windows. Rebuild it from the repository root:
 ```sh
 ./demo/record.sh flock        # ~7 minutes of live agents -> demo/flock.mp4
 ./demo/cut-hero.sh --sheet    # one frame per second, to find the four moments
-./demo/cut-hero.sh            # -> site/public/demo/flock-hero.* and the poster
+./demo/cut-hero.sh            # -> site/public/demo/flock-hero.* and flock-poster.webp
 ```
+
+The poster, `public/demo/flock-poster.webp`, is the hero's last frame: the
+reviewed plan. Both recordings use it, because the full take ends on the same
+frame, so the homepage fetches one picture, not two copies of it. It is a WebP:
+113 KB at quality 75, against 191 KB for each JPEG it replaced.
+`./demo/cut-hero.sh --poster` rebuilds only the poster, from the committed
+`flock-hero.mp4`, and leaves the videos alone. It needs `cwebp`
+(`brew install webp`), because Homebrew's ffmpeg 9 cannot write WebP.
 
 Live agents never take the same time twice, so after a new take, pick the four
 cuts again from the contact sheet and update `SEGMENTS` in `demo/cut-hero.sh`.
@@ -145,21 +153,21 @@ hero can be rebuilt when roost's status line or switcher changes.
 
 ### The whole take is on the page too, click to play
 
-The same recording, uncut, is `public/demo/flock-full.{webm,mp4}` and its
-poster. Two blocks use it — the homepage below the fold, and Getting Started —
-and both point at the same three files, so shipping both costs one download and
+The same recording, uncut, is `public/demo/flock-full.{webm,mp4}`, shown with
+the hero's poster. Two blocks use it — the homepage below the fold, and Getting
+Started — and both point at the same files, so shipping both costs one download and
 only after a reader clicks. Nothing is fetched before that: `preload="none"`,
 no autoplay, poster only.
 
 ```sh
-./demo/encode-full.sh         # -> site/public/demo/flock-full.* and the poster
+./demo/encode-full.sh         # -> site/public/demo/flock-full.{webm,mp4}
 ```
 
 No segments to pick, so there is nothing to update after a new take — run it
 and commit. It uses the hero's own 1440-wide, 15 fps, crf 40 / crf 28 recipe,
 deliberately: two videos on one page encoded differently would show.
 
-Re-running it leaves the MP4 and the poster byte for byte identical and the
+Re-running it leaves the MP4 byte for byte identical and the
 **WebM changed** — same 867392 bytes, different bytes inside, because
 `libvpx-vp9 -row-mt` is not deterministic across runs. A dirty WebM after a
 re-run on an unchanged take is expected; `git checkout -- site/public/demo/`
