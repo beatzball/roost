@@ -1114,3 +1114,9 @@ Edit, Create and Overwrite (each at both lengths) gave 5/5 approvals and
 5/5 denials per case. That is 200 approvals and 200 denials. Approval also
 checked the actual directory or file contents, including the empty line
 in the here-document. The resize probes above are screen replays.
+
+At both 80×24 and 120×32 (`bash tests/live/dialog-overlap.sh rows 80x24 DIR`,
+`tests/live/claude-whitespace.json`), Claude Code 2.1.358 expanded tabs to
+eight-column stops, lost final spaces in the capture, kept a row for a
+spaces-only line and a final LF, carried one or five spaces across a soft
+wrap, and rejected CRLF before opening a dialog.

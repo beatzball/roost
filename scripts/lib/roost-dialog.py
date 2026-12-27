@@ -49,7 +49,11 @@ def command_matches(command, rows):
     # one logical line across several rows, even in the middle of a word.
     # Never let a spare or missing blank row stand in for a wrap.
     parts = iter(rows)
-    for remaining in command.split("\n"):
+    for line in command.split("\n"):
+        # M14. Claude expands tabs at eight-column stops from the start
+        # of the command text. tmux drops final spaces, including a whole
+        # line of them. Soft wraps carry the spaces onto the next row.
+        remaining = line.expandtabs(8).rstrip(" ")
         part = next(parts, None)
         if part is None:
             return False

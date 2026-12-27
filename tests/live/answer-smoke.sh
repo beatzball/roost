@@ -141,6 +141,9 @@ import json, os, sys, time
 raw = sys.stdin.buffer.read()
 d = json.loads(raw)
 inp = d.get("tool_input", {})
+if d.get("hook_event_name") == "PermissionRequest" and os.environ.get("SMOKE_WIDTH"):
+    with open(os.path.join(os.path.dirname(__file__), "command.json"), "w") as f:
+        json.dump(inp["command"], f)
 with open(os.path.join(os.path.dirname(__file__), "order"), "a") as out:
     print(time.monotonic_ns(), d.get("hook_event_name"),
           "child" if d.get("agent_id") else "main", inp.get("command", ""), file=out)
@@ -247,9 +250,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 say("RESULT " + " ".join(t.split())[:400])
                 blocks, what = [{"type": "text", "text": "SMOKE DONE"}], "final"
                 break
-            found = re.findall(r"ROOST-SMOKE-(BLANK|LEAD|HEREDOC|DESC|BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
+            found = re.findall(r"ROOST-SMOKE-(TABSTART|TABMID|TRAIL|SPACES|ENDLF|CRLF|SOFT|RUN|BLANK|LEAD|HEREDOC|DESC|BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
             if found:
-                m = re.match(r"(BLANK|LEAD|HEREDOC|DESC|BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
+                m = re.match(r"(TABSTART|TABMID|TRAIL|SPACES|ENDLF|CRLF|SOFT|RUN|BLANK|LEAD|HEREDOC|DESC|BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
                 break
         if m:
             # tests/live/dialog-overlap.sh. Delay the fake response to
@@ -277,6 +280,19 @@ class H(http.server.BaseHTTPRequestHandler):
                 cmd = "mkdir " + " ".join("part-%03d" % i for i in range(n))
                 blocks = [tool("Bash", {"command":cmd, "description":"Make test directories"})]
                 stop, what = "tool_use", "wrap"
+            elif m.group(1) in ("TABSTART", "TABMID", "TRAIL", "SPACES", "ENDLF", "CRLF", "SOFT", "RUN"):
+                # Put the break just beyond the body width at both sizes.
+                prefix = "mkdir " + "a" * (int(os.environ["SMOKE_WIDTH"]) - 10)
+                commands = {"TABSTART": "mkdir apple\n\tmkdir berry",
+                            "TABMID": "mkdir apple\nmkdir\tberry",
+                            "TRAIL": "mkdir apple  \nmkdir berry",
+                            "SPACES": "mkdir apple\n   \nmkdir berry",
+                            "ENDLF": "mkdir apple\n",
+                            "CRLF": "mkdir apple\r\nmkdir berry",
+                            "SOFT": prefix + " berry",
+                            "RUN": prefix + "     berry"}
+                blocks = [tool("Bash", {"command": commands[m.group(1)]})]
+                stop, what = "tool_use", m.group(1)
             elif m.group(1) == "LINES":
                 blocks = [tool("Bash", {"command":"mkdir apple\nmkdir berry"})]
                 stop, what = "tool_use", "lines"

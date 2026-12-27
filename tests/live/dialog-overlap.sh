@@ -11,7 +11,7 @@ export HOME="$scratch/home" CLAUDE_CONFIG_DIR="$scratch/home/.claude" CODEX_HOME
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_DATA_HOME="$scratch/data"
 export ROOST_LIVE_CLAUDE_DIR="$scratch/work" ROOST_RECORD_DIR="$scratch/records" ROOST_EVENTS=""
 export CLAUDE_SETTINGS="$scratch/settings.json" ROOST_NO_SHIM=1
-unset SMOKE_FILE PI_CODING_AGENT_DIR COPILOT_HOME TMUX TMUX_PANE ROOST_SOCKET ZDOTDIR NO_COLOR CLAUDECODE
+unset SMOKE_WIDTH SMOKE_FILE PI_CODING_AGENT_DIR COPILOT_HOME TMUX TMUX_PANE ROOST_SOCKET ZDOTDIR NO_COLOR CLAUDECODE
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
 export ANTHROPIC_AUTH_TOKEN=fixture CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 export ANTHROPIC_BASE_URL=http://127.0.0.1:1
@@ -31,6 +31,13 @@ fi
   # M14. bash tests/live/dialog-overlap.sh shapes 80x24 50 CAPTURE_DIR [capture]
   # Repeat with 90 for longer filenames. Capture mode also resizes
   # the two extreme sizes in both directions without answering the box.
+  # bash tests/live/dialog-overlap.sh rows 80x24 CAPTURE_DIR
+  # M14 whitespace probes. Capture the command the permission hook received
+  # too: the TUI can normalise a tool input before requesting permission.
+  if [ "${1:-}" = rows ]; then
+    [ -d "$3" ] || exit 1
+    export SMOKE_WIDTH="${2%x*}"
+  fi
   actions="approve deny"
   if [ "${1:-}" = shapes ]; then
     case "$3" in 50|90) ;; *) exit 1 ;; esac
@@ -50,6 +57,9 @@ fi
       words="EDIT WRITE OVER"
       [ "${#file}" = 50 ] && words="BLANK LEAD HEREDOC DESC $words"
     fi
+    if [ -n "${SMOKE_WIDTH:-}" ]; then
+      words="TABSTART TABMID TRAIL SPACES ENDLF CRLF SOFT RUN"
+    fi
     case "$size" in
       80x24|80x30|100x20|120x32|200x50) ;;
       *) die "expected a measured M13 size" ;;
@@ -64,6 +74,7 @@ fi
           if [ -n "${SMOKE_FILE:-}" ]; then
             rm -f "$PROJ/$file" "$PROJ/fruit"
           fi
+          [ -z "${SMOKE_WIDTH:-}" ] || rm -f "$D/command.json"
           start "$word"
           X resize-window -t "$PANE" -x "${size%x*}" -y "${size#*x}"
           if [ "$word" = EDIT ] || [ "$word" = OVER ]; then
@@ -73,8 +84,31 @@ fi
           fi
           : > "$D/api.log"
           ask "$PANE" "ROOST-SMOKE-$word-a1"
+          if [ "$word" = CRLF ]; then
+            wait_state "$PANE" done 30 || die "$tag: no validation result"
+            grep '^RESULT .*InputValidationError' "$D/api.log" > "$3/$size-$word.error" || die "$tag: expected input rejection"
+            [ ! -e "$D/command.json" ] || die "$tag: unexpected permission hook"
+            X kill-window -t "$PANE"
+            continue
+          fi
           wait_screen "$PANE" 'Do you want to|enter to select' 30 || { dump "$PANE"; die "$tag: prompt missing"; }
           sleep .5
+          if [ -n "${SMOKE_WIDTH:-}" ]; then
+            wait_state "$PANE" blocked 10 || die "$tag: missing hook"
+            screen "$PANE" > "$3/$size-$word" || die "$tag: capture"
+            cp "$D/command.json" "$3/$size-$word.json" || die "$tag: command"
+            if R dialog --json "$PANE" | python3 -c '
+import json, sys
+dialog = json.load(sys.stdin)
+assert dialog["complete"] and dialog["tool_input"]["command"] == json.load(open(sys.argv[1]))
+' "$D/command.json"; then
+              ok "$tag: read"
+            else
+              no "$tag: read"
+            fi
+            X kill-window -t "$PANE"
+            continue
+          fi
           if [ -n "${SMOKE_FILE:-}" ]; then
             screen "$PANE" > "$3/$size-$word-${#file}" || die "$tag: capture"
             if [ "$action" = capture ]; then
@@ -124,6 +158,12 @@ print(d["fingerprint"])')" || { no "$tag: read"; dump "$PANE"; X kill-window -t 
       done
     done
   }
+  if [ "${1:-}" = rows ]; then
+    actions=capture
+    matrix "$2" 1 "$3"
+    printf '%d passed, %d failed\n' "$pass" "$fail"
+    exit "$fail"
+  fi
   if [ "${1:-}" = shapes ]; then
     pass=0
     fail=0

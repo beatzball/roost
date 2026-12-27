@@ -101,10 +101,42 @@ for key, rows in shapes.items():
 # shell program. A soft wrap cannot replace a logical newline.
 rows = shapes["80x24-BLANK-50"]
 request = {"tool_name": "Bash", "harness": "claude", "tool_input": {}}
-for changed in ("mkdir applemkdir berry", "mkdir apple\nmkdir berry", "mkdir apple\n \nmkdir berry",
+for changed in ("mkdir applemkdir berry", "mkdir apple\nmkdir berry",
                 "mkdir apple\n\nmkdirberry", "mkdir apple\nmkdir\nberry"):
     request["tool_input"]["command"] = changed
     assert not matches(visible(rows), request), changed
+
+# The hook sees the original whitespace even where the terminal loses it.
+with open(root + "/tests/live/claude-whitespace.json", encoding="utf-8") as captured:
+    whitespace = json.load(captured)
+for size in ("80x24", "120x32"):
+    for word in ("TABSTART", "TABMID", "TRAIL", "SPACES", "ENDLF", "CRLF", "SOFT", "RUN"):
+        key = size + "-" + word
+        sample = whitespace[key]
+        if word == "CRLF":
+            # Claude rejected the tool input before the permission hook.
+            assert "InputValidationError" in sample["error"] and "rows" not in sample
+            continue
+        rows = sample["rows"]
+        command = sample["command"]
+        request["tool_input"]["command"] = command
+        assert matches(visible(rows), request), key
+        for i, row in enumerate(rows):
+            if row.startswith(" │"):
+                assert not matches(visible(rows[:i] + rows[i+1:]), request), (key, i)
+                assert not matches(visible(rows[:i] + [" │"] + rows[i:]), request), (key, i)
+                assert not matches(visible(rows[:i] + [row + "x"] + rows[i+1:]), request), (key, i)
+        # A tab has a measured stop. Neither a different indent nor an
+        # extra space within a command can be explained by capture-pane.
+        if word in ("TABSTART", "TABMID", "SOFT", "RUN"):
+            altered = [row.replace("  ", " ", 1) if row.startswith(" │ ") else row for row in rows]
+            assert altered != rows and not matches(visible(altered), request), key
+        if word in ("SOFT", "RUN"):
+            request["tool_input"]["command"] = command.replace(" berry", "berry")
+            assert not matches(visible(rows), request), key
+        if word == "TRAIL":
+            request["tool_input"]["command"] = command.replace("  \n", "\r\n")
+            assert not matches(visible(rows), request), key
 PY
 assert_true $? "M13 and M14: complete permission boxes, blank lines, wraps and resizes"
 
