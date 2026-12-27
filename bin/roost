@@ -3323,6 +3323,7 @@ JSON
           roost_target_require send
           input_bound=@roost-send-idle-timeout
           if [ -n "$input_wait" ]; then input_bound=--input-wait; fi
+          if [ "$input_state" = occupied ]; then evidence="still contains text"; fi
           echo "roost send: input box for '$raw' $evidence after ${input_timeout}s ($input_bound) — nothing was typed" >&2
           exit 6
         fi
@@ -3364,7 +3365,7 @@ JSON
     send_recheck() {
       [ "$force" = 0 ] || return 0
       [ "$guard_given" = 0 ] || [ -n "$expect_session" ] || return 0
-      local st on why="" scr
+      local st on why="" scr outside
       st="$(roost_target_tmux display-message -p -t "$tgt" '#{@agent_state}' 2>/dev/null || true)"
       if [ "$st" = blocked ] && { [ -n "$expect_session" ] || ! roost_unblock_pane "$tgt"; }; then
         on="$(roost_target_tmux display-message -p -t "$tgt" '#{@roost-blocked-on}' 2>/dev/null || true)"
@@ -3375,6 +3376,14 @@ JSON
       elif [ -z "$st" ]; then
         [ -n "$(type -t roost_adapter_trust_dialog)" ] || . "$ROOST_HOME/scripts/lib/roost-adapters.sh"
         scr="$(roost_target_tmux capture-pane -p -t "$tgt" 2>/dev/null || true)"
+        # Codex paints pasted lines at the same indentation as its choices.
+        # Only exempt the complete literal draft ending at the live cursor.
+        # Keep the rest of that same capture, including any actual dialog.
+        if [ "$1" = enter ] && [ "$session_reader" = 1 ] && [ "$GUARD_HARNESS" = codex ] \
+          && roost_adapter_trust_dialog "$scr"; then
+          outside="$(printf '%s\0%s' "$scr" "$msg" | send_editor_state --outside-draft)"
+          if [ -n "$outside" ] && [ "$outside" != unknown ]; then scr="$outside"; fi
+        fi
         if roost_adapter_trust_dialog "$scr"; then
           roost_trust_root "$tgt"
           why="shows a trust dialog for ${ROOST_TRUST_ROOT:-its folder}"
@@ -4057,9 +4066,16 @@ JSON
     # A collapsed paste can leave the footer unchanged. Look for the draft
     # in the composer before Enter, then for that editor to clear. Never
     # retry an uncertain key into a newly drawn editor or a dialog.
-    if [ "$session_reader" = 1 ] && [ "$(send_editor_state --after-paste)" != occupied ]; then
-      send_recheck enter
-      send_guard_unknown
+    draft_state="" receipt_start=""
+    if [ "$session_reader" = 1 ]; then
+      draft_state="$(send_editor_state --after-paste)"
+      # A scrolled draft or a final blank continuation can hide the text.
+      # Only a positively empty editor proves the paste missed the box.
+      if [ "$draft_state" = empty ]; then
+        send_recheck enter
+        send_guard_unknown
+      fi
+      receipt_start="$(send_editor_state --receipt "$guard_token" "$ROOST_SEND_GUARD_FORMAT")"
     fi
     send_recheck enter
     # Once Enter lands the text is in: cleanup must not clear it.
@@ -4068,10 +4084,16 @@ JSON
       # Give the TUI time to redraw without sending a second Enter. A new
       # footer, a hidden prompt or an unrelated screen change proves nothing.
       for sample in 1 2 3 4 5; do
-        if [ "$(send_editor_state)" = empty ]; then break; fi
+        if [ "$draft_state" = occupied ] && [ "$(send_editor_state)" = empty ]; then break; fi
+        if [ -n "$receipt_start" ] && [ "$(printf '%s' "$msg" | send_editor_state --receipt "$guard_token" "$ROOST_SEND_GUARD_FORMAT" "$receipt_start")" = matched ]; then
+          break
+        fi
         if [ "$sample" = 5 ]; then send_guard_unknown; fi
         sleep 0.15 2>/dev/null || true
       done
+      # A replacement editor can be empty too. Recheck the pinned pane stamp
+      # without requiring the previous resting turn or sending another key.
+      [ "$(roost_target_tmux display-message -pt "$tgt" "$ROOST_SEND_GUARD_FORMAT" 2>/dev/null)" = "$guard_token" ] || send_guard_unknown
     fi
 
     n="$retries"

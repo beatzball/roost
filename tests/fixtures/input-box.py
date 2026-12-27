@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Editor with an external draft control and a byte receipt."""
+from datetime import datetime
 import json
 import os
 import select
@@ -35,6 +36,8 @@ def draw():
             row += '\x1b[2mTry "create a util logging.py that…"\x1b[0m'
         screen = border + "\r\n" + row + "\r\n" + border
         cursor = "2;"
+    if visible and Path(path + ".scroll").exists():
+        screen = "scrolled composer"
     if Path(path + ".dialog").exists():
         screen = Path(__file__).with_name("trust-codex.txt").read_text().replace("\n", "\r\n")
     if Path(path + ".unknown").exists():
@@ -63,7 +66,8 @@ try:
                 end = carry.find(b"\x1b[201~")
                 if end < 0:
                     break
-                line += carry[6:end].decode().replace("\r", "\n")
+                if not Path(path + ".discard").exists():
+                    line += carry[6:end].decode().replace("\r", "\n")
                 carry = carry[end + 6:]
             elif carry[0] == 27 and len(carry) < 6:
                 break
@@ -76,6 +80,21 @@ try:
                         continue
                     with open(path, "a") as receipt:
                         receipt.write(json.dumps(line) + "\n")
+                    if Path(path + ".jsonl").exists():
+                        if harness == "claude":
+                            record = dict(type="user", sessionId="shared-session", message=dict(role="user", content=line.rstrip("\n")))
+                        else:
+                            record = dict(type="event_msg", payload=dict(type="item_completed", thread_id="shared-session",
+                                          item=dict(type="UserMessage", content=[dict(type="text", text=line.rstrip("\n"))])))
+                        record["timestamp"] = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
+                        if Path(path + ".ask").exists():
+                            Path(path + ".dialog").touch()
+                        if Path(path + ".foreign").exists():
+                            record["sessionId"] = "another-session"
+                        if Path(path + ".buffered").exists():
+                            record["timestamp"] = "2020-01-01T00:00:00.000Z"
+                        with open(path + ".jsonl", "a") as log:
+                            print(json.dumps(record), file=log)
                     if len(sys.argv) > 2:
                         # Optional real hooks let the receipts and turn records
                         # independently prove which prompt this fixture ran.

@@ -781,7 +781,16 @@ OpenCode and Copilot have no editor reader, so this check passes through
 on them. A trust prompt on an unbadged pane still stops a session send.
 
 Pass code as one quoted argument. LF and TAB need a bracketed paste. Other
-ASCII control bytes are refused. On tmux 3.7 and 3.8 roost checks
+ASCII control bytes are refused. Roost sends the tab byte to the terminal.
+In loopback tests Claude Code expanded a tab at the start of a line to
+four spaces, including on direct paste. Codex preserved it. Both agents
+trimmed the trailing line break in a three-line reply.
+
+In empty and occupied editors on tmux 3.6, roost recognized all six built-in
+Claude Code 2.1.358 palettes, plus Auto on a dark terminal. Codex 0.171.0
+kept the same editor hint across all 38 built-in syntax themes.
+
+On tmux 3.7 and 3.8 roost checks
 `bracket_paste_flag` in the action itself. A reported zero always refuses.
 On 3.4 through 3.6 the server cannot report this mode. Roost accepts a
 recognized empty Claude Code or Codex composer as evidence there. Both
@@ -791,10 +800,14 @@ menu. A different build could keep the same editor while turning brackets
 off. On those servers a multiline or tabbed message to any other harness
 exits `10` before typing.
 
-Session sends use at most one paste and one Enter. On the three supported
-editors, roost looks for the draft before Enter and the empty box afterwards.
-A draft that stays put, an unreadable result or a dialog after paste can
-leave text behind and give exit `8` with `delivery: maybe`. Inspect the
+Session sends use at most one paste and one Enter. A confirmed empty
+editor after paste stops Enter. A wrapped or scrolled draft can hide the
+text, so an unreadable draft can still get Enter. Roost confirms submission
+when a visible draft clears or the first new user record in
+the pinned Claude Code or Codex transcript matches the session and message.
+That fallback needs a local transcript with a known path before Enter. If neither
+check succeeds, exit `8` with `delivery: maybe` means the draft could still
+be in the editor or the agent could already have it. Inspect the
 target before retrying.
 
 `--input-wait S` sets the input wait for this call, from 0 through 3600

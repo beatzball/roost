@@ -162,7 +162,7 @@ delivery_cases() {
   wait_for visible 'Trust this'
   send --input-wait 0 "$target" hello
   check $? 3 none 'unbadged trust prompt'
-  launch late-trust ''
+  launch late-trust '' 1 copilot
   T set -g @roost-send-enter-delay 1
   ( send "$target" hello; echo $? > "$file.rc" ) & sender=$!
   wait_for test -s "$file.keys"
@@ -192,6 +192,60 @@ delivery_cases() {
   send "$target" single
   check $? 0 sent 'single line with brackets disabled'
   assert_eq "$(cat "$file")" '"single"' 'single line reached the same editor'
+  launch missed
+  : > "$file.discard"
+  send "$target" missed
+  check $? 8 maybe 'confirmed empty editor after paste'
+  assert_file_absent "$file" 'no Enter on a discarded paste'
+  assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e6d69737365641b5b3230317e' 'paste only'
+  launch question '' 1 claude
+  : > "$file.jsonl"
+  : > "$file.ask"
+  T set -p -t "$p" @roost-transcript-path "$file.jsonl"
+  send "$target" ask
+  check $? 0 sent 'a dialog hides the submitted editor with a matching receipt'
+  assert_eq "$(cat "$file")" '"ask"' 'no extra Enter into the open dialog'
+  assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" '1b5b3230307e61736b1b5b3230317e0d' 'no second key in the question'
+  launch quoted
+  send "$target" $'Trust this folder?\n1. Trust and continue'
+  check $? 0 sent 'quoted trust dialog in the composer'
+  launch timeout draft
+  "$root/bin/roost" send --input-wait 1 "$target" hello > "$work/out" 2>"$work/err"
+  assert_eq $? 6 "plain occupied timeout"
+  assert_eq "$(grep -c 'still contains text after 1s' "$work/err")" 1 'plain timeout wording'
+  for harness in codex claude; do
+    launch "receipt-$harness" '' 1 "$harness"
+    : > "$file.jsonl"
+    : > "$file.scroll"
+    T set -p -t "$p" @roost-transcript-path "$file.jsonl"
+    send "$target" $'one\ntwo\n'
+    check $? 0 sent "unreadable draft, fresh $harness receipt"
+    assert_eq "$(cat "$file")" '"one\ntwo\n"' "one $harness Enter"
+  done
+  launch no-proof
+  : > "$file.scroll"
+  T set -p -t "$p" @agent_state working
+  send "$target" uncertain
+  check $? 8 maybe 'empty after an unseen draft and a busy badge'
+  assert_eq "$(cat "$file")" '"uncertain"' 'one submission while uncertain'
+  for race in foreign buffered; do
+    launch "$race" '' 1 claude
+    : > "$file.jsonl"
+    : > "$file.scroll"
+    T set -p -t "$p" @roost-transcript-path "$file.jsonl"
+    : > "$file.$race"
+    send "$target" same
+    check $? 8 maybe "matching text in a $race record"
+    assert_eq "$(cat "$file")" '"same"' "one submission despite $race record"
+  done
+  launch stale
+  : > "$file.swallow"
+  printf '%s\n' '{"type":"user","sessionId":"shared-session","message":{"role":"user","content":"again"}}' > "$file.jsonl"
+  T set -p -t "$p" @roost-transcript-path "$file.jsonl"
+  : > "$file.scroll"
+  send "$target" again
+  check $? 8 maybe 'old identical receipt and unreadable draft'
+  assert_eq "$(tail -c 1 "$file.keys" | od -An -tx1 | tr -d ' ')" 0d 'one Enter despite unknown draft'
   launch tabs
   send "$target" $'one\ttwo'
   check $? 0 sent 'tab inside brackets'

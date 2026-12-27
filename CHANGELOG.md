@@ -13,9 +13,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
   paste and key, including jobs under a shell. `--expect-turn N` checks the
   recorded turn that ended, now exposed as `ended_turn` in `roost events`.
   Session sends wait for an empty Claude Code, Codex or Pi editor and
-  report uncertain delivery if the draft stays after Enter. LF and TAB
-  travel inside one paste, including in recognized empty Claude Code and
-  Codex editors on tmux 3.4 through 3.6. `--input-wait S`
+  check for a cleared draft or a matching new session record after Enter.
+  LF and TAB travel inside one paste, including in recognized empty Claude
+  Code and Codex editors on tmux 3.4 through 3.6. Claude Code expands a
+  leading tab to four spaces. `--input-wait S`
   bounds a draft wait. Either new session or input flag opts `--json` into
   delivery reporting on success and failure (#386).
 

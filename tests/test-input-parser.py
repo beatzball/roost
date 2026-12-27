@@ -55,6 +55,26 @@ for label, body, x, want in [
     print("  %s: claude snapshot %s (got %s)" % ("PASS" if got == want else "FAIL", label, got))
     failed += got != want
 
+queue = "Press up to edit queued messages"
+for label, color, body, want in [
+    ("queued suggestion", 244, "\x1b[7m\x1b[39mP\x1b[0;2m" + queue[1:], "empty"),
+    ("light queue", 245, "\x1b[7m\x1b[39mP\x1b[0m\x1b[38;5;240m" + queue[1:], "empty"),
+    ("light human queue at Home", 245, "\x1b[7mP\x1b[0m" + queue[1:], "occupied"),
+    ("typed queue words at Home", 244, "\x1b[7mP\x1b[0m" + queue[1:], "occupied"),
+    ("ANSI white empty", 37, "", "empty"),
+    ("ANSI white draft", 37, "human", "occupied"),
+    ("light empty", 245, "", "empty"),
+    ("light draft at Home", 245, "human", "occupied"),
+    ("unmeasured border", 246, "", "unknown"),
+]:
+    fg = "37" if color == 37 else f"38;5;{color}"
+    border = f"\x1b[{fg}m" + rule + "\x1b[0m"
+    output = f"%0|0|0|2|1|claude|claude||1|70|working\n{border}\n❯\u00a0{body}\n{border}\n".encode()
+    with patch.object(reader.subprocess, "run", return_value=CompletedProcess([], 0, output)):
+        got = reader.snapshot(["tmux", "-S", "unused"], "%0", session=True)
+    print("  %s: claude %s (got %s)" % ("PASS" if got == want else "FAIL", label, got))
+    failed += got != want
+
 # The captured 0.167.2 row includes a background before and after the hint.
 # Exercise capture decoding and normalization as well as classification.
 ghost = json.loads((Path(__file__).parent / "fixtures/codex-ghost.json").read_text())
