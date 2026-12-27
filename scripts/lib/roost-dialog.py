@@ -15,6 +15,12 @@ def rule(row, glyph):
     return len(row) >= 20 and row == glyph * len(row)
 
 
+def compact(text):
+    # With exactly one open main request, wrap points and explicit newlines
+    # need no disambiguation. Only the comparison loses whitespace.
+    return "".join(text.split())
+
+
 def numbered(rows, start, end, indent):
     """The focus row is the first. Return the labels with their continuation rows."""
     items = []
@@ -45,7 +51,7 @@ def permission(rows):
         return
     if any(not opt[0].startswith("Yes, ") for opt in choices[1:-1]):
         return
-    head = re.fullmatch(r" (Bash command|Edit file|Create file)( · from the .+ agent)?(?: +\d+ of \d+)?", rows[1])
+    head = re.fullmatch(r" (Bash command|Edit file|Create file|Overwrite file)", rows[1])
     if not head or rows[3] or not rule(rows[4], "╌"):
         return
     title, question = head[1], rows[prompt]
@@ -57,7 +63,8 @@ def permission(rows):
             command = body[0][1:]
         elif body[0].startswith(" │ ") and all(row.startswith(" │ ") for row in body):
             # Claude wraps before the space and carries that space to the
-            # next line. Only remove the border. Shell whitespace is data.
+            # next line. Only remove the border here. Preserve the original
+            # shell whitespace in the private request and public JSON.
             command = "".join(row[3:] for row in body)
         else:
             return
@@ -68,6 +75,8 @@ def permission(rows):
     name = rows[2][1:]
     if title == "Edit file" and question == " Do you want to make this edit to " + name + "?":
         return ("Edit", name)
+    if title == "Overwrite file" and question == " Do you want to overwrite " + name + "?":
+        return ("Write", name)
     if title == "Create file" and question == " Do you want to create " + name + "?":
         return ("Write", name)
 
@@ -77,14 +86,20 @@ def question(rows):
         return
     if rows[-2] or not rows[1].startswith("  Ask · ") or rows[2] or not rows[3].startswith("  "):
         return
-    opts = numbered(rows, 4, len(rows)-2, "  ")
+    end = 4
+    if rows[3].startswith("  │ "):
+        while end < len(rows) and rows[end].startswith("  │ "):
+            end += 1
+        text = "".join(row[4:] for row in rows[3:end])
+    else:
+        text = rows[3][2:]
+    opts = numbered(rows, end, len(rows)-2, "  ")
     if not 3 <= len(opts) <= 5 or opts[-1] != ["Type something else"]:
         return
-    return ("AskUserQuestion", rows[1][8:], rows[3][2:], opts[:-1])
+    return ("AskUserQuestion", rows[1][8:], text, opts[:-1])
 
 
-def visible():
-    rows = sys.stdin.buffer.read().decode("utf-8").rstrip().split("\n")
+def visible(rows):
     # A missing header, a partially redrawn pane and copy mode give no
     # evidence. Accept only the final box, never an earlier prompt above it.
     # At 200 columns the transcript sidebar can open partway through
@@ -96,6 +111,13 @@ def visible():
             return
         rows = [row[:width] for row in rows]
     rows = [row.rstrip(" ") for row in rows[start:]]
+    if len(rows) < 2:
+        return
+    # The header can expose a sibling even if one hook has yet to finish.
+    if re.search(r" +\d+ of \d+$", rows[1]):
+        return ("multiple_requests",)
+    if " · from the " in rows[1]:
+        return ("subagent",)
     return question(rows) or permission(rows)
 
 
@@ -105,7 +127,7 @@ def matches(box, request):
     tool, value = box[:2]
     inp = request["tool_input"]
     if tool == "Bash":
-        return inp.get("command") == value
+        return compact(inp["command"]) == compact(value)
     if tool in ("Write", "Edit"):
         path = inp["file_path"]
         if path == value:
@@ -116,10 +138,10 @@ def matches(box, request):
     if request["kind"] != "question":
         return False
     q, = inp["questions"]
-    if q["multiSelect"] is not False or q["question"] != box[2] or q["header"] != value:
+    if q["multiSelect"] is not False or compact(q["question"]) != compact(box[2]) or q["header"] != value:
         return False
     opts = [[o["label"]] + ([o["description"]] if o.get("description") else []) for o in q["options"]]
-    return opts == box[3]
+    return [compact("".join(o)) for o in opts] == [compact("".join(o)) for o in box[3]]
 
 
 def read(directory, record):
@@ -137,33 +159,50 @@ def read(directory, record):
     return data
 
 
+def refuse(reason, mode):
+    if mode == "json":
+        print(reason)
+    return 6
+
+
 def main(directory, latest, records, mode="json"):
-    box = visible()
+    # The pane is not an address for an individual agent. A local key
+    # can advance Claude's queue without any change to the hook records.
+    if records and (records.count("|") != 1 or not records.endswith("|")):
+        return refuse("multiple_requests", mode)
+    if records:
+        public, actor = records[:-1].rsplit(" ", 1)
+        if public != latest or not re.fullmatch("[a-f0-9]{64}", actor):
+            return 6
+    request = read(directory, latest)
+    # Before the explicit actor bit, only a main call received one of
+    # these measured key maps. Older unknown kinds cannot prove ownership.
+    if request.get("_subagent"):
+        return refuse("subagent", mode)
+    if request["kind"] not in ("permission", "question") or not request["complete"]:
+        return 6
+    rows = sys.stdin.buffer.read().decode("utf-8").rstrip().split("\n")
+    if mode == "closed":
+        # The input line sits between two rules. A cropped choices list,
+        # an empty pane and a redraw do not prove the key landed.
+        # A clipped box can be drawn below a previous input line.
+        # Require the lower rule to be the final nonblank row.
+        if (len(rows) >= 3 and rows[-2].startswith(("❯\xa0", "❯ "))
+                and rule(rows[-3], "─") and rule(rows[-1], "─")):
+            return 0
+    box = visible(rows)
     if not box:
         return 6
-    candidates = []
-    for entry in records.split("|"):
-        if not entry:
-            continue
-        public, actor = entry.rsplit(" ", 1)
-        if not re.fullmatch("[0-9a-f]{64}", actor):
-            return 6
-        candidates.append(public)
-    if not records:
-        candidates.append(latest)
-    if latest not in candidates:
+    if box[0] in ("subagent", "multiple_requests"):
+        return refuse(box[0], mode)
+    same = matches(box, request)
+    if mode == "closed":
+        return 6 if same else 0
+    if not same:
         return 6
-    winner = None
-    for record in candidates:
-        request = read(directory, record)
-        if matches(box, request):
-            if winner is not None:
-                return 6
-            winner = request
-    if not winner or not winner["complete"]:
-        return 6
-    winner.pop("_cwd", None)
-    print(winner["fingerprint"] if mode == "fingerprint" else json.dumps(winner, separators=(",", ":")))
+    request.pop("_cwd", None)
+    request.pop("_subagent", None)
+    print(request["fingerprint"] if mode == "fingerprint" else json.dumps(request, separators=(",", ":")))
     return 0
 
 

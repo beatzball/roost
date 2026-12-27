@@ -914,7 +914,7 @@ roost_resume__dup() {
 # @agent_since and @roost-turn-reserved are kept too: the badge's stamp, and a
 # turn number already promised to a `send` (roost-record.sh, line "the release
 # writes @roost-turn-reserved"), are not the old process's to take away.
-ROOST_RESUME_CLEAR="@roost-session @roost-cwd @roost-harness @roost-transcript-path @agent_state @roost-reply @roost-reply-turn @roost-transcript @roost-blocked-on @roost-stop-swallowed @roost-dialog @roost-dialogs @roost-answered @roost-answer-nonce @roost-background @roost-background-types @roost-background-session @roost-agent-job @roost-ask"
+ROOST_RESUME_CLEAR="@roost-session @roost-cwd @roost-harness @roost-transcript-path @agent_state @roost-reply @roost-reply-turn @roost-transcript @roost-blocked-on @roost-stop-swallowed @roost-dialog @roost-dialogs @roost-dialog-admissions @roost-answered @roost-answer-nonce @roost-background @roost-background-types @roost-background-session @roost-agent-job @roost-ask"
 
 # roost_resume__record_get FILE -> ROOST_RESUME_V, the first line of one
 # record file, cleaned; empty when it is missing or holds a control byte.

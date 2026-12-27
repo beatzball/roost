@@ -90,12 +90,14 @@ winner="$(pdialog)"
 bash_box "second live"
 assert_contains "$(opt @roost-blocked-on)" "second live" "the later hook published its own description"
 dialog > "$sdir/winner"
+assert_eq "$?" 6 "a paused admission leaves an incomplete inventory"
 exec 8>&-
 wait "$slow_pid"
 assert_contains "$(opt @roost-blocked-on)" "second live" "the losing hook cannot replace the description"
 assert_eq "$(pdialog)" "$winner" "earlier hook cannot replace the later fingerprint"
-assert_eq "$(dialog)" "$(cat "$sdir/winner")" "late writer cannot remove the new request"
-assert_eq "$(find "$dir" -name 'dialog.*' | wc -l | tr -d ' ')" 1 "obsolete writer removes its own copy"
+dialog > "$sdir/after"
+assert_eq "$?" 6 "both admitted requests still count after the late reader returns"
+assert_eq "$(find "$dir" -name 'dialog.*' | wc -l | tr -d ' ')" 2 "both live requests survive admission"
 reset
 pr "$first"
 bash_box "$(printf '%05000d' 0 | tr 0 x)"
@@ -114,6 +116,7 @@ pr "$first"
 assert_eq "$(request)" "$file" "duplicate kept the fingerprint"
 assert_eq "$(dialog)" "$(cat "$sdir/out")" "duplicate kept the request"
 assert_eq "$(find "$dir" -name 'dialog.*' | wc -l | tr -d ' ')" 1 "no extra secret copy after a duplicate"
+reset
 pr '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"Choice","options":[{"label":"A"},{"label":"B"}],"multiSelect":false}]}}'
 paint <<'SCREEN'
 ────────────────────────────────────────────────────────────────
@@ -198,19 +201,39 @@ pr "$main"
 pr "$child"
 pr "$third"
 bash_box "mkdir child"
-dialog | python3 -c 'import json,sys; assert json.load(sys.stdin)["tool_input"]["command"]=="mkdir child"'
-assert_true $? "a third hook cannot hide the visible child"
-pr '{"tool_name":"Bash","agent_id":"agent-y","tool_input":{"command":"mkdir child"}}'
-unknown "two actors with the same visible command are ambiguous"
+refused() {
+  local got reason="$1"
+  got="$(dialog)"
+  assert_eq "$?" 6 "$2"
+  assert_contains "$got" "\"reason\":\"$reason\"" "machine-readable $reason"
+  case "$got" in *tool_input*) assert_true 1 "no input on refusal" ;; *) assert_true 0 "no input on refusal" ;; esac
+}
+refused multiple_requests "a third hook cannot authorize the visible child"
 paint <<'SCREEN'
 Document quotes Do you want to proceed? tab to amend · esc to cancel
 SCREEN
-unknown "a paragraph about approval has no permission rows"
-bash_box "mkdir third"
-dialog | python3 -c 'import json,sys; assert json.load(sys.stdin)["tool_input"]["command"]=="mkdir third"'
-assert_true $? "a screen change needs no new hook"
+refused multiple_requests "no screen text overrides several open records"
+reset
+pr "$child"
+bash_box "mkdir child"
+refused subagent "a lone child has no board approval"
 reset
 pr "$main"
+pr '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?"}]}}'
+file="$(request)"
+hook working --tool-hook <<< '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?"}],"answers":{"Which?":"A"},"annotations":{}}}'
+gone "the completed question file is removed with a sibling open"
+bash_box "mkdir main"
+dialog >/dev/null
+assert_eq "$?" 0 "a question result with answers and annotations retires just that question"
+reset
+pr "$main"
+bash_box "mkdir main"
+cp "$sdir/visible" "$sdir/plain"
+sed 's/Bash command/Bash command · from the general-purpose agent/' "$sdir/plain" | paint
+refused subagent "a child title alone vetoes the only published main input"
+sed 's/Bash command/Bash command              1 of 2/' "$sdir/plain" | paint
+refused multiple_requests "a count alone vetoes the only published main input"
 bash_box "mkdir main"
 tmux -S "$s" resize-window -t "$pane" -x 30 -y 3
 unknown "a clipped permission box hides the request"

@@ -280,9 +280,10 @@ roost_answer_send() {
   # While a newer PermissionRequest is reading its payload the old
   # fingerprint can still be present. A queued prompt must not take its key.
   cond="#{&&:#{==:#{@roost-dialog-writer},},$cond}"
-  if [ -n "${answer_open:-}" ]; then
-    # The visible fingerprint can predate the latest hook. Require the
-    # same membership we just tested against the screen.
+  cond="#{&&:#{==:#{@roost-dialog-admissions},},$cond}"
+  if [ "${answer_open+x}" = x ]; then
+    # A second hook may have joined during the screen check.
+    # Require the same single member at dispatch.
     cond="#{&&:#{==:#{@roost-dialogs},$answer_open},$cond}"
   fi
   if [ -n "${RW_STABLE_ID:-}" ]; then
@@ -326,6 +327,7 @@ roost_answer_visible() {
     return
   fi
   [ -n "$answer_dir" ] || return 1
+  [ -z "$(roost_target_tmux display-message -p -t "$pane" '#{@roost-dialog-admissions}#{@roost-dialog-writer}' 2>/dev/null)" ] || return 1
   got="$(roost_dialog_read "$pane" "$answer_dir" "$newest" "$requests" fingerprint)" || return 1
   [ "${got%% *}" = "$fp" ]
 }

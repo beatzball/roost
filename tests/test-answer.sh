@@ -90,7 +90,7 @@ LOG="$work/keys.\$TAG"; TR="$work/tr.\$TAG.jsonl"
 : > "\$LOG"; : > "\$TR"
 draw() {
   printf '\033[2J\033[H'
-  if [ "\$TAG" = nar ]; then
+  if [ "\$TAG" = nar ] || [ "\$TAG" = legacy ]; then
     printf ' Bash command\n\n   mkdir build-%s\n\n Do you want to proceed?\n > 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend' "\$TAG"
   elif [ "\$DRAW" = question ]; then
     # The measured M10 single-select box, including option descriptions.
@@ -98,14 +98,23 @@ draw() {
     printf '  Ask · Color\n\n  Which color do you want?\n  ❯ 1. Red\n       Red\n    2. Green\n       Green\n    3. Blue\n       Blue\n    4. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel'
   else
     printf '%s\n' '────────────────────────────────────────────────────────────────────'
-    printf ' Bash command\n Run shell command\n\n'
+    case "\$TAG" in
+      joined) printf ' Bash command · from the general-purpose agent\n Run shell command\n\n' ;;
+      queue) printf ' Bash command                       1 of 2\n Run shell command\n\n' ;;
+      switched) printf ' Bash command · from the general-purpose agent              2 of 2\n Run shell command\n\n' ;;
+      *) printf ' Bash command\n Run shell command\n\n' ;;
+    esac
     printf '%s\n' '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌'
-    printf ' mkdir build-%s\n' "\$TAG"
+    if [ "\$TAG" = joined ]; then
+      printf ' │ mkdir build-\n │ joined\n'
+    else
+      printf ' mkdir build-%s\n' "\$TAG"
+    fi
     printf '%s\n' '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌'
     printf '\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to this project\n   3. No\n\n tab to amend · esc to cancel'
   fi
 }
-gone() { printf '\033[2J\033[H'; printf ' (the dialog has closed)\n'; }
+gone() { printf '\033[2J\033[H'; printf '────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n'; }
 decline() {
   python3 - "\$TR" <<'PY'
 import json, sys, datetime
@@ -130,6 +139,8 @@ while :; do
   case "\$MODE" in
     state)   gone; "$HOOK" working </dev/null ;;
     screen)  gone ;;
+    quote)   gone; printf ' Do you want to proceed? tab to amend · esc to cancel' ;;
+    clipped) gone; printf '  4. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel' ;;
     next)    "$HOOK" blocked --permission-request-hook < "$work/write.\$TAG" ;;
     decline) gone; decline ;;
     late)    decline; gone ;;
@@ -266,6 +277,48 @@ assert_contains "$out" '"delivery":"none"' "a valid fingerprint with a sibling c
 assert_eq "$(keys mismatch)" "" "a command mismatch never receives a key"
 T kill-window -t "$wrong"
 
+# The prior picker could approve a sibling even with the expected token.
+for fixture in joined switched queue; do
+  target="$(open_dialog none "$fixture")"
+  case "$fixture" in
+    joined|switched)
+      # The child is visible first in the joining case. In the second
+      # case a local key can expose its prompt while both hooks stay live.
+      TMUX="$s,0,0" TMUX_PANE="$target" "$HOOK" blocked --permission-request-hook \
+        <<< '{"tool_name":"Bash","agent_id":"child-x","tool_input":{"command":"mkdir build-\njoined"}}' ;;
+  esac
+  if [ "$fixture" = queue ]; then
+    actual="$(fpof "$target")"
+  else
+    actual="$(opt "$target" @roost-dialogs | cut -d' ' -f1)"
+  fi
+  "$ROOST" dialog --json "$target" > "$work/check" 2>/dev/null
+  assert_eq "$?" 6 "$fixture: the reader declines the unsafe prompt"
+  ans --json --expect "$actual" "$target" --approve
+  assert_contains "$out" '"delivery":"none"' "$fixture: a matching command cannot authorize a sibling"
+  assert_eq "$(keys "$fixture")" "" "$fixture: no byte reached the pane"
+  T kill-window -t "$target"
+done
+for mode in none clipped; do
+  target="$(open_dialog "$mode" "still-$mode" ask)"
+  actual="$(fpof "$target")"
+  ans --json --expect "$actual" "$target" --option 2
+  assert_eq "$rc|$(keys "still-$mode")" "10|32" "a $mode question after the key gives no confirmation"
+  [ -f "$(find "$ROOST_RECORD_DIR" -name "dialog.$actual" | head -1)" ]
+  assert_true $? "the $mode question remains on disk"
+  T kill-window -t "$target"
+done
+
+# With no private input, a transcript quoting the new lowercase words
+# after a key has the same meaning as it had on origin/main.
+legacy="$(open_dialog quote legacy)"
+actual="$(fpof "$legacy")"
+T set -pu -t "$legacy" @roost-dialogs
+rm -f "$ROOST_RECORD_DIR/$(T display -p '#{start_time}-#{pid}')/${legacy#%}/dialog.$actual"
+ans --expect "$actual" "$legacy" --approve
+assert_eq "$rc|$(keys legacy)" "0|31" "legacy confirmation ignores lowercase markers in later prose"
+T kill-window -t "$legacy"
+
 # --- 4. the guards, each with an empty key log --------------------------------
 g="$(open_dialog none g)"; fp="$(fpof "$g")"
 ans --expect 0123456789ab "$g" --approve; assert_eq "$rc" 7 "--expect that does not match: exit 7"
@@ -318,6 +371,7 @@ request_file="$(find "$ROOST_RECORD_DIR" -name "dialog.$fp" | head -1)"
 [ -f "$request_file" ]; assert_true $? "private request before approval"
 ans --expect "$fp" "$a" --approve
 [ ! -e "$request_file" ]; assert_true $? "screen confirmation retires the request while the badge is still blocked"
+assert_eq "$(opt "$a" @roost-dialogs)" "" "a confirmed slow tool leaves the open set before its file goes"
 assert_eq "$rc,$out" "0,$a approve $fp" "approve on a slow tool: confirmed by the screen (M6)"
 assert_prefix "$(opt "$a" @roost-answered)" "$fp " "@roost-answered names this dialog"
 assert_contains "$(opt "$a" @roost-answered)" " approve program" "...with the action and where the call ran"
@@ -558,6 +612,10 @@ T set -p -t "$r" @roost-dialog-writer pending
 roost_answer_send "$r" "$fp" 1 "$fp 1790000002 approve program" "1.25"; src=$?
 assert_eq "$src|$(keys r)" "1|" "a new request still reading stdin owns the pane before the send"
 T set -pu -t "$r" @roost-dialog-writer
+T set -p -t "$r" @roost-dialog-admissions '004-234-567|'
+roost_answer_send "$r" "$fp" 1 "$fp 1790000002 approve program" "1.3"; src=$?
+assert_eq "$src|$(keys r)" "1|" "a second hook with no current writer still fences the key"
+T set -pu -t "$r" @roost-dialog-admissions
 T copy-mode -t "$r"
 roost_answer_send "$r" "$fp" 1 "$fp 1790000002 approve program" "1.3"; src=$?
 assert_eq "$src|$(keys r)" "1|" "copy mode entered after the read: refused at the send"

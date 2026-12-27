@@ -821,8 +821,9 @@ The Claude Code and Codex permission hooks keep the tool name and input in
 0700, file mode 0600). Treat the output of `roost dialog --json` as private.
 The short description in the badge and the answer history have their own lifetimes.
 
-Roost deletes the request when it sends an answer, sees the dialog end or
-another take its place, or closes the pane. Escape can fire no hook. In that
+Roost deletes a request after it confirms an answer, sees the dialog end,
+or closes the pane. A second request or an unreadable screen keeps the
+first request private and available for the next check. Escape can fire no hook. In that
 case deletion waits until roost reads the decline in Claude’s transcript or
 the next hook clears the dialog. A crash or missed close can leave a file
 behind. `roost forget TGT` deletes the pane’s record, including its request.
@@ -1052,7 +1053,7 @@ Everything else is refused, and nothing is sent: any other Claude dialog (a `Web
 
 **An MCP form is refused by name.** When an MCP server asks you to fill in a form or confirm something, Claude's `Elicitation` hook records it: `dialog.kind` is `elicitation`, and `roost answer` exits `8` with *this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane*. A form's buttons have no numbers, and Enter submits whichever one is selected, which is **Accept** when the form opens. So answer it at the pane. On a Claude whose settings lack the `Elicitation` hook, the form is badged only by its `Notification`: `dialog` is `null`, and `roost answer` refuses it as a dialog it cannot name.
 
-Before it sends, it checks that the pane reads blocked, that the dialog is the one you named and not already answered, that the dialog is on the pane's screen, and that the pane is not in copy mode. Then it checks all of that again, inside the same tmux command that sends the key. Afterwards it waits up to 3 seconds to see the answer land: the agent goes back to work, a new dialog opens, Claude's transcript records the decline, or the dialog leaves the screen. `@roost-answer-timeout` changes the wait (1 to 30 seconds).
+Before it sends, it checks that the pane reads blocked, that the dialog is the one you named and not already answered, that the dialog is on the pane's screen, and that the pane is not in copy mode. It checks the visible request again under the pane lock and checks the badge and request set in the tmux command that sends the key. A local key can still change the screen in the brief interval between the last capture and delivery. Afterwards it waits up to 3 seconds to see the answer land: the agent goes back to work, a new dialog opens, Claude's transcript records the decline, or the dialog leaves the screen. `@roost-answer-timeout` changes the wait (1 to 30 seconds).
 
 ### It is a person's command
 
@@ -1285,18 +1286,20 @@ Use a pane ID or a window with one blocked pane. The document includes
 `complete`. For a question, `tool_input.questions` holds the question text
 and options. Pass the fingerprint you showed the person to `answer --expect`.
 
-When several approvals are open, use the fingerprint returned by
-`dialog`. The most recent hook in `status` can describe a pending call.
-Roost checks the visible Claude Code box against the Bash command, the
-Edit or Write file name, or the single-choice question and its options.
-If the box is clipped, widen the pane and read again.
+Roost needs exactly one open request from the main agent. If Claude
+names another agent or shows a position such as “1 of 2”, handle the
+request at the pane. If requests overlap, exit 6 carries
+`"reason":"multiple_requests"`. A lone child gives `"reason":"subagent"`.
+Both responses omit the tool input.
+Roost checks the visible Bash command, Edit or Write file name, or
+single-choice question and options. Widen a clipped pane and read again.
 
 The hook allows 256 KiB of compact, ASCII-escaped JSON for the request.
 Above that it omits the input. An MCP form supplies only a description.
 Neither gives the reader enough information to identify the box.
 Exit 6 means the request is unknown or already answered. This includes
 missing files, a fingerprint or digest mismatch, a hook with only jq,
-an unfamiliar layout, and two requests that match the same box.
+an unfamiliar layout, and overlapping requests.
 Both the hook and the reader need Python 3 for this command.
 See [dialog privacy](#privacy-of-an-open-dialog) for retention.
 

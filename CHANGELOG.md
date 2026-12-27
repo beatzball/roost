@@ -10,8 +10,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `roost dialog --json TGT` reads the full request behind a blocked pane,
-  including question options. The private copy lives in the pane record
-  while the dialog is open. `roost answer --json` reports delivery even
+  including question options. When several requests are open or a subagent
+  owns the prompt, it reports the reason and `answer` refuses to send.
+  The private copy stays in the pane record while the dialog is open.
+  `roost answer --json` reports delivery even
   when confirmation fails (#387).
 
 - `roost targets` prints where the other tabs and panes are in the client

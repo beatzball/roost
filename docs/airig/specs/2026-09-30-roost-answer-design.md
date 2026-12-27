@@ -318,7 +318,7 @@ cannot identify the prompt. The main agent got a result and asked again
 while Claude still showed the child at position 2 of 3. The hooks ran in
 this order: main request, child request, main result, third request, child
 result, third result. The old reader returned the third command for the
-second box. The current reader compares all open requests with that box.
+second box. The first screen reader compared all open requests with that box.
 A repeated report by one actor keeps the original fingerprint.
 
 #### Reading the box, 2026-12-27, Claude Code 2.1.358
@@ -353,6 +353,30 @@ The live fixture reads each box through the public verb and checks the
 tool result. It also runs two serial calls from one background agent.
 A clipped frame, an unmeasured layout or multiple matching requests
 returns unknown. A later read can use the same private request again.
+
+#### One open main request, 2026-12-27, Claude Code 2.1.358
+
+The sibling test on the first screen reader produced a digit in each
+of three byte logs: a pair of lines that joined to another command, a
+local approval advancing an unchanged queue, and two admissions with one
+published fingerprint. At 1 of 2 even the main box is unsafe. A person
+can advance the queue after the last capture. Both verbs now require one
+main request, no outstanding reader, and a box without an agent name or
+queue position. The tmux conditional checks membership again when sending.
+There is still a short interval between the last screen sample and the key.
+
+At both 80 × 24 and 200 × 50, the two-line Bash command had two separate
+bordered rows. Write on an existing file showed `Overwrite file` and
+`Do you want to overwrite FILE?`. The long question had a vertical
+border on two rows at 80 columns and one at 200. The screen comparison
+ignores spaces and line breaks within each field. The JSON retains the
+original command, question and options. The caller approves that full input.
+
+An option digit can be ignored. A clipped screen or the same question
+after delivery provides no screen confirmation. A prompt between two
+rules or a different measured box does. A completed question carries the
+selected answers and annotations in addition to its original questions.
+Only the original questions and actor identify that result.
 
 ### Found on the way, outside this issue
 

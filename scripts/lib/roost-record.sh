@@ -938,7 +938,17 @@ roost_record_tool_finished() {
   [ -n "$found" ] || return 0
   # One remaining result follows the regular clear path. A concurrent
   # permission stamp invalidates this snapshot and keeps its own record.
-  [ -n "$kept" ] || return 1
+  if [ -z "$kept" ]; then
+    # A delivered key can be confirmed before PostToolUse. Keep the
+    # answered stamp and last token for retry protection, but retire its
+    # membership before unlinking. The result hook still clears the badge.
+    [ "${#tag}" -eq 12 ] || return 1
+    cond="#{&&:#{==:#{@roost-dialogs},$before},#{m:$tag *,#{@roost-answered}}}"
+    readback="$(tmux -S "$sock" if-shell -F -t "$pane" "$cond" \
+      "set-option -pu -t $pane @roost-dialogs ; display-message -p retired" "" 2>/dev/null || true)"
+    [ "$readback" != retired ] || roost_record_drop_dialog "${snapshot%% *}" "$pane" "$found"
+    return 0
+  fi
   cond="#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-dialogs},$before}}"
   readback="$(tmux -S "$sock" if-shell -F -t "$pane" "$cond" \
     "set-option -p -t $pane @roost-dialogs '$kept' ; set-option -p -t $pane @roost-dialog '$last' ; set-option -pu -t $pane @roost-answered ; display-message -p retired" "" 2>/dev/null || true)"
