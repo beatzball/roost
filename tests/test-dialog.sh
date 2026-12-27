@@ -23,8 +23,10 @@ export HOME="$CANARY/home" XDG_CONFIG_HOME="$CANARY/xdg-config" \
 export ROOST_RECORD_DIR="$sdir/records"
 export ROOST_EVENTS=""
 trap 'tmux -S "$s" kill-server 2>/dev/null; rm -rf "$sdir"' EXIT
-tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 'sh -c "while :; do sleep 5; done"'
+tmux -S "$s" -f /dev/null new-session -d -s main -x 200 -y 50 'exec /bin/sh'
 pane="$(tmux -S "$s" display -p '#{pane_id}')"
+marks='printf "Do you want to proceed?\nEnter to select · Esc to cancel\n"'
+tmux -S "$s" send-keys -t "$pane" "$marks" Enter
 tmux -S "$s" new-window -d -t main
 export ROOST_SOCKET="$s"
 unset TMUX TMUX_PANE
@@ -47,6 +49,29 @@ dir="$ROOST_RECORD_DIR/$boot/${pane#%}"
 request() { local d; d="$(pdialog)"; echo "$dir/dialog.${d%% *}"; }
 gone() { [ -n "$file" ] && [ ! -e "$file" ]; assert_true $? "$1"; }
 first="$(python3 -c 'import json; print(json.dumps({"tool_name":"Bash","tool_input":{"command":"x"*5000}}))')"
+# Hold A in its stdin read, including when it has every byte but EOF.
+# Seeing the pipe read start fixes the order without a scheduling sleep.
+slow='{"tool_name":"Bash","tool_input":{"command":"first held"}}'
+mkfifo "$sdir/input"
+hook blocked --permission-request-hook < "$sdir/input" &
+slow_pid=$!
+exec 8>"$sdir/input"
+printf '%s' "$slow" >&8
+for ((i=0; i<100; i++)); do
+  [ -n "$(opt @roost-dialog-writer)" ] && break
+  sleep 0.02
+done
+pr '{"tool_name":"Bash","tool_input":{"command":"second live"}}' 8>&-
+winner="$(pdialog)"
+assert_contains "$(opt @roost-blocked-on)" "second live" "the later hook published its own description"
+dialog > "$sdir/winner"
+exec 8>&-
+wait "$slow_pid"
+assert_contains "$(opt @roost-blocked-on)" "second live" "the losing hook cannot replace the description"
+assert_eq "$(pdialog)" "$winner" "earlier hook cannot replace the later fingerprint"
+assert_eq "$(dialog)" "$(cat "$sdir/winner")" "late writer cannot remove the new request"
+assert_eq "$(find "$dir" -name 'dialog.*' | wc -l | tr -d ' ')" 1 "obsolete writer removes its own copy"
+reset
 pr "$first"
 file="$(request)"
 dialog > "$sdir/out"
@@ -127,7 +152,35 @@ assert_eq "$(pstate)|$(cat "$sdir/err")" "blocked|" "storage failure leaves the 
 assert_contains "$(pdialog)" " claude permission " "storage failure still records the fingerprint"
 unknown "storage failure leaves the request unknown"
 reset
+child='{"tool_name":"Bash","agent_id":"agent-x","agent_type":"general-purpose","tool_input":{"command":"child"}}'
+for order in child main; do
+  if [ "$order" = child ]; then pr "$child"; pr "$first"; else pr "$first"; pr "$child"; fi
+  unknown "Claude queue ($order first) cannot identify the prompt"
+  pr "$first"
+  unknown "a duplicate cannot resolve the queue"
+  reset
+done
 pr "$first"
+tmux -S "$s" split-window -d -t "$pane" 'exec sleep 600'
+address="$(tmux -S "$s" display -p -t "$pane" '#{session_name}:#{window_index}')"
+"$ROOST" dialog --json "$address.1" > "$sdir/sibling" 2>/dev/null
+assert_eq "$?|$(wc -c < "$sdir/sibling" | tr -d ' ')" "6|0" "an idle sibling reveals nothing"
+"$ROOST" dialog --json "%0${pane#%}" >/dev/null
+assert_eq "$?" 0 "a zero-padded pane resolves to its real ID"
+"$ROOST" dialog --json "$address.0" >/dev/null
+assert_eq "$?" 0 "an explicit blocked pane succeeds"
+tmux -S "$s" send-keys -t "$pane" 'printf "\033[2J\033[Hfixture running\n"' Enter
+for ((i=0; i<100; i++)); do
+  tmux -S "$s" capture-pane -p -t "$pane" | grep -q '^fixture running' && break
+  sleep 0.02
+done
+file="$(request)"
+unknown "local approval removed the permission markers"
+gone "a closed permission request is retired"
+reset
+pr "$first"
+tmux -S "$s" send-keys -t "$pane" "$marks" Enter
+sleep 0.2
 file="$(request)"
 "$ROOST" forget "$pane" >/dev/null
 gone "forget removed the request"

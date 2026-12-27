@@ -4272,7 +4272,8 @@ JSON
     raw="$3"
     resolve_was dialog "$raw" || exit 2
     roost_target_check dialog "$RW_TARGET" || exit 2
-    pane="$RT_TARGET"
+    . "$ROOST_HOME/scripts/lib/roost-answer.sh"
+    pane="$(roost_dialog_target)"
     case "$pane" in
       %*) ;;
       *)
@@ -4290,21 +4291,35 @@ JSON
     }
     [ -n "$pane" ] || unknown_dialog
     roost_unblock_pane "$pane" && unknown_dialog
-    . "$ROOST_HOME/scripts/lib/roost-answer.sh"
     dialog_snapshot() {
       roost_target_tmux display-message -p -t "$pane" \
-        '#{start_time}-#{pid}|#{pane_id}|#{pane_dead}|#{@agent_state}|#{@roost-answered}|#{@roost-dialog}' 2>/dev/null
+        '#{start_time}-#{pid}|#{pane_id}|#{pane_dead}|#{@agent_state}|#{@roost-answered}|#{@roost-dialog-writer}|#{@roost-dialog}' 2>/dev/null
     }
     snapshot="$(dialog_snapshot)" || unknown_dialog
     boot="${snapshot%%|*}"
-    case "$snapshot" in "$boot|$pane|0|blocked||"*) ;; *) unknown_dialog ;; esac
+    case "$snapshot" in "$boot|$pane|0|blocked|||"*) ;; *) unknown_dialog ;; esac
     record="${snapshot##*|}"
     roost_answer_dialog_parse "$record" || unknown_dialog
     . "$ROOST_HOME/scripts/lib/roost-record.sh"
     roost_record_root
     roost_record_pane_dir "$boot" "$pane" || unknown_dialog
     command -v python3 >/dev/null 2>&1 || unknown_dialog
-    doc="$(roost_dialog_read "$ROOST_RECORD_PANE_DIR/dialog.$ROOST_DIALOG_FP" "$record")" || unknown_dialog
+    request_file="$ROOST_RECORD_PANE_DIR/dialog.$ROOST_DIALOG_FP"
+    doc="$(roost_dialog_read "$request_file" "$record")" || unknown_dialog
+    # A local approval can leave the badge blocked throughout a long tool
+    # (M6). Only the measured shapes have a marker. A failed capture says
+    # nothing about closure. Drop only the fingerprint checked above.
+    case "$ROOST_DIALOG_HARNESS/$ROOST_DIALOG_KIND" in
+      claude/permission|claude/question)
+        roost_answer_keys claude "$ROOST_DIALOG_KIND" deny || unknown_dialog
+        visible="$(roost_target_tmux capture-pane -p -J -t "$pane" 2>/dev/null)" || unknown_dialog
+        if ! roost_answer_marked "$visible"; then
+          if [ "$(dialog_snapshot)" = "$snapshot" ]; then
+            roost_record_drop_dialog "$boot" "$pane" "$ROOST_DIALOG_FP"
+          fi
+          unknown_dialog
+        fi ;;
+    esac
     [ "$(dialog_snapshot)" = "$snapshot" ] || unknown_dialog
     printf '%s\n' "$doc"
     exit 0 ;;
@@ -4434,7 +4449,7 @@ JSON
     # is a pane id that came back, not a zero exit.
     resolve_was answer "$raw" || exit 2; raw="$RW_TARGET"
     roost_target_check answer "$raw" || exit 2
-    tgt="$RT_TARGET"
+    tgt="$(roost_dialog_target)"
     pane="" dead=""
     case "$tgt" in
       %*)
@@ -4680,12 +4695,12 @@ EOF
     src=0
     roost_answer_send "$pane" "$fp" "$ROOST_ANSWER_KEY" "$fp $sent_at $act_word $by" "$nonce" || src=$?
     case "$src" in 0) delivery=sent ;; 1) delivery=none ;; esac
-    if [ "$src" != 0 ]; then roost_target_require answer; fi
     if [ "$src" -eq 1 ]; then
+      roost_target_require answer
       echo "roost answer: '$raw' changed before the key was sent (a new dialog, an answer at the pane, or copy mode). Nothing was sent" >&2
       exit 7
     elif [ "$src" -ne 0 ]; then
-      echo "roost answer: tmux failed before the key was sent to '$raw'. Nothing was sent" >&2
+      echo "roost answer: the key may have been sent to '$raw'. Do NOT answer again. Check the pane" >&2
       exit 1
     fi
 

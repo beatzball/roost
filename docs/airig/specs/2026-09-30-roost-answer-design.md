@@ -286,6 +286,39 @@ branch ran. This is the shape of the `Stop` guard in
 `scripts/roost-agent-state`, which already passes on CI's tmux 3.4.
 **Not measured on 3.4 or 3.5a** with `send-keys` inside it.
 
+### M10. Which permission gets the key (Claude Code 2.1.358, 2026-12-27)
+
+Run `bash tests/live/dialog-overlap.sh`. The installed CLI ran in a fresh
+HOME and project on the fixture's own tmux socket, with a local Messages
+server. Each tool ran `mkdir probe-NAME`. The observer logged
+`PermissionRequest` and `PostToolUse` on a monotonic clock before passing the
+same stdin to the real hook. I read the command line in the approval box
+separately from the pending calls above it. The new directory and the
+tool's result hook identified which permission the digit `1` approved.
+
+| Fake reply | Hooks before the first key, in order | Visible command | What followed one approval |
+| --- | --- | --- | --- |
+| Two Bash blocks in one reply | first request only | first | first directory, first result, then the second request and prompt |
+| Background agent asks first | child request, main request | child | child directory, child result, then the main prompt |
+| Main agent asks first | main request, child request | main | main directory, main result, then the child prompt |
+
+One run in each order before the change and one after, on macOS. In the
+first run the two agents' hooks arrived 1.17 s apart with the child first
+and 1.47 s apart with the main agent first. Both prompts used the same
+question and footer. The command in the first box belonged to the **first**
+hook in both orders. Advancing the queue fired no new permission hook.
+After the second approval the second directory appeared and its result
+hook ran. In the paired reply the second permission hook followed the
+first result by 0.12 s. These times describe the fixture's deliberately
+staggered replies. The observable distinction is the order of the hooks.
+
+A digest change by itself still allows a normal main-agent replacement.
+If another Claude request overlaps a subagent prompt, the pane has no
+fingerprint safe to answer. Roost returns unknown throughout that queue.
+A repeated report of one open request keeps the original fingerprint.
+Version 2.1.358 displayed `Do you want to proceed?` with the footer
+`tab to amend · esc to cancel` on these Bash prompts.
+
 ### Found on the way, outside this issue
 
 - **F1. On codex 0.157.1, a second codex pane badged the first pane**
@@ -302,7 +335,7 @@ branch ran. This is the shape of the `Stop` guard in
 ### Not measured
 
 - Claude's dialogs for `Edit`, `NotebookEdit`, `WebFetch`, an MCP tool, and
-  plan approval. A subagent's dialog. Two dialogs queued at once.
+  plan approval. A queue of more than two agents.
 - A pane in tmux copy mode. `send-keys` then goes to copy mode, not to the
   agent (from the tmux manual, not run).
 - tmux 3.4 and 3.5a. Linux. A container.

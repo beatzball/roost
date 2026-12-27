@@ -228,6 +228,11 @@ roost_answer_keys() {
 # (`capture-pane -p -J`), because a narrow pane that wraps a marker line would
 # otherwise split it and miss (the design's §12.6).
 roost_answer_marked() {
+  # M10: 2.1.358 moved the permission footer to lower case and puts
+  # "tab to amend" on it. Keep the question test separate.
+  if [ "$ROOST_ANSWER_MARK2" = "Do you want to" ]; then
+    case "$1" in *"Do you want to proceed?"*"tab to amend"*"esc to cancel"*) return 0 ;; esac
+  fi
   case "$1" in *"$ROOST_ANSWER_MARK1"*) ;; *) return 1 ;; esac
   case "$1" in *"$ROOST_ANSWER_MARK2"*) ;; *) return 1 ;; esac
 }
@@ -235,7 +240,7 @@ roost_answer_marked() {
 # --- the send (§3.1 step 9, M9) ----------------------------------------------
 #
 # roost_answer_send PANE FINGERPRINT KEY VALUE NONCE -> 0 when the key was sent,
-# 1 when tmux refused the test and sent nothing, 2 when tmux itself failed.
+# 1 on a positive refusal, 2 when we cannot tell whether tmux sent the key.
 #
 # ONE tmux command tests and sends. tmux evaluates the test against the pane at
 # the moment it runs, in the same command list as the send, so nothing can
@@ -256,7 +261,9 @@ roost_answer_marked() {
 # caller's own, so only the caller that sent can read it back. Measured on tmux
 # 3.6: a read chained after `if-shell` sees the branch's write. (A
 # `display-message -p` INSIDE the branch printed twice and on the wrong branch
-# in the same probe, so nothing here reads from inside it.)
+# in the same probe, so the bare pane path reads after the branch.)
+# Only the matching refusal nonce proves it is safe to retry. The stable
+# path below gets its own literal refusal from inside the identity fence.
 #
 # Every word spliced into the command was checked by the caller: PANE is %N,
 # FINGERPRINT 12 hex, KEY a key name from the map above, VALUE hex, digits, a
@@ -265,27 +272,29 @@ roost_answer_send() {
   local pane="$1" fp="$2" key="$3" value="$4" nonce="$5" cond got command
   cond="#{&&:#{==:#{@agent_state},blocked},#{&&:#{m:$fp *,#{@roost-dialog}},#{&&:#{?#{m:$fp *,#{@roost-answered}},,1},#{==:#{pane_in_mode},0}}}}"
   command="send-keys -t $pane $key ; set-option -p -t $pane @roost-answered '$value' ; set-option -p -t $pane @roost-answer-nonce '$nonce'"
+  # While a newer PermissionRequest is reading its payload the old
+  # fingerprint can still be present. A queued prompt must not take its key.
+  cond="#{&&:#{==:#{@roost-dialog-writer},},$cond}"
   if [ -n "${RW_STABLE_ID:-}" ]; then
     cond="$(roost_target_condition "$cond")"
-    # Keep the acknowledgement in the same branch as the key. A reply
-    # retrieved from the pane afterwards may disappear with the pane.
+    # These replies travel with the branch. In particular the pane may
+    # disappear after the key, before another read could see the nonce.
     got="$(t if-shell -F -t "$pane" "$cond" \
       "$command ; display-message -p answered" \
-      '' 2>/dev/null)" || return 2
-    [ "$got" = answered ]
-    return
-  fi
-  got="$(t if-shell -F -t "$pane" "$cond" \
-    "$command" \
-    ';' display-message -p -t "$pane" '#{@roost-answer-nonce}' 2>/dev/null)" || {
-    # The whole command failed. Ask once more whether the branch ran: tmux
-    # stops a command list at its first error, so a nonce that is ours means
-    # the key went in before whatever failed.
-    got="$(t display-message -p -t "$pane" '#{@roost-answer-nonce}' 2>/dev/null || true)"
-    [ "$got" = "$nonce" ] && return 0
+      'display-message -p refused' 2>/dev/null)" || return 2
+    case "$got" in answered) return 0 ;; refused) return 1 ;; esac
     return 2
-  }
-  [ "$got" = "$nonce" ]
+  fi
+  # A different nonce, or no nonce, cannot prove refusal. A failed client
+  # may have stopped anywhere in the command list, even after send-keys.
+  got="$(t if-shell -F -t "$pane" "$cond" \
+    "$command" "set-option -p -t $pane @roost-answer-nonce 'refused-$nonce'" \
+    ';' display-message -p -t "$pane" '#{@roost-answer-nonce}' 2>/dev/null)" || return 2
+  case "$got" in
+    "$nonce") return 0 ;;
+    "refused-$nonce") return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 # A request can be large. Read by path, validate the whole record before
@@ -305,4 +314,17 @@ if d["complete"]:
         sys.exit(1)
 print(json.dumps(d, separators=(",", ":")))
 PY
+}
+
+# A window selects its single blocked pane. An explicit pane address
+# already identifies one pane, even when its sibling is the only one blocked.
+# Strip the session before testing for a pane suffix: a session name does
+# not supply a pane index. RT_PANE is the strict lookup result (also for %00).
+roost_dialog_target() {
+  local window="${RT_TARGET#*:}"
+  case "$RT_TARGET" in %*) printf '%s' "${RT_PANE:-$RT_TARGET}"; return ;; esac
+  case "$window" in
+    *.*) printf '%s' "${RT_PANE:-$RT_TARGET}" ;;
+    *) printf '%s' "$RT_TARGET" ;;
+  esac
 }

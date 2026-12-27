@@ -198,6 +198,8 @@ T kill-window -t "$dp"
 # A window target: the one blocked pane in it.
 w1="$(open_dialog state w1)"; T split-window -d -t "$w1" 'exec sleep 600'
 fp="$(fpof "$w1")"
+ans --expect "$fp" main:dlg-w1.1 --approve
+assert_eq "$rc|$(keys w1)" "6|" "an explicit idle pane cannot approve its blocked neighbour"
 ans --expect "$fp" main:dlg-w1 --approve
 assert_eq "$rc,$out" "0,$w1 approve $fp" "a window target answers the one blocked pane in it"
 assert_eq "$(keys w1)" "31" "...with one key"
@@ -470,6 +472,36 @@ ans --json --expect 0123456789ab "$jn2" --approve
 assert_eq "$rc|$out" "7|{\"schema\":1,\"command\":\"answer\",\"delivery\":\"none\"}" "--json: a refusal reports no key, with its own exit code"
 ans --json --json --expect "$fp2" "$jn2" --approve; assert_eq "$rc" 1 "--json twice: not consumed, so a usage error"
 
+# The real branch runs. Only the acknowledgement is lost in transit.
+mkdir -p "$work/ack"
+export ACK_REAL="$(command -v tmux)"
+cat > "$work/ack/tmux" <<'SH'
+#!/bin/sh
+case " $* " in
+  *"send-keys "*"@roost-answer-nonce"*)
+    "$ACK_REAL" "$@" >/dev/null
+    exit "$ACK_EXIT" ;;
+esac
+exec "$ACK_REAL" "$@"
+SH
+chmod +x "$work/ack/tmux"
+for dest in stable bare; do
+  for code in 0 1; do
+    name="lost$dest$code"
+    lost="$(open_dialog state "$name")"
+    tgt="$lost"
+    if [ "$dest" = stable ]; then
+      tgt=p-000-100-8
+      T set -p -t "$lost" @roost-id "$tgt"
+    fi
+    PATH="$work/ack:$PATH" ACK_EXIT="$code" ans --json --expect "$(fpof "$lost")" "$tgt" --approve
+    assert_eq "$(keys "$name")" "31" "control: $dest client exit $code actually sent one key"
+    assert_contains "$out" '"delivery":"maybe"' "$dest client exit $code loses its acknowledgement"
+    assert_contains "$err" "may have been sent" "stderr warns against retry"
+    T set -pu -t "$lost" @roost-id
+  done
+done
+
 # --- 6d. a server and a client in the C locale --------------------------------
 # tmux 3.4 prints a tab in a format as `_` to a C-locale client (measured on
 # Ubuntu 24.04, 3.4-1ubuntu0.2), which once collapsed every read this verb
@@ -502,6 +534,10 @@ T set -p -t "$r" @roost-answered "$fp 1790000000 approve terminal"
 roost_answer_send "$r" "$fp" 1 "$fp 1790000001 approve program" "1.2"; src=$?
 assert_eq "$src|$(keys r)" "1|" "an answer that landed after the read: refused at the send"
 T set -pu -t "$r" @roost-answered
+T set -p -t "$r" @roost-dialog-writer pending
+roost_answer_send "$r" "$fp" 1 "$fp 1790000002 approve program" "1.25"; src=$?
+assert_eq "$src|$(keys r)" "1|" "a new request still reading stdin owns the pane before the send"
+T set -pu -t "$r" @roost-dialog-writer
 T copy-mode -t "$r"
 roost_answer_send "$r" "$fp" 1 "$fp 1790000002 approve program" "1.3"; src=$?
 assert_eq "$src|$(keys r)" "1|" "copy mode entered after the read: refused at the send"
