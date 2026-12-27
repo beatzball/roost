@@ -801,11 +801,18 @@ off. On those servers a multiline or tabbed message to any other harness
 exits `10` before typing.
 
 Session sends use at most one paste and one Enter. In Claude Code, Codex
-and Pi, roost presses Enter only when the visible editor ends at the cursor
-with the pasted text. A long draft can scroll off the top. Roost can still
-check its visible end or recognize the agent’s folded paste marker. A
-question that takes focus can stop Enter even while the badge says
-`working`.
+and Pi, roost checks the end of the pasted text at the cursor. A long draft
+can scroll off the top. Roost can still match its visible end or the
+agent’s folded paste marker. In Codex it reads the visible label of a
+terminal hyperlink, including when the link wraps across rows.
+
+Tmux checks the cursor row, column and pane size again as it dispatches
+Enter. A question can take focus while the badge still says `working`.
+If the cursor moves during a redraw, roost takes a few more looks and
+requires a fresh match before it can send the key. A resize stops Enter.
+Roost cannot see a question the agent has opened internally but has yet
+to draw, or a change that leaves the cursor and pane size identical
+between the snapshot and the key.
 
 After Enter, roost needs to see an empty editor to confirm submission.
 Claude Code’s queued message hint counts as empty. If either check is

@@ -2584,11 +2584,11 @@ JSON
     }
     send_guard_require() {
       [ "$guard_given" = 1 ] || return 0
-      local action="${1:-}" rc=0
+      local action="${1:-}" proof="${3:-}" rc=0
       # A signal while a terminal action is in flight can leave its outcome
       # unknown. In that case the EXIT trap must leave the terminal alone.
       if [ -n "$action" ]; then send_inflight=1; fi
-      roost_send_guard_action "$guard_token" "$tgt" "$action" "$RW_STABLE_ID" "$RW_STABLE_BOOT" "$expect_session" "$expect_turn" "$expect_brackets" || rc=$?
+      roost_send_guard_action "$guard_token" "$tgt" "$action" "$RW_STABLE_ID" "$RW_STABLE_BOOT" "$expect_session" "$expect_turn" "$expect_brackets" "$proof" || rc=$?
       # 8 from the guard means the queue acknowledged the action, but the
       # follow-up identity probe could no longer confirm the recipient.
       if [ "$rc" = 0 ] || [ "$rc" = 8 ]; then
@@ -2597,6 +2597,10 @@ JSON
           Enter) send_entered=1 ;;
         esac
         send_inflight=0
+      fi
+      if [ "$rc" = 12 ] && [ -n "$proof" ]; then
+        send_inflight=0
+        return 12
       fi
       if [ "$rc" != 0 ]; then
         # For --agent-only a simultaneous stable-ID loss exits before
@@ -2618,7 +2622,7 @@ JSON
     send_key() {
       if [ "$send_extended" = 1 ] && [ "$guard_given" = 0 ]; then send_inflight=1; fi
       if [ "$guard_given" = 1 ]; then
-        send_guard_require "send-keys -t $tgt $1" "$1"
+        send_guard_require "send-keys -t $tgt $1" "$1" "${2:-}" || return $?
       elif [ -n "$RW_STABLE_ID" ]; then
         roost_target_action "send-keys -t $tgt $1" || { send_target_lost; return 1; }
       else
@@ -4076,14 +4080,18 @@ JSON
       # the badge still says working and the paste is visible behind it.
       # Keep the last successful snapshot next to the guarded key.
       for sample in 1 2 3 4 5; do
-        if [ "$(printf '%s' "$msg" | send_editor_state --after-paste)" = matched ]; then break; fi
+        draft="$(printf '%s' "$msg" | send_editor_state --after-paste)"
+        case "$draft" in
+          "matched "*) send_key Enter "${draft#matched }" && break ;;
+        esac
         if [ "$sample" = 5 ]; then send_guard_unknown; fi
         sleep 0.05 2>/dev/null || true
         send_recheck enter
       done
+    else
+      # Once Enter lands the text is in: cleanup must not clear it.
+      send_key Enter
     fi
-    # Once Enter lands the text is in: cleanup must not clear it.
-    send_key Enter
     if [ "$session_reader" = 1 ]; then
       # Give the TUI time to redraw without sending a second Enter. A new
       # footer, a hidden prompt or an unrelated screen change proves nothing.

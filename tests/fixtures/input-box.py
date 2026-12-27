@@ -52,6 +52,22 @@ def draw():
             screen = "\r\n" * (height - 5) + "  " + prev + "\r\n  " + last + "\r\n\r\n? for shortcuts"
         cursor = "2;" if harness == "claude" else str(height - 3) + ";"
         visible = last
+    if Path(path + ".links").exists():
+        # Reproduce OSC 8 in capture-pane -pe when tmux preserves links.
+        def hyperlink(uri, label):
+            return "\x1b]8;;" + uri + "\x1b\\" + label + "\x1b]8;;\x1b\\"
+
+        history = hyperlink("https://example.org/short", "the earlier link")
+        rows = [visible[i:i + width - 2] for i in range(0, len(visible), width - 2)]
+        if visible.startswith("https://"):
+            screen = history + "\r\n" + "\r\n".join(
+                ("› " if i == 0 else "  ") + hyperlink(visible, row) for i, row in enumerate(rows))
+            screen += "\r\n\r\n? for shortcuts"
+            cursor = str(len(rows) + 1) + ";"
+            visible = rows[-1]
+        else:
+            screen = history + "\r\n" + screen
+            cursor = "2;"
     if visible and Path(path + ".ask").exists():
         screen = "Which color?\r\n› 1. Blue\r\n  2. Red\r\n\r\n› " + visible
         cursor = str(visible.count("\n") + 2) + ";"

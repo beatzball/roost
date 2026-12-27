@@ -13,6 +13,12 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 
 
+# Codex 0.171.0 paints OSC 8 around URLs in the composer and history.
+# Remove the link metadata only, including on wrapped rows. Keep the label,
+# all SGR (the empty hint depends on it) and any unrecognized escape intact.
+OSC8 = re.compile(rb"\x1b\]8;[^;\x00-\x1f\x7f]*;[^\x00-\x1f\x7f]*(?:\x07|\x1b\\)")
+
+
 def renderer_borders(harness, raw_rows, width):
     """Only renderer-colored, full-pane rules can delimit an editor.
 
@@ -280,7 +286,7 @@ def own_draft(harness, raw_rows, x, y, width, text):
 
 
 def snapshot(tmux, pane, pasted=None, outside_draft=False):
-    fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{@agent_state}"
+    fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{cursor_x}|#{cursor_y}|#{pane_current_command}|#{@roost-harness}|#{@roost-name}|#{pane_pid}|#{pane_width}|#{pane_height}|#{@agent_state}"
     try:
         # Compare like-for-like with send's plain trust capture. The ANSI
         # capture can retain trailing spaces dropped by capture-pane -p.
@@ -294,7 +300,7 @@ def snapshot(tmux, pane, pasted=None, outside_draft=False):
         # cursor index onto a different row and potentially hiding a draft.
         lines = r.stdout.split(b"\n")
         fields = lines[0].decode("utf-8", "replace").split("|")
-        ident, dead, in_mode, sx, sy, command, harness, name, pid, swidth, state = fields
+        ident, dead, in_mode, sx, sy, command, harness, name, pid, swidth, sheight, state = fields
         if r.returncode or ident != pane or dead != "0":
             return "unknown"
         if in_mode != "0":
@@ -316,6 +322,8 @@ def snapshot(tmux, pane, pasted=None, outside_draft=False):
             elif name in ("claude", "codex", "opencode", "copilot", "pi"):
                 harness = name
         x, y, width = int(sx), int(sy), int(swidth)
+        if harness == "codex":
+            lines[1:] = [OSC8.sub(b"", row) for row in lines[1:]]
         if outside_draft:
             # A dialog choice starts with a marker too. Require the entire
             # block at the cursor, including the two-column continuation
@@ -334,7 +342,11 @@ def snapshot(tmux, pane, pasted=None, outside_draft=False):
             return "\n".join(screen[:start] + ["[composer]"] + screen[y + 1:])
         if pasted is not None:
             raw_rows = [line.decode("utf-8") for line in lines[1:]]
-            return "matched" if own_draft(harness, raw_rows, x, y, width, pasted) else "unknown"
+            if own_draft(harness, raw_rows, x, y, width, pasted):
+                # Use the cursor and size from this very capture. Fetching
+                # them again could bind Enter to a question drawn meanwhile.
+                return f"matched {x}/{y}/{width}/{int(sheight)}"
+            return "unknown"
         if harness == "codex":
             return codex_input(lines[1:], x, y)
         raw_rows = [line.decode("utf-8", "replace") for line in lines[1:]]

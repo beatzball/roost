@@ -95,7 +95,33 @@ mkdir "$work/shim"
 export REAL_TMUX="$(command -v tmux)"
 cat > "$work/shim/tmux" <<'SH'
 #!/bin/bash
-if [ "${3:-}" = paste-buffer ]; then
+# Interpose on the LAST guard, after the Python reader has returned its
+# verdict. Leave the job, session and working badge alone. A captured
+# composer can remain painted behind a modal that now owns Enter.
+case "$*" in
+  *"send-keys -t ${RACE_PANE:-unused} Enter"*)
+    if [ -n "${RACE_KIND:-}" ]; then
+      printf '%s\n' attempt >> "$RACE_BASE.calls"
+      if [ ! -f "$RACE_BASE.moved" ]; then
+        : > "$RACE_BASE.moved"
+        tty="$("$REAL_TMUX" "$1" "$2" display -pt "$RACE_PANE" '#{pane_tty}')" || exit 1
+        case "$RACE_KIND" in
+          height) "$REAL_TMUX" "$1" "$2" resize-window -t "$RACE_PANE" -y 16 ;;
+          width) "$REAL_TMUX" "$1" "$2" resize-window -t "$RACE_PANE" -x 50 ;;
+          row) printf '\033[5;7H' > "$tty" ;;
+          column|once) printf '\033[1;3H' > "$tty" ;;
+        esac
+        sleep 0.08
+        if [ "$RACE_KIND" = once ]; then
+          result="$("$REAL_TMUX" "$@")" || exit 1
+          printf '\033[1;7H' > "$tty"
+          printf '%s\n' "$result"
+          exit 0
+        fi
+      fi
+    fi ;;
+esac
+if [ "${3:-}" = paste-buffer ] && [ -z "${RACE_KIND:-}" ]; then
   "$REAL_TMUX" "$@" || exit 1
   exit 1
 fi
@@ -229,6 +255,35 @@ delivery_cases() {
   send "$target" ask
   check $? 8 maybe 'dialog immediately after submission'
   assert_eq "$(cat "$file")" '"ask"' 'one Enter before the question'
+  for movement in row column width height once; do
+    launch "focus-$movement"
+    T set -p -t "$p" @agent_state working
+    RACE_BASE="$file" RACE_KIND="$movement" RACE_PANE="$p" PATH="$work/shim:$PATH" send "$target" blue
+    rc=$?
+    assert_eq "$(head -n 1 "$file.calls")" attempt "reached the final key guard for $movement"
+    if [ "$movement" = once ]; then
+      assert_eq "$(grep -c attempt "$file.calls")" 2 "a new proof precedes the one Enter"
+      check "$rc" 0 sent "temporary cursor movement, then same draft"
+      assert_eq "$(cat "$file")" '"blue"' 'submitted once after redraw'
+    else
+      check "$rc" 8 maybe "focus changed after the last snapshot: $movement"
+      assert_file_absent "$file" "no Enter on changed $movement"
+    fi
+  done
+  launch links
+  : > "$file.links"
+  send "$target" "https://example.org/short"
+  check $? 0 sent 'a linked Codex draft clears'
+  assert_eq "$(cat "$file")" '"https://example.org/short"' 'the short link arrived unchanged'
+  send --input-wait 0 "$target" yes
+  check $? 0 sent 'yes under linked history'
+  "$root/bin/roost" send --input-wait 1 "$target" plain > "$work/out" 2>"$work/err"
+  assert_eq $? 0 'plain send under linked history'
+  long_link="https://example.org/$(printf '%0179d' 7)"
+  send "$target" "$long_link"
+  check $? 0 sent '199-character URL wraps in a Codex draft'
+  assert_eq "$(tail -n 1 "$file")" "\"$long_link\"" 'long link arrived unchanged'
+  assert_eq "$(wc -l < "$file" | tr -d ' ')" 4 'one submission per linked send'
   launch quoted
   send "$target" $'Trust this folder?\n1. Trust and continue'
   check $? 0 sent 'quoted trust dialog in the composer'

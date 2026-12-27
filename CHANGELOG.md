@@ -14,7 +14,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   recorded turn that ended, now exposed as `ended_turn` in `roost events`.
   Session sends wait for an empty Claude Code, Codex or Pi editor and
   require the pasted text at the cursor before Enter and an empty editor
-  afterwards. A question that takes focus before Enter stops submission.
+  afterwards. Tmux checks the cursor and pane size at Enter, so a question
+  that moves focus can stop the key. Codex accepts linked drafts and
+  recognizes an empty editor below links in the conversation.
   LF and TAB travel inside one paste, including in recognized empty Claude
   Code and Codex editors on tmux 3.4 through 3.6. Claude Code expands a
   leading tab to four spaces. `--input-wait S`

@@ -24,18 +24,32 @@ roost_send_guard_args() {
 roost_send_guard_query() {
   local pane="$1" probe="$2" format="$3" action="${4:-}" result
   if [ -n "$action" ]; then action="$action ; "; fi
+  local accept="${action}display-message -p guarded"
+  if [ -n "${5:-}" ]; then
+    # tmux reaches this branch only after the identity and policy checks.
+    # A moved cursor refuses the key in the queue itself. Only that refusal
+    # permits another editor sample. A lost acknowledgement never does.
+    [[ "$5" =~ ^[0-9]+/[0-9]+/[0-9]+/[0-9]+$ ]] || return 7
+    # A resize can reflow the whole composer. Refuse it outright.
+    # A busy footer redraw can move just the cursor; re-read that draft.
+    format="#{&&:$format,#{==:#{pane_width}/#{pane_height},${5#*/*/}}}"
+    local cursor="#{==:#{cursor_x}/#{cursor_y},${5%/*/*}}"
+    accept="if-shell -F -t $pane \"$cursor\" \"$accept\" \"display-message -p moved\""
+  fi
   result="$(t if-shell -t "$pane" "$probe" \
-    "if-shell -F -t $pane '$format' '${action}display-message -p guarded' 'display-message -p refused'" \
+    "if-shell -F -t $pane '$format' '$accept' 'display-message -p refused'" \
     'display-message -p refused' 2>/dev/null)" || return 1
   case "$result" in
     guarded) return 0 ;;
+    moved) return 12 ;;
     refused) return 7 ;;
     *) return 1 ;;
   esac
 }
 
 # -> 0 action confirmed, 7 refused before input, 1 outcome uncertain,
-#    8 action was queued but the recipient could no longer be confirmed.
+#    8 action was queued but the recipient could no longer be confirmed,
+#   12 the draft cursor moved before Enter (no key queued).
 # The process probe runs from the server, then the format is evaluated in the
 # same command queue as the action. Compare tmux's live foreground command
 # with the identity and pane PID. Do not evaluate an option as a format or
@@ -82,7 +96,7 @@ roost_send_guard_action() {
     claims="#{S:#{W:#{P:#{?#{==:#{pane_id},$pane},a,#{?#{&&:#{==:#{pane_dead},0},#{m/r:^%0*${pane#%}$,#{@roost-was}}},x,}}}}}"
   fi
   format="#{&&:$format,#{m/r:^a+$,$claims}}"
-  roost_send_guard_query "$pane" "$probe" "$format" "$action" || rc=$?
+  roost_send_guard_query "$pane" "$probe" "$format" "$action" "${9:-}" || rc=$?
   [ "$rc" = 0 ] || return "$rc"
   # The queue accepted the action. If the recipient disappeared during
   # delivery, preserve the uncertain outcome even after a final Enter. A

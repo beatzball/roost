@@ -49,7 +49,7 @@ for label, body, x, want in [
     ("draft after dim reset", "❯\u00a0\x1b[2mghost\x1b[22m draft", 2, "occupied"),
     ("dim carries onto a continuation row", "❯ \x1b[2m" + "x" * 68 + "\nmore\x1b[0m", 2, "empty"),
 ]:
-    output = f"%0|0|0|{x}|1|claude|claude||1|70|idle\n{claude_border}\n{body}\n{claude_border}\n".encode()
+    output = f"%0|0|0|{x}|1|claude|claude||1|70|24|idle\n{claude_border}\n{body}\n{claude_border}\n".encode()
     with patch.object(reader.subprocess, "run", return_value=CompletedProcess([], 0, output)):
         got = reader.snapshot(["tmux", "-S", "unused"], "%0")
     print("  %s: claude snapshot %s (got %s)" % ("PASS" if got == want else "FAIL", label, got))
@@ -69,7 +69,7 @@ for label, color, body, want in [
 ]:
     fg = "37" if color == 37 else f"38;5;{color}"
     border = f"\x1b[{fg}m" + rule + "\x1b[0m"
-    output = f"%0|0|0|2|1|claude|claude||1|70|working\n{border}\n❯\u00a0{body}\n{border}\n".encode()
+    output = f"%0|0|0|2|1|claude|claude||1|70|24|working\n{border}\n❯\u00a0{body}\n{border}\n".encode()
     with patch.object(reader.subprocess, "run", return_value=CompletedProcess([], 0, output)):
         got = reader.snapshot(["tmux", "-S", "unused"], "%0")
     print("  %s: claude %s (got %s)" % ("PASS" if got == want else "FAIL", label, got))
@@ -117,11 +117,37 @@ for label, row, x, y, width, tail, want in [
     ("incomplete extended colour", "› \x1b[48;2;7mpossible draft", 2, 0, 80, "", pass_through),
     ("invalid UTF-8 on the cursor row", "› \udcff", 2, 0, 80, "", pass_through),
 ]:
-    output = (f"%0|0|0|{x}|{y}|codex|codex||1|{width}|idle\n{row}{tail}\n").encode(errors="surrogateescape")
+    output = (f"%0|0|0|{x}|{y}|codex|codex||1|{width}|24|idle\n{row}{tail}\n").encode(errors="surrogateescape")
     with patch.object(reader.subprocess, "run", return_value=CompletedProcess([], 0, output)):
         got = reader.snapshot(["tmux", "-S", "unused"], "%0")
     print("  %s: codex snapshot %s (got %s)" % ("PASS" if got in want else "FAIL", label, got))
     failed += got not in want
+
+
+# Codex 0.171.0, capture-pane -pe on tmux 3.6. The hyperlink URI is
+# metadata. The label inside it can be a human draft, including at Home.
+url = "https://example.org/" + "x" * 179
+for name, stop in (("BEL", "\x07"), ("ST", "\x1b\\")):
+    link = "\x1b]8;id=42;" + url + stop
+    close = "\x1b]8;;" + stop
+    for label, text, draft, cursor, expected in [
+        ("short", "› " + link + "abc" + close, "abc", "5|0", "matched"),
+        ("two rows", "› " + link + url[:78] + close + "\n  " + link + url[78:100] + close,
+         url[:100], "24|1", "matched"),
+        ("wrapped", "› " + link + url[:78] + "\n  " + url[78:156] + "\n  " + url[156:] + close,
+         url, "45|2", "matched"),
+        ("label differs", "› " + link + "abc" + close, url, "5|0", "unknown"),
+        ("occupied at Home", "› " + link + "abc" + close, None, "2|0", "occupied"),
+        ("link above empty composer", link + "read me" + close + "\n› \x1b[2mHint", None, "2|1", "empty"),
+        ("unsupported OSC", "› \x1b]2;title" + stop + "abc", None, "2|0", "unknown"),
+    ]:
+        output = f"%0|0|0|{cursor}|codex|codex||1|80|24|idle\n{text}\n\n".encode()
+        with patch.object(reader.subprocess, "run", return_value=CompletedProcess([], 0, output)):
+            got = reader.snapshot(["tmux", "-S", "unused"], "%0", pasted=draft)
+        if expected == "matched":
+            expected += " " + cursor.replace("|", "/") + "/80/24"
+        print("  %s: codex %s %s (got %s)" % ("PASS" if got == expected else "FAIL", name, label, got))
+        failed += got != expected
 
 
 # Pre-Enter evidence is tied to the live cursor, even when the pane keeps
