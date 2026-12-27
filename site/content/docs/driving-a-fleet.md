@@ -1112,20 +1112,22 @@ the `turn` that `roost send --json` returned for the prompt it started.
 roost interrupt --expect-session "$session" --turn "$turn" %3
 ```
 
-Roost sends one Escape. The pane must have a live foreground Claude Code
-or Codex session, a working badge, a numbered turn, a readable local
-transcript and a visible empty editor with the interrupt shortcut. A
-queued prompt, a draft, a pending question, a permission request, copy mode
-or background work can all prevent delivery. Codex can hide the shortcut
-while printing an answer. In that case use the pane, as you would for a
-small screen or an unrecognized editor. A working badge alone cannot identify
-the turn. An agent whose hooks never published its session or transcript
-path also needs a person at the pane.
+Roost sends one Escape to the foreground prompt you named. It can be
+thinking, streaming text or running tools. Roost checks the active editor
+even when the status line is hidden. It refuses a draft, a visible queue,
+a menu, an open question or approval, copy mode and synchronized panes.
+It also needs a readable local transcript, a verified foreground session
+and a numbered turn. Work that continues only in the background has
+no foreground prompt to stop.
 
-The turn can end between tmux's last check and the key reaching the editor.
-A background completion or a newly queued prompt can start another turn in
-that interval, and Escape can interrupt it. Roost checks which turn the
-harness recorded as interrupted and reports a different turn as unproved.
+If a manual stop leaves Claude working, a later prompt can inherit the
+same number. Roost refuses that number with `uncertain_turn`. Wait for the
+next numbered turn before offering the stop action again.
+
+A queue can appear after the last check, in which case Escape can stop a
+new turn: Claude runs the queued message and Codex puts it in the editor.
+Roost counts only an interruption recorded for the requested prompt as
+success and reports any other interrupted turn as unproved.
 
 ## Answer a dialog from anywhere: `roost answer`
 

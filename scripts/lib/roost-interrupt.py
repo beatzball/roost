@@ -25,39 +25,38 @@ def composer(tmux, pane, harness):
     rows = [editor.ANSI.sub("", line.decode()).strip() for line in lines]
     # The queue can be folded into the hint on an otherwise empty Claude
     # editor. Codex keeps a dim prompt and inserts the queue above it.
-    if harness == "claude" and y == height - 3 and rows[y].startswith("❯"):
-        if "Press up to edit queued messages" in rows[y]:
+    if harness == "claude":
+        if "Press up to edit queued messages" in rows[y] and rows[y].startswith("❯"):
             return "queued"
-        # A draft hides the editor hint. The dim queued status follows a
-        # shaded prompt, above the active spinner. An ordinary output line
-        # spelling the status cannot establish a queued message.
+        # A draft can hide the dim queue hint. A queued entry is a shaded
+        # prompt followed by its own dim status, outside the active editor.
         for i in range(max(1, y - 12), y):
             if (rows[i].startswith("⎿  Queued ·") and rows[i - 1].startswith("❯ ")
                     and b"48;5;" in lines[i - 1] and b"38;5;" in lines[i]):
                 return "queued"
-    if harness == "codex" and y == height - 4 and "edit last queued message" in rows[y - 3]:
-        if b"\x1b[1m" in lines[y - 3] and any(item.endswith("Queued follow-up inputs") for item in rows[:y - 3]):
+    elif y >= 3 and "edit last queued message" in rows[y - 3]:
+        if b"\x1b[1m" in lines[y - 3] and any(r.endswith("Queued follow-up inputs") for r in rows[:y - 3]):
             return "queued"
-    if x != 2:
+    # The spinner can vanish during streaming. Anchor to the actual empty
+    # editor at the live cursor, then exclude overlays at its boundaries.
+    # No requirement on the contents of the mode or status line.
+    if editor.composer_input(harness, lines, x, y, width) != "empty":
         return "screen"
-    # Anchor the interrupt affordance to the live, styled composer. Model
-    # output can print a perfect-looking second status line above a dialog.
-    if harness == "claude":
-        if y != height - 3 or rows[y] != "❯" or not rows[-1].startswith(("⏵", "?")):
+    if harness == "codex":
+        if not height - 4 <= y <= height - 2 or any(rows[y - 2:y]) or rows[y + 1]:
             return "screen"
-        if "esc to interrupt" not in rows[-1] or re.search(r"shell|background|agent running|task running", rows[-1]):
+        if "\x1b[1m›" not in lines[y].decode():
             return "screen"
-        if not {y - 1, y + 1}.issubset(editor.renderer_borders(harness, [l.decode() for l in lines], width)):
-            return "screen"
-    else:
-        if y != height - 4 or editor.codex_input(lines, x, y) != "empty":
-            return "screen"
-        if not re.fullmatch(r"[•◦] Working \([^)]+ • esc to interrupt\)", rows[y - 3]):
-            return "screen"
-        if any(rows[y - 2:y]) or rows[y + 1] or not rows[y + 2] or "esc again" in rows[-1]:
-            return "screen"
-        if "\x1b[1m›" not in lines[y].decode() or b"\x1b[0;1mesc" not in lines[y - 3]:
-            return "screen"
+    elif not height - 5 <= y <= height - 2:
+        return "screen"
+    # A modal surface may leave a copy of the editor visible. Only inspect
+    # the UI immediately next to the prompt, never arbitrary earlier output.
+    modal = re.compile(
+        r"^(?:[❯›] )?[1-9][.)] |^(?:Allow |Do you want to |Would you like to "
+        r"|Esc to cancel|Select an option|Browsing transcript|esc again to edit)"
+    )
+    if any(modal.match(line) for line in rows[y - 2:y] + rows[y + 1:]):
+        return "screen"
     return proof.decode()
 
 
@@ -67,6 +66,11 @@ def transcript(path, harness, session, since):
     if not os.path.isabs(path) or not os.path.isfile(path):
         return "unknown", ""
     turn, state = "", "unknown"
+    # Tool calls are children of one prompt. Their results and the next
+    # request do not end or renumber it, even when several calls overlap.
+    pending = set()
+    questions = set()
+    prompt = None
     bound = False
     with open(path, "rb") as stream:
         for line in stream:
@@ -87,14 +91,17 @@ def transcript(path, harness, session, since):
                     if not bound:
                         return "unknown", ""
                     turn, state = data["turn_id"], "running"
+                    pending.clear()
                 elif event in ("task_complete", "turn_aborted"):
                     if data.get("turn_id") != turn:
                         return "unknown", ""
                     state = "stopped" if event == "turn_aborted" and data.get("reason") == "interrupted" else "ended"
-                elif event in ("exec_command_begin", "exec_approval_request", "request_user_input"):
+                elif event in ("exec_approval_request", "request_user_input"):
                     state = "tool"
-                elif event == "exec_command_end" and state == "tool":
-                    state = "running"
+                elif event == "exec_command_begin":
+                    pending.add(data["call_id"])
+                elif event == "exec_command_end":
+                    pending.discard(data["call_id"])
                 else:
                     continue
             else:
@@ -103,20 +110,38 @@ def transcript(path, harness, session, since):
                 if kind == "user" and not row.get("isMeta"):
                     content = row["message"]["content"]
                     if isinstance(content, str):
-                        turn, state = row["uuid"], "running"
+                        prompt = row.get("promptId")
+                        turn = prompt or row["uuid"]
+                        state = "running"
+                        pending.clear()
+                        questions.clear()
                     elif row.get("rowSource") == "harness" and content in (
                         [{"type": "text", "text": "[Request interrupted by user]"}],
                         [{"type": "text", "text": "[Request interrupted by user for tool use]"}],
                     ):
-                        state = "stopped"
+                        # A delayed marker can appear below a newer user row.
+                        # An unbound marker ends our confidence, never the turn.
+                        state = "stopped" if prompt and row.get("promptId") == prompt else "unknown"
+                    elif isinstance(content, list):
+                        for part in content:
+                            if part.get("type") != "tool_result" or part.get("tool_use_id") not in pending:
+                                state = "unknown"
+                                break
+                            pending.remove(part["tool_use_id"])
+                            questions.discard(part["tool_use_id"])
                     else:
                         state = "unknown"
                 elif kind == "assistant":
-                    state = "tool" if row["message"].get("stop_reason") == "tool_use" else "ended"
+                    message = row["message"]
+                    for block in message.get("content", []):
+                        if block.get("type") == "tool_use":
+                            pending.add(block["id"])
+                            if block.get("name") == "AskUserQuestion":
+                                questions.add(block["id"])
+                    if not pending and message.get("stop_reason") not in (None, "tool_use"):
+                        state = "ended"
                 elif kind == "system" and row.get("subtype") == "turn_duration":
                     state = "ended"
-                elif kind == "api-request" and state == "tool":
-                    state = "running"
                 else:
                     continue
             if state == "running" and (kind == "user" or (kind == "event_msg" and event == "task_started")):
@@ -125,6 +150,8 @@ def transcript(path, harness, session, since):
                     state = "unknown"
     if not re.fullmatch("[A-Za-z0-9_-]{1,100}", turn):
         return "unknown", ""
+    if state == "running" and questions:
+        return "tool", turn
     return state, turn
 
 
@@ -134,7 +161,16 @@ def main(mode, harness, session, since, path, *args):
         return
     if mode == "check":
         expected, replies, number = args
-        high = max((int(f.name) for f in Path(replies).iterdir()
+        # Before reply one the pane has identity and schema but no replies
+        # directory. Missing parents, broken symlinks and failed reads refuse.
+        directory = Path(replies)
+        try:
+            files = list(directory.iterdir())
+        except FileNotFoundError:
+            if not directory.parent.is_dir() or directory.is_symlink():
+                raise
+            files = []
+        high = max((int(f.name) for f in files
                     if re.fullmatch("[0-9]{1,15}", f.name) and f.is_file()), default=0)
         if high + 1 != int(number) or transcript(path, harness, session, since) != ("running", expected):
             sys.exit(1)

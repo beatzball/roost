@@ -20,6 +20,11 @@ interrupt_result() {
 
 interrupt_number() {
   record_for "$pane" "$pane" && [ "$RF_STATE" = 0 ] || return 1
+  # Identity publishes the schema before the first reply. An unreadable
+  # directory, unlike a missing one, cannot establish a high-water mark.
+  if [ -e "$RF_DIR/replies" ] || [ -L "$RF_DIR/replies" ]; then
+    [ -d "$RF_DIR/replies" ] && [ -r "$RF_DIR/replies" ] && [ -x "$RF_DIR/replies" ] || return 1
+  fi
   roost_record_scan "$RF_DIR/replies"
   [ "$((ROOST_RECORD_MAX + 1))" = "$turn" ]
 }
@@ -59,8 +64,15 @@ roost_interrupt() {
   roost_send_guard_args "$guard_token" "$pane" "$expect_session" || interrupt_result 3 none agent
   harness="$GUARD_HARNESS"
   case "$harness" in claude|codex) ;; *) interrupt_result 3 none unsupported ;; esac
-  since="$(t display-message -pt "$pane" '#{@agent_since}')" || interrupt_result 3 none stamp
-  [[ "$since" =~ ^[0-9]+$ ]] || interrupt_result 3 none stamp
+  # A dialog resume gets a new badge timestamp but the original user
+  # message still identifies the foreground turn. Pre-upgrade panes know
+  # only the badge timestamp. Pin both values through the server decision.
+  local stamps badge
+  stamps="$(t display-message -pt "$pane" '#{@agent_since}/#{@roost-prompt-since}')" || interrupt_result 3 none stamp
+  [[ "$stamps" =~ ^[0-9]+/[0-9]*$ ]] || interrupt_result 3 none stamp
+  badge="${stamps%/*}"
+  since="${stamps#*/}"
+  [ -n "$since" ] || since="$badge"
   # The badge can stay working through a dialog admission, an idle
   # background hold or a second prompt. Require an uninterrupted run of
   # the same turn stamp and refuse all open or in-flight requests.
@@ -68,8 +80,10 @@ roost_interrupt() {
   # event writer snapshots the reply number before every prompt, including
   # one that began within the same badge second as its predecessor.
   claim="$expect_session/$turn"
-  guard="#{==:#{@agent_state}/#{@agent_since},working/$since}"
-  for opt in roost-ended roost-ended-turn roost-dialog roost-dialogs roost-dialog-admissions roost-dialog-writer roost-ask roost-background roost-blocked-on roost-stop-swallowed; do
+  # The shared session guard checks synchronize-panes in the server's
+  # action queue, after the probe, even for an explicit pane ID.
+  guard="#{==:#{@agent_state}/#{@agent_since}/#{@roost-prompt-since},working/$stamps}"
+  for opt in roost-turn-uncertain roost-ended roost-ended-turn roost-dialog roost-dialogs roost-dialog-admissions roost-dialog-writer roost-ask roost-background roost-blocked-on roost-stop-swallowed; do
     guard="#{&&:$guard,#{==:#{@$opt},}}"
   done
   guard="#{&&:$guard,#{!=:#{@roost-interrupt},$claim}}"
@@ -80,13 +94,16 @@ roost_interrupt() {
   local check arg
   local -a read_turn
   read_turn=(python3 -B "$reader")
-  key="$("${read_turn[@]}" start "$harness" "$expect_session" "$since" "$path")" || interrupt_result 3 none transcript
-  [ -n "$key" ] || interrupt_result 3 none inactive
   # A refusal here is definite. Do not take another sample if the cursor
   # moves, even when the pane still says working.
   proof="$("${read_turn[@]}" screen "$harness" "$expect_session" "$since" "$path" "$_SOCKET_FLAG" "$SOCKET" "$pane")" || interrupt_result 3 none screen
-  case "$proof" in queued|screen) interrupt_result 3 none "$proof" ;; esac
+  [ "$proof" != queued ] || interrupt_result 3 none queued
+  if [ -n "$(t show-options -pqv -t "$pane" @roost-turn-uncertain)" ]; then
+    interrupt_result 3 none uncertain_turn
+  fi
   [[ "$proof" =~ ^[0-9]+/[0-9]+/[0-9]+/[0-9]+$ ]] || interrupt_result 3 none screen
+  key="$("${read_turn[@]}" start "$harness" "$expect_session" "$since" "$path")" || interrupt_result 3 none transcript
+  [ -n "$key" ] || interrupt_result 3 none inactive
   before="$(t display-message -pt "$pane" '#{@roost-before-turn}/#{@roost-reply-turn}')" || interrupt_result 3 none turn
   [[ "$before" =~ ^(before/[0-9]*)?/[0-9]*$ ]] || interrupt_result 3 none turn
   [ "$before" = / ] || [ "$before" = "before/${before##*/}/${before##*/}" ] || interrupt_result 3 none turn

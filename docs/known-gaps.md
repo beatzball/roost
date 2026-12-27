@@ -15,10 +15,10 @@ Keep it short. When an entry is fixed, delete it.
 
 ### One Escape at the end of a turn (#388)
 
-The turn can finish between the last check and Escape, and a background
-completion or a prompt queued in that interval can start the next turn.
-An interrupt record for that new turn gives `sent` with `turn_changed`,
-never proof for the requested turn.
+A turn can end or a prompt can enter the queue after the last editor sample,
+so one Escape may reach the next turn: Claude starts the waiting prompt and
+Codex moves it to the draft. A stop in a different turn returns `sent` with
+`turn_changed`, never a receipt for the requested one.
 
 Measured 2026-12-27 on detached private tmux servers, with fresh homes,
 a 120 × 32 pane and loopback APIs holding a response open. Each trial sent
@@ -38,12 +38,27 @@ flush and scheduling, not timeouts.
 | Just finished, empty editor or a plain draft | One Escape left the editor intact. The permissions footer stayed visible. The second key opened rewind at 200, 350 and 500 ms. At 800 ms, 1.2 s, 2 s and 15 s it left the editor in place. | One Escape preserved the draft. In an empty editor the edit-previous-message hint lasted at least 15 seconds. A second Escape even then opened transcript browsing. |
 | Guarded `roost send` immediately after one idle Escape | The fake API received the new message. | The rollout recorded the new message and the fake API received it. |
 
-Both editors kept plain text in these trials. Roost refuses a draft because
-the interrupt shortcut can disappear, and a menu or a queued message can
-change what the same key does. Claude's queue can run before a second
-capture. Codex can keep a dim, empty prompt while a queue waits above it.
-The smoke test holds real streams open and checks each receipt again after
-an upgrade. The screen and the transcript must both be recognizable.
+The fix-round run used the installed prompt, tool and stop hooks in fresh
+panes, including turn one before the first reply was filed. Both clients published the session and transcript path through their own hooks. At 80×24, 120×32 and 200×50 the live matrix
+holds the same loopback API before the first delta, in a visible stream, in
+one or two foreground sleeps, before the response between calls, after
+a command and a write, and with an asynchronous shell beside a foreground
+answer. It exercises the Claude task list, both themes, both Codex approval
+policies, all six Claude permission modes and the Codex editor without a
+status line. The same checks cover resumed sessions and a submission after
+`/compact`. Claude sometimes wrote no interrupt receipt before the first
+text, so a delivered key there gave `unproved`. Only a harness interruption
+row bearing the submitted `promptId` proves the named Claude prompt.
+
+| Real hook observation at 120×32 | Claude | Codex |
+| --- | --- | --- |
+| Reply 1 filed, send returned 2, manual Escape, then a fresh submission | The badge stayed working. The prompt hook marked number 2 uncertain. It was usable again only under a fresh number after the next completion. | The interrupt hook filed 2 and went idle. The next submission worked under 3. |
+| One queued message | Enter ran the prompt hook while the original request was working. The mark survived the first Stop as the queued prompt ran. | Tab left turn 1 working. The normal finish filed 1, then the queued submission started 2 with no uncertainty mark. |
+
+In both queue trials the projected number was refused before delivery. The
+badge and editor alone cannot prove the number. Two final-command checks on
+a 401-column private window (two raw readers) also refused a synchronized
+target and a late switch to synchronization. Neither reader received a byte.
 
 ### `roost save` and `roost restore` (placement only): what the shape rests on (#51, #191)
 

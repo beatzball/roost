@@ -69,6 +69,33 @@ refuse() {
   assert_contains "$out" '"delivery":"none"' "$1 delivery"
   assert_file_absent "$work/keys" "$1 no key"
 }
+python3 -B "$root/tests/test-interrupt-reader.py" || exit 1
+# Exercise the real hook. The test socket is a path in the private
+# server directory and the hook deliberately requires its /roost suffix.
+ln -s "$ROOST_TEST_SOCK" "$ROOST_TEST_SOCKDIR/roost"
+report() {
+  env TMUX="$ROOST_TEST_SOCKDIR/roost,0,0" TMUX_PANE="$p" "$root/scripts/roost-agent-state" "$@" < /dev/null
+}
+report working --tool-hook
+assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" "" "a tool report stays on the same number"
+report working --prompt-hook
+refuse "working to working submission"
+assert_contains "$out" '"reason":"uncertain_turn"' "an aborted predecessor cannot name its successor"
+report working --tool-hook
+assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" 1 "a tool cannot rebind an uncertain number"
+T set -p -t "$p" @agent_state blocked
+report working --tool-hook
+assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" 1 "dialog resume retains the veto"
+# Accepting a command can advance @agent_since well after the actual user
+# row. It is still the foreground prompt until its terminal record appears.
+T set -p -t "$p" @agent_state idle
+report working --prompt-hook
+assert_eq "$(T show-options -pqv -t "$p" @roost-turn-uncertain)" "" "a new working turn clears the veto"
+stamp="$(T show-options -pqv -t "$p" @roost-prompt-since)"
+assert_eq "$stamp" "$(T show-options -pqv -t "$p" @agent_since)" "new number pins the original prompt time"
+T set -p -t "$p" @agent_state blocked
+report working --tool-hook
+assert_eq "$(T show-options -pqv -t "$p" @roost-prompt-since)" "$stamp" "tool resume keeps the original lower bound"
 for badge in idle blocked 'done'; do
   T set -p -t "$p" @agent_state "$badge"
   refuse "$badge"
@@ -110,6 +137,12 @@ done
 # History containing a fake header and status is not the queue or composer.
 printf '\033[31;1H• Queued follow-up inputs\033[34;1H%b\033[47;3H' "$working" > "$tty"
 cp "$tr" "$work/start"
+# The fake harness shows no progress line during streaming. A mock footer
+# in old output is insufficient when the live marker is gone.
+printf '\033[47;1H\033[K\033[47;3H' > "$tty"
+sleep .05
+refuse "false interrupt prompt in history"
+printf '\033[47;1H\033[1m›\033[0m \033[2mAsk Codex to do anything\033[0m\033[47;3H' > "$tty"
 for event in task_complete turn_aborted; do
   echo "{\"type\":\"event_msg\",\"payload\":{\"type\":\"$event\",\"turn_id\":\"first\"}}" >> "$tr"
   refuse "$event"
@@ -134,6 +167,8 @@ cat > "$work/shim/tmux" <<'SH2'
 case "$*" in
   *"send-keys -t $INTERRUPT_PANE Escape"*)
     case "${CHANGE:-}" in
+      sync) "$INTERRUPT_TMUX" "$1" "$2" set-window-option -t "$INTERRUPT_PANE" synchronize-panes on ;;
+      uncertain) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @roost-turn-uncertain 1 ;;
       badge) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @agent_state idle ;;
       turn) "$INTERRUPT_TMUX" "$1" "$2" set -p -t "$INTERRUPT_PANE" @roost-reply-turn 1 ;;
       cursor) printf '\033[47;4H' > "$INTERRUPT_TTY" ;;
@@ -146,6 +181,26 @@ exec "$INTERRUPT_TMUX" "$@"
 SH2
 chmod +x "$work/shim/tmux"
 export INTERRUPT_TTY="$tty" INTERRUPT_LOG="$tr"
+# Log keys on a sibling as well. It must get nothing even when the
+# window becomes synchronized immediately before the final command.
+sibling="$(T split-window -hdP -F '#{pane_id}' -t "$p" "stty raw -echo; exec cat > '$work/sibling'")"
+T resize-window -t "$p" -x 401
+T resize-pane -t "$p" -x 200
+T set-window-option -t "$p" synchronize-panes on
+refuse synchronized
+T set-window-option -t "$p" synchronize-panes off
+for change in sync uncertain; do
+  PATH="$work/shim:$PATH" CHANGE="$change" refuse "last gate $change"
+  T set-window-option -t "$p" synchronize-panes off
+  T set -pu -t "$p" @roost-turn-uncertain
+done
+assert_eq "$(cat "$work/sibling")" "" "no broadcast to the sibling"
+T kill-pane -t "$sibling"
+T resize-window -t "$p" -x 200
+T set -p -t "$p" @roost-turn-uncertain 1
+refuse ambiguous
+assert_contains "$out" '"reason":"uncertain_turn"' "an unnumbered successor has its own refusal"
+T set -pu -t "$p" @roost-turn-uncertain
 for change in badge turn cursor resize transcript; do
   PATH="$work/shim:$PATH" CHANGE="$change" refuse "last gate $change"
   T set -p -t "$p" @agent_state working
@@ -154,6 +209,12 @@ for change in badge turn cursor resize transcript; do
   printf '\033[47;3H' > "$tty"
   cp "$work/start" "$tr"
 done
+# Remove the scaffold that recording creates only on the first reply.
+rmdir "$ROOST_RECORD_PANE_DIR/replies" || exit 1
+printf '\033[44;1H\033[K\033[47;3H' > "$tty"
+# No visible progress row or footer on this control. The badge clock
+# moved during an approval but the prompt still belongs to the original turn.
+T set -p -t "$p" @agent_since "$((stamp+20))"
 touch "$work/prove"
 call
 assert_eq "$rc" 0 "running turn stops"

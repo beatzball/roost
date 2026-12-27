@@ -1757,8 +1757,9 @@ fi
 # recorded it, so an interrupted turn with no dialog in it could never be
 # recovered.
 #
-# Read only under --prompt-hook, which only Claude's UserPromptSubmit entry
-# passes (scripts/lib/roost-hooks.sh): never for a plain `working`, so
+# Read only under --prompt-hook. Claude's UserPromptSubmit entry passes
+# the payload (scripts/lib/roost-hooks.sh). Codex passes the flag with
+# empty stdin so its adapter can read identity. Never for a plain `working`, so
 # PostToolUse's hot path, an adapter's `roost state working` and a human's
 # pay nothing and read nothing. Not from a tty either, and not when stdin is
 # empty. A `working` that read no payload leaves an older record as it is --
@@ -2587,11 +2588,17 @@ if [ "$state" = "$prev" ] && [ "$stale_job" = 0 ]; then
   # round 1). Esc in Claude fires no hook, so a cut-off turn leaves the pane
   # reading working, and the next prompt's hook lands here as a repeat. A
   # `roost ask` mark the cut-off turn left would then decide the NEXT turn's
-  # badge. So a real prompt drops it here too. The raw read above already
-  # says whether there is one, so a pane with no mark -- nearly every
-  # prompt -- pays nothing, and the tool hook's hot path is not touched.
-  if [ "$prompt_hook" = 1 ] && [ -n "$ask_mark" ]; then
-    tmux -S "$sock" set-option -pu -t "$TMUX_PANE" @roost-ask 2>/dev/null || true
+  # badge. So a real prompt drops it here too. The tool hook's hot path
+  # stays untouched. In the same command remember that two DIFFERENT prompts
+  # can now share a reply number: working never ended, even for a moment.
+  # Neither a timestamp nor the most recent transcript row tells us which
+  # one the caller meant. Only the next numbered start can undo that doubt.
+  if [ "$prompt_hook" = 1 ]; then
+    repeat_wr=(set-option -p -t "$TMUX_PANE" @roost-turn-uncertain 1)
+    if [ -n "$ask_mark" ]; then
+      repeat_wr+=(';' set-option -pu -t "$TMUX_PANE" @roost-ask)
+    fi
+    tmux -S "$sock" "${repeat_wr[@]}" 2>/dev/null || true
   fi
   # The one repeat that is NOT a no-op: a Notification for a NEW dialog on a
   # pane that still reads blocked (flock round 1 on #38, reproduced). The first
@@ -2999,6 +3006,15 @@ else
     stamp_wr+=(set-option -p -t "$TMUX_PANE" @agent_state "$state"
               ';' set-option -p -t "$TMUX_PANE" @agent_since "$now"
               "${VER_WR[@]}")
+    # A permission dialog can move both the badge and its timestamp
+    # without assigning a new reply number. Keep a repeated prompt's veto
+    # across that resume, just as the event writer keeps @roost-before-turn.
+    if [ "$state" = working ] && [ "$prev" != blocked ]; then
+      # @agent_since follows the badge through a permission dialog. The
+      # foreground transcript still starts at the preceding prompt.
+      stamp_wr+=(';' set-option -pu -t "$TMUX_PANE" @roost-turn-uncertain
+                ';' set-option -p -t "$TMUX_PANE" @roost-prompt-since "$now")
+    fi
     # The turn's `roost ask` mark (#345, "THE TURN ENDS ON A QUESTION"
     # above) goes with every stamp but working from blocked, which is the
     # same turn going on after a dialog: a stamp that ends a turn has used it,
