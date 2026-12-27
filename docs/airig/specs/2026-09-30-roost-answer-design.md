@@ -1070,3 +1070,47 @@ the window size. Five runs of the 11 M12 cases at 80×24, 100×20 and
 200×50 gave 165/165 successful reads and answers. All fit. This includes
 the moved selection and the slow command with the approval still pending
 in the hook after the box disappears.
+
+## M14 — Claude Code blank lines and wrapped paths, 2026-12-27 (#411, #412)
+
+Claude Code 2.1.358, the fake Messages API and private tmux sockets from
+M13. Open each prompt at its final size. For each size below run
+`bash tests/live/dialog-overlap.sh shapes 80x24 50 DIR capture` with the
+size substituted, then repeat with 90. DIR is an existing scratch directory.
+50 and 90 count the characters of the relative filename including `.txt`.
+The 50 run also opens four Bash prompts. Keep only the last box, replacing
+the temporary project ID. The 40 openings and 20 resizes are in
+`tests/live/claude-shapes.json`. Replay them with `bash tests/test-dialog.sh`.
+
+| Opening size | Filename in header | Question on two rows | Bash description of 100 characters |
+| --- | --- | --- | --- |
+| 80×24 | 90 wraps | Edit 50 and all three at 90 | Two rows |
+| 100×20 | Both fit | All three at 90 | Two rows |
+| 120×32 | Both fit | Edit 90 | One bordered row |
+| 200×50 | Both fit | None | One bordered row |
+
+At 80 columns the 90-character name splits inside the word, at different
+points in the header and question. Where the name fits on its own line,
+Claude can move it whole to the next row. Compare both copies with the
+request, including punctuation and spaces. The 100-character description
+has a gutter even when it fits. A word wrap drops a separating space there.
+The complete description travels with the hook input in `dialog --json`.
+
+A blank line between commands, before the first command, and inside a
+here-document each left a row containing just ` │` after trimming screen
+padding. The here-document took five rows, including the blank third row.
+Compare each logical line in order, consuming soft wraps within that line.
+A missing or extra blank row changes the match even if joining all the
+nonblank text gives the same command. The hook retains the original input.
+
+After resizing 200×50 to 80×24 and 80×24 to 200×50, both copies of the
+name and the description reflowed. The two spacers can retain their
+opening layout. A resize during dispatch still invalidates the key check.
+
+Omit `capture` to read each fresh dialog, require `complete` and send
+`answer --expect` with its fingerprint. For each of the four opening sizes,
+the blank middle line, leading blank, here-document, long description,
+Edit, Create and Overwrite (each at both lengths) gave 5/5 approvals and
+5/5 denials per case. That is 200 approvals and 200 denials. Approval also
+checked the actual directory or file contents, including the empty line
+in the here-document. The resize probes above are screen replays.

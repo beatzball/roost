@@ -164,8 +164,11 @@ fi
 # down. Every response closes its connection, or the client waits on a stream
 # with no length.
 cat > "$D/fake.py" <<'PY'
-import http.server, json, re, sys, itertools, time
+import http.server, json, os, re, sys, itertools, time
 log, portfile, PROJ = sys.argv[1], sys.argv[2], sys.argv[3]
+# M14 uses the same basename for the Read and the following request.
+edit_path = PROJ + "/" + os.environ.get("SMOKE_FILE", "answer-smoke-edit.txt")
+create_path = PROJ + "/" + os.environ.get("SMOKE_FILE", "probe-write.txt")
 ids = itertools.count(1)
 order = None
 def say(s):
@@ -244,9 +247,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 say("RESULT " + " ".join(t.split())[:400])
                 blocks, what = [{"type": "text", "text": "SMOKE DONE"}], "final"
                 break
-            found = re.findall(r"ROOST-SMOKE-(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
+            found = re.findall(r"ROOST-SMOKE-(BLANK|LEAD|HEREDOC|DESC|BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-([a-z0-9]+)", t)
             if found:
-                m = re.match(r"(BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
+                m = re.match(r"(BLANK|LEAD|HEREDOC|DESC|BASH|ASK|READ|EDIT|WRITE|OVER|LINES|BORDER|WRAP|LONG|SLOW|PAIR|TEAM|CHILD|MAIN)-(.*)", "%s-%s" % found[-1])
                 break
         if m:
             # tests/live/dialog-overlap.sh. Delay the fake response to
@@ -277,11 +280,20 @@ class H(http.server.BaseHTTPRequestHandler):
             elif m.group(1) == "LINES":
                 blocks = [tool("Bash", {"command":"mkdir apple\nmkdir berry"})]
                 stop, what = "tool_use", "lines"
+            elif m.group(1) in ("BLANK", "LEAD", "HEREDOC", "DESC"):
+                command = {"BLANK":"mkdir apple\n\nmkdir berry", "LEAD":"\nmkdir apple",
+                           "HEREDOC":"cat > fruit <<'EOF'\napple\n\nberry\nEOF",
+                           "DESC":"mkdir apple"}[m.group(1)]
+                inp = {"command": command}
+                if m.group(1) == "DESC":
+                    inp["description"] = "Make " + "some " * 17 + "test files"
+                blocks = [tool("Bash", inp)]
+                stop, what = "tool_use", m.group(1)
             elif m.group(1) == "OVER":
-                blocks = [tool("Write", {"file_path": PROJ + "/answer-smoke-edit.txt", "content":"updated text\n"})]
+                blocks = [tool("Write", {"file_path": edit_path, "content":"updated text\n"})]
                 stop, what = "tool_use", "overwrite"
             elif m.group(1) == "WRITE" and "Write" in tools:
-                blocks = [tool("Write", {"file_path":PROJ + "/probe-write.txt", "content":"first line\nsecond line\n"})]
+                blocks = [tool("Write", {"file_path": create_path, "content":"first line\nsecond line\n"})]
                 stop, what = "tool_use", "write"
             elif m.group(1) == "BASH" and "Bash" in tools:
                 blocks = [tool("Bash", {"command": "mkdir answer-smoke-" + m.group(2),
@@ -290,10 +302,10 @@ class H(http.server.BaseHTTPRequestHandler):
             elif m.group(1) == "READ" and "Read" in tools:
                 # Claude refuses an Edit of a file it has not read, so the
                 # Edit case reads first, in a turn of its own.
-                blocks = [tool("Read", {"file_path": PROJ + "/answer-smoke-edit.txt"})]
+                blocks = [tool("Read", {"file_path": edit_path})]
                 stop, what = "tool_use", "read " + m.group(2)
             elif m.group(1) == "EDIT" and "Edit" in tools:
-                blocks = [tool("Edit", {"file_path": PROJ + "/answer-smoke-edit.txt",
+                blocks = [tool("Edit", {"file_path": edit_path,
                                         "old_string": "alpha", "new_string": "beta"})]
                 stop, what = "tool_use", "edit " + m.group(2)
             elif m.group(1) in ("ASK", "BORDER") and "AskUserQuestion" in tools:

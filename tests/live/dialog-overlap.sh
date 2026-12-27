@@ -11,7 +11,7 @@ export HOME="$scratch/home" CLAUDE_CONFIG_DIR="$scratch/home/.claude" CODEX_HOME
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_DATA_HOME="$scratch/data"
 export ROOST_LIVE_CLAUDE_DIR="$scratch/work" ROOST_RECORD_DIR="$scratch/records" ROOST_EVENTS=""
 export CLAUDE_SETTINGS="$scratch/settings.json" ROOST_NO_SHIM=1
-unset TMUX TMUX_PANE ROOST_SOCKET ZDOTDIR NO_COLOR CLAUDECODE
+unset SMOKE_FILE PI_CODING_AGENT_DIR COPILOT_HOME TMUX TMUX_PANE ROOST_SOCKET ZDOTDIR NO_COLOR CLAUDECODE
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
 export ANTHROPIC_AUTH_TOKEN=fixture CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 export ANTHROPIC_BASE_URL=http://127.0.0.1:1
@@ -28,6 +28,15 @@ fi
 (
   set +e
   set -o pipefail
+  # M14. bash tests/live/dialog-overlap.sh shapes 80x24 50 CAPTURE_DIR [capture]
+  # Repeat with 90 for longer filenames. Capture mode also resizes
+  # the two extreme sizes in both directions without answering the box.
+  actions="approve deny"
+  if [ "${1:-}" = shapes ]; then
+    case "$3" in 50|90) ;; *) exit 1 ;; esac
+    [ -d "$4" ] || exit 1
+    export SMOKE_FILE="$(printf '%0*d.txt' "$(($3-4))" 0)"
+  fi
   . "$here/tests/live/answer-smoke.sh"
   # bash tests/live/dialog-overlap.sh matrix 80x24 [repetitions]
   # M13. Resize before the first request. Each trial starts a fresh TUI
@@ -35,21 +44,30 @@ fi
   matrix() {
     local size="$1" word action trial fp i tag
     local -a choice
+    local words="BASH WRAP LINES EDIT WRITE OVER ASK BORDER"
+    local file="${SMOKE_FILE:-answer-smoke-edit.txt}"
+    if [ -n "${SMOKE_FILE:-}" ]; then
+      words="EDIT WRITE OVER"
+      [ "${#file}" = 50 ] && words="BLANK LEAD HEREDOC DESC $words"
+    fi
     case "$size" in
       80x24|80x30|100x20|120x32|200x50) ;;
       *) die "expected a measured M13 size" ;;
     esac
     for ((trial=1; trial<=${2:-5}; trial++)); do
-      for action in approve deny; do
-        for word in BASH WRAP LINES EDIT WRITE OVER ASK BORDER; do
+      for action in $actions; do
+        for word in $words; do
           tag="$size $trial $action $word"
           # Only remove the specific outputs of the previous fixture.
           rm -f "$PROJ/probe-write.txt"
           rmdir "$PROJ/answer-smoke-a1" "$PROJ"/part-??? "$PROJ/apple" "$PROJ/berry" 2>/dev/null || true
+          if [ -n "${SMOKE_FILE:-}" ]; then
+            rm -f "$PROJ/$file" "$PROJ/fruit"
+          fi
           start "$word"
           X resize-window -t "$PANE" -x "${size%x*}" -y "${size#*x}"
           if [ "$word" = EDIT ] || [ "$word" = OVER ]; then
-            echo alpha > "$PROJ/answer-smoke-edit.txt"
+            echo alpha > "$PROJ/$file"
             ask "$PANE" "ROOST-SMOKE-READ-r1"
             wait_state "$PANE" "done" 30 || die "$tag: missing Read"
           fi
@@ -57,6 +75,20 @@ fi
           ask "$PANE" "ROOST-SMOKE-$word-a1"
           wait_screen "$PANE" 'Do you want to|enter to select' 30 || { dump "$PANE"; die "$tag: prompt missing"; }
           sleep .5
+          if [ -n "${SMOKE_FILE:-}" ]; then
+            screen "$PANE" > "$3/$size-$word-${#file}" || die "$tag: capture"
+            if [ "$action" = capture ]; then
+              if [ "$size" = 200x50 ] || [ "$size" = 80x24 ]; then
+                local target=80x24
+                [ "$size" = 80x24 ] && target=200x50
+                X resize-window -t "$PANE" -x "${target%x*}" -y "${target#*x}"
+                sleep 1
+                screen "$PANE" > "$3/$size-$word-${#file}-$target" || die "$tag: resize"
+              fi
+              X kill-window -t "$PANE"
+              continue
+            fi
+          fi
           fp="$(R dialog --json "$PANE" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -79,10 +111,12 @@ print(d["fingerprint"])')" || { no "$tag: read"; dump "$PANE"; X kill-window -t 
               ASK|BORDER) grep -q '^RESULT .*Green' "$D/api.log" ;;
               BASH) [ -d "$PROJ/answer-smoke-a1" ] ;;
               WRAP) [ -d "$PROJ/part-029" ] ;;
-              LINES) [ -d "$PROJ/apple" ] && [ -d "$PROJ/berry" ] ;;
-              EDIT) grep -qx beta "$PROJ/answer-smoke-edit.txt" ;;
-              OVER) grep -qx 'updated text' "$PROJ/answer-smoke-edit.txt" ;;
-              WRITE) grep -qx 'second line' "$PROJ/probe-write.txt" ;;
+              LEAD|DESC) [ -d "$PROJ/apple" ] ;;
+              HEREDOC) [ "$(cat "$PROJ/fruit")" = "$(printf 'apple\n\nberry')" ] ;;
+              BLANK|LINES) [ -d "$PROJ/apple" ] && [ -d "$PROJ/berry" ] ;;
+              EDIT) grep -qx beta "$PROJ/$file" ;;
+              OVER) grep -qx 'updated text' "$PROJ/$file" ;;
+              WRITE) grep -qx 'second line' "$PROJ/${SMOKE_FILE:-probe-write.txt}" ;;
             esac && ok "$tag" || { no "$tag: result"; dump "$PANE"; }
           fi
           X kill-window -t "$PANE"
@@ -90,6 +124,14 @@ print(d["fingerprint"])')" || { no "$tag: read"; dump "$PANE"; X kill-window -t 
       done
     done
   }
+  if [ "${1:-}" = shapes ]; then
+    pass=0
+    fail=0
+    [ "${5:-}" = capture ] && actions=capture
+    matrix "$2" "${6:-5}" "$4"
+    printf '%d passed, %d failed\n' "$pass" "$fail"
+    exit "$fail"
+  fi
   if [ "${1:-}" = matrix ]; then
     # answer-smoke.sh shares its counters with ok, no and die.
     pass=0
@@ -173,7 +215,7 @@ if d["complete"] and d["tool_input"]["command"] == "mkdir probe-" + sys.argv[1]:
   # Reproduce M10 on each version, then exercise the public key path.
   boxes() {
     local word expect choice rc i size
-    echo "alpha" > "$PROJ/answer-smoke-edit.txt"
+    echo "alpha" > "$PROJ/$file"
     for word in LINES OVER BORDER BASH WRAP LONG EDIT WRITE ASK; do
       start "$word"
       if [ "$word" = EDIT ] || [ "$word" = OVER ]; then

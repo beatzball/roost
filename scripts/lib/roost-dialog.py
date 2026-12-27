@@ -18,7 +18,8 @@ def rule(row, glyph):
 
 def compact(text):
     # With exactly one open main request, wrap points and explicit newlines
-    # need no disambiguation. Only the comparison loses whitespace.
+    # need no disambiguation in labels. Only the comparison loses whitespace.
+    # Claude shell commands need the line boundaries too (M14).
     return "".join(text.split())
 
 
@@ -36,6 +37,30 @@ def numbered(rows, start, end, indent):
     return items
 
 
+def bordered(rows):
+    # M14. capture-pane strips the trailing space on an empty logical
+    # line, leaving just the border. Keep that row in the comparison.
+    if all(row == " │" or row.startswith(" │ ") for row in rows):
+        return [row[3:] for row in rows]
+
+
+def command_matches(command, rows):
+    # Every explicit LF needs another screen row. A soft wrap may split
+    # one logical line across several rows, even in the middle of a word.
+    # Never let a spare or missing blank row stand in for a wrap.
+    parts = iter(rows)
+    for remaining in command.split("\n"):
+        part = next(parts, None)
+        if part is None:
+            return False
+        while part != remaining:
+            if not part or not remaining.startswith(part):
+                return False
+            remaining = remaining[len(part):]
+            part = next(parts, None)
+    return next(parts, None) is None
+
+
 def permission(rows):
     if len(rows) < 10 or not re.fullmatch(
         r" tab to amend · (?:ctrl\+x ctrl\+k twice to stop background agents · )?esc to cancel", rows[-1]
@@ -50,14 +75,20 @@ def permission(rows):
     # M13: Claude drops both spacer rows together below 28 lines at
     # opening. A resize can preserve either layout. Keep both rules and
     # every body row. A lone spacer means an incomplete redraw.
-    spaced = not rows[3]
-    top = 4 if spaced else 3
+    top = next((i for i in range(3, prompt) if rule(rows[i], "╌")), None)
+    if top is None:
+        return
+    spaced = not rows[top-1]
+    header = rows[2:top - int(spaced)]
     bottom = prompt - 2 if spaced else prompt - 1
     if bottom <= top + 1 or (spaced and rows[prompt-1]):
         return
-    if not rule(rows[top], "╌") or rows[bottom] != rows[top]:
+    if rows[bottom] != rows[top] or not header or not header[0].startswith(" "):
         return
-    choices = numbered(rows, prompt+1, len(rows)-2, " ")
+    first = next((i for i in range(prompt+1, len(rows)-2) if rows[i].startswith(" ❯ 1. ")), None)
+    if first is None:
+        return
+    choices = numbered(rows, first, len(rows)-2, " ")
     if not 2 <= len(choices) <= 4 or choices[0] != ["Yes"] or choices[-1] != ["No"]:
         return
     if any(not opt[0].startswith("Yes, ") for opt in choices[1:-1]):
@@ -65,29 +96,43 @@ def permission(rows):
     head = re.fullmatch(r" (Bash command|Edit file|Create file|Overwrite file)", rows[1])
     if not head:
         return
-    title, question = head[1], rows[prompt]
+    title = head[1]
     body = rows[top+1:bottom]
-    if title == "Bash command" and question == " Do you want to proceed?":
+    if title == "Bash command" and rows[prompt:first] == [" Do you want to proceed?"]:
+        description = bordered(header)
+        if description is None and len(header) != 1:
+            return
+        if description is not None and not all(description):
+            return
         if len(body) == 1 and body[0].startswith(" "):
-            command = body[0][1:]
-        elif body[0].startswith(" │ ") and all(row.startswith(" │ ") for row in body):
+            command = [body[0][1:]]
+        else:
             # Claude wraps before the space and carries that space to the
             # next line. Only remove the border here. Preserve the original
             # shell whitespace in the private request and public JSON.
-            command = "".join(row[3:] for row in body)
-        else:
-            return
-        if command and not command.startswith("(value cannot be shown in full"):
-            return ("Bash", command)
-    if not rows[2].startswith(" "):
+            command = bordered(body)
+        if command and any(command) and not command[0].startswith("(value cannot be shown in full"):
+            return ("Bash", command, description)
         return
-    name = rows[2][1:]
-    if title == "Edit file" and question == " Do you want to make this edit to " + name + "?":
-        return ("Edit", name)
-    if title == "Overwrite file" and question == " Do you want to overwrite " + name + "?":
-        return ("Write", name)
-    if title == "Create file" and question == " Do you want to create " + name + "?":
-        return ("Write", name)
+    # The filename has a gutter when it wraps. The question wraps without
+    # one, either before the name or inside it. Require both copies in full.
+    pieces = bordered(header) if len(header) > 1 else [header[0][1:]]
+    if not pieces or not all(pieces):
+        return
+    name = "".join(pieces)
+    prompts = {"Edit file": ("Edit", " Do you want to make this edit to"),
+               "Overwrite file": ("Write", " Do you want to overwrite"),
+               "Create file": ("Write", " Do you want to create")}
+    if title not in prompts:
+        return
+    tool, prefix = prompts[title]
+    question = rows[prompt:first]
+    if len(question) == 1 and question[0] == prefix + " " + name + "?":
+        return (tool, name)
+    if len(question) == 2 and question[1].startswith(" "):
+        joined = question[0] + (question[1] if question[0] == prefix else question[1][1:])
+        if joined == prefix + " " + name + "?":
+            return (tool, name)
 
 
 def question(rows):
@@ -149,7 +194,12 @@ def matches(box, request):
     tool, value = box[:2]
     inp = request["tool_input"]
     if tool == "Bash":
-        return compact(inp["command"]) == compact(value)
+        # An unbordered single row can be Claude's own default label.
+        # A bordered description must be complete, even after a resize.
+        description = box[2]
+        if description is not None and " ".join(description) != inp.get("description"):
+            return False
+        return command_matches(inp["command"], value)
     if tool in ("Write", "Edit"):
         path = inp["file_path"]
         if path == value:

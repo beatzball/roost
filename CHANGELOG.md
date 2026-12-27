@@ -42,6 +42,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `roost dialog` and `roost answer` read Claude Code commands with blank
+  lines, wrapped Bash descriptions and wrapped filenames in Edit, Create
+  and Overwrite prompts. Both copies of the filename must match (#411, #412).
+
 - `roost dialog` and `roost answer` recognize Claude Code permission
   prompts opened in small panes such as 80×24. The whole command must
   still be visible (#408).
