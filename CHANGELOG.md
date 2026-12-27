@@ -48,6 +48,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `roost send` and `roost answer` no longer stop with "could not make or write
+  the send lock" when another sender drops its lock at that moment (#416).
+
 - `roost dialog` and `roost answer` recognize Claude Code permission
   prompts opened in small panes such as 80×24. The whole command must
   still be visible (#408).
