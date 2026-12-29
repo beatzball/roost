@@ -34,6 +34,8 @@
 # every server start (measured on tmux 3.3a, 3.4 and 3.6): keyed by socket and
 # pane alone, a restarted server's %0 would overwrite the dead server's %0.
 #
+# `nick` holds the friendly pane name beside `roost_id`. The reserved `name`
+# stays the spawn name.
 # Names reserved for later work (see the spec): name, session, window, cwd,
 # state, harness, session_id, and further per-turn sidecars
 # `replies/NNNNNN.<field>` (`.pane` is the one #42 uses, `.sent_by` the one
@@ -181,13 +183,16 @@ roost_record__put() {
 # Identity is written independently of replies. Keep the stable pane ID with
 # the same conversation record so revive can read it after the pane is gone.
 roost_record_identity_pane_id() {
-  local dir="$1" sock="$2" boot="$3" pane="$4" shown id
+  local dir="$1" sock="$2" boot="$3" pane="$4" shown id nick
   [ -n "$sock" ] || return 0
-  shown="$(tmux -S "$sock" display-message -p -t "$pane" '#{start_time}-#{pid} #{pane_id}' \
-    ';' show-options -pqv -t "$pane" @roost-id 2>/dev/null)" || return 0
-  [ "${shown%%$'\n'*}" = "$boot $pane" ] || return 0
-  id="${shown#*$'\n'}"
+  shown="$(tmux -S "$sock" display-message -p -t "$pane" '#{start_time}-#{pid} #{pane_id}|#{@roost-id}|#{@roost-nick}' 2>/dev/null)" || return 0
+  IFS='|' read -r shown id nick <<< "$shown"
+  [ "$shown" = "$boot $pane" ] || return 0
   case "$id" in p-???-???-?) roost_record__put "$dir/roost_id" "$id"$'\n' ;; esac
+  if [ -n "$nick" ]; then
+    . "${BASH_SOURCE[0]%/*}/roost-pane-name.sh"
+    if roost_pane_name_shape "$nick"; then roost_record__put "$dir/nick" "$nick"$'\n'; fi
+  fi
 }
 
 # roost_record_scan REPLIES_DIR -> ROOST_RECORD_COUNT, ROOST_RECORD_MIN,

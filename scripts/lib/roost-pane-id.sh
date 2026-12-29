@@ -86,16 +86,20 @@ roost_pane_id__reserve() {
 # its own ID, including when a different conversation takes over the pane.
 roost_pane_id__backfill_record() (
   [ "${ROOST_RECORD_DIR-unset}" != "" ] || exit 0
-  local tmux_call="$1" pane="$2" id="$3" expected="${4:-}" row boot
+  local tmux_call="$1" pane="$2" id="$3" expected="${4:-}" row boot nick
   . "${BASH_SOURCE[0]%/*}/roost-record.sh"
   roost_record_root
   [ -n "$ROOST_RECORD_ROOT" ] || exit 0
-  row="$("$tmux_call" display-message -p -t "$pane" '#{start_time}-#{pid} #{pane_id} #{@roost-id}' 2>/dev/null)" || exit 0
+  row="$("$tmux_call" display-message -p -t "$pane" '#{start_time}-#{pid} #{pane_id} #{@roost-id}|#{@roost-nick}' 2>/dev/null)" || exit 0
   boot="${row%% *}"
-  [ "$row" = "$boot $pane $id" ] || exit 0
+  nick="${row#*|}"
+  [ "${row%%|*}" = "$boot $pane $id" ] || exit 0
   [ -z "$expected" ] || [ "$boot" = "$expected" ] || exit 0
   roost_record_pane_dir "$boot" "$pane" && roost_record_schema "$ROOST_RECORD_PANE_DIR" || exit 0
   [ -f "$ROOST_RECORD_PANE_DIR/roost_id" ] || roost_record__put "$ROOST_RECORD_PANE_DIR/roost_id" "$id"$'\n'
+  if [ -n "$nick" ] && [ ! -f "$ROOST_RECORD_PANE_DIR/nick" ]; then
+    roost_record__put "$ROOST_RECORD_PANE_DIR/nick" "$nick"$'\n'
+  fi
 )
 
 # Resolve through pane-owned options only. Linked windows can show the same
@@ -114,20 +118,45 @@ roost_pane_id_find() {
   [ -n "$ROOST_PANE_ID_PANE" ]
 }
 
+# A move can change the ID while we draw a name. Check ownership on the
+# server queue and read back the winner. A failed draw for this same stamp
+# already warned once, so leave a retry to the next adoption.
+roost_pane_id__nick() {
+  local tmux_call="$1" pane="$2" id="$3" failed="${4:-}" ROOST_PANE_ID
+  ROOST_PANE_NICK="$("$tmux_call" show-options -pqv -t "$pane" @roost-nick 2>/dev/null)" || return 0
+  [ -z "$ROOST_PANE_NICK" ] && [ "$failed" != "$id" ] || return 0
+  roost_pane_name_for "$id" || return 0
+  "$tmux_call" if-shell -F -t "$pane" "#{==:#{@roost-id},$id}" \
+    "set-option -po -t $pane @roost-nick $ROOST_PANE_NICK" >/dev/null 2>&1 || true
+  ROOST_PANE_NICK="$("$tmux_call" show-options -pqv -t "$pane" @roost-nick 2>/dev/null)" || true
+}
+
 # Put the duplicate check and stamp on one tmux command queue. The registry
 # coordinates new IDs across servers. This check also covers a restore of an
 # already issued ID and IDs already on this server from another state root.
 # -o makes concurrent adoption of the same pane keep the first stamp.
 roost_pane_id__stamp() {
-  local tmux_call="$1" pane="$2" id="$3" boot="${4:-}" cond
+  local tmux_call="$1" pane="$2" id="$3" boot="${4:-}" cond stamp failed=""
   case "$pane" in %*) ;; *) return 1 ;; esac
   case "${pane#%}" in ''|*[!0123456789]*) return 1 ;; esac
   cond="#{m:* $id *,#{S:#{W:#{P: #{@roost-id} }}}}"
   if [ -n "$boot" ]; then cond="#{||:$cond,#{!=:#{start_time}-#{pid}/#{pane_id},$boot/$pane}}"; fi
-  "$tmux_call" if-shell -F -t "$pane" "$cond" '' \
-    "set-option -po -t $pane @roost-id $id" >/dev/null 2>&1 || return 1
+  stamp="set-option -po -t $pane @roost-id $id"
+  # Measured on tmux 3.6: when -o fails inside an if-shell command list,
+  # tmux skips every later command. A losing caller cannot stamp its name
+  # over the name belonging to the winning ID.
+  if roost_pane_name_for "$id"; then
+    stamp="$stamp ; set-option -p -t $pane @roost-nick $ROOST_PANE_NICK"
+  else
+    failed="$id"
+  fi
+  "$tmux_call" if-shell -F -t "$pane" "$cond" '' "$stamp" >/dev/null 2>&1 || return 1
   ROOST_PANE_ID="$("$tmux_call" show-options -pqv -t "$pane" @roost-id 2>/dev/null)" || return 1
-  roost_pane_id__on_boot "$tmux_call" "$pane" "$boot"
+  roost_pane_id__on_boot "$tmux_call" "$pane" "$boot" || return 1
+  if [ -n "$ROOST_PANE_ID" ]; then
+    roost_pane_id__nick "$tmux_call" "$pane" "$ROOST_PANE_ID" "$failed" || true
+  fi
+  return 0
 }
 
 roost_pane_id__on_boot() {
@@ -142,8 +171,10 @@ roost_pane_id_ensure() {
   [ -n "$pane" ] || return 1
   id="$("$tmux_call" show-options -pqv -t "$pane" @roost-id 2>/dev/null)" || return 1
   if [ -n "$id" ]; then
-    roost_pane_id_parse "$id" && [ "$id" = "$ROOST_PANE_ID" ] && roost_pane_id__on_boot "$tmux_call" "$pane" "$boot"
-    return
+    roost_pane_id_parse "$id" && [ "$id" = "$ROOST_PANE_ID" ] || return 1
+    roost_pane_id__on_boot "$tmux_call" "$pane" "$boot" || return 1
+    roost_pane_id__nick "$tmux_call" "$pane" "$id" || true
+    return 0
   fi
   if [ "${3:-}" != restore ]; then
     if [ -n "$boot" ]; then
@@ -252,10 +283,14 @@ roost_pane_id_move() {
     [ -e "$ROOST_PANE_ID_BUCKET/$fresh" ] || return 1
   done
   [ "$n" -lt 64 ] || return 1
+  local from_nick="set-option -pu -t $from @roost-nick" to_nick="set-option -pu -t $to @roost-nick"
+  # Clear a previous occupant's name when the new ID has none.
+  if roost_pane_name_for "$fresh"; then from_nick="set-option -p -t $from @roost-nick $ROOST_PANE_NICK"; fi
+  if roost_pane_name_for "$id"; then to_nick="set-option -p -t $to @roost-nick $ROOST_PANE_NICK"; fi
   claims="#{S:#{W:#{P:#{?#{==:#{@roost-id},$id},#{?#{==:#{pane_id},$from},y,x},#{?#{==:#{@roost-id},$fresh},x,}}}}}"
   cond="#{&&:#{==:#{start_time}-#{pid}/#{pane_id},$boot/$to},#{m/r:^y+$,$claims}}"
   [ "$("$tmux_call" if-shell -F -t "$to" "$cond" \
-    "set-option -p -t $from @roost-id $fresh ; set-option -p -t $to @roost-id $id ; display-message -p moved" '' 2>/dev/null)" = moved ]
+    "set-option -p -t $from @roost-id $fresh ; set-option -p -t $to @roost-id $id ; $from_nick ; $to_nick ; display-message -p moved" '' 2>/dev/null)" = moved ]
 }
 
 roost_target_boot_condition() {

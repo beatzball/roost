@@ -6955,11 +6955,14 @@ EOF
   status)
     # Adopt panes opened by hand on first status or whoami. The format is a
     # cheap prefilter. The allocator checks the pane's own option again.
+    # Older panes may need only a name. Keep empty IDs in their own field
+    # with | so a name cannot shift into the ID column.
     adopted=0
-    while IFS=' ' read -r pane pane_address; do
-      [ -n "$pane" ] && [ -z "$pane_address" ] || continue
+    while IFS='|' read -r pane pane_address pane_nick; do
+      [ -n "$pane" ] || continue
+      [ -z "$pane_address" ] || [ -z "$pane_nick" ] || continue
       if roost_pane_id_ensure t "$pane" && [ "$ROOST_PANE_ID_NEW" = 1 ]; then adopted=1; fi
-    done < <(t list-panes -a -F '#{pane_id} #{@roost-id}' 2>/dev/null || true)
+    done < <(t list-panes -a -F '#{pane_id}|#{@roost-id}|#{@roost-nick}' 2>/dev/null || true)
     if [ "$adopted" = 1 ]; then
       . "$ROOST_HOME/scripts/lib/roost-shape.sh"
       roost_shape_save_now "$_SOCKET_FLAG" "$SOCKET" status
