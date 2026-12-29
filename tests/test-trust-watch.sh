@@ -71,6 +71,18 @@ until_opt() {
   return 1
 }
 
+# until_event TEXT — wait, bounded, for the event log to hold TEXT. The watcher
+# changes the badge first and writes the line after it, so a badge that is
+# right does not mean that the line is there yet (#409).
+until_event() {
+  local n=100
+  while [ "$n" -gt 0 ]; do
+    cat "$work/events"/0* 2>/dev/null | grep -qF -- "$1" && return 0
+    sleep 0.1; n=$((n - 1))
+  done
+  return 1
+}
+
 echo "=== Claude's dialog: blocked, send refuses, answer refuses, a person answers, the badge goes"
 rc=0; p="$(cd "$work/plain" && "$ROOST" spawn claudish "$work/dialog" "$HERE/tests/fixtures/trust-claude.txt" "$work/log.c")" || rc=$?
 assert_eq "$rc" 0 "spawn with a command exits 0"
@@ -82,6 +94,7 @@ assert_eq "$(opt "$p" @roost-blocked-on)" "trust dialog: $work/plain" "@roost-bl
 since="$(opt "$p" @agent_since)"
 case "$since" in ''|*[!0-9]*) ok=1 ;; *) ok=0 ;; esac
 assert_true "$ok" "@agent_since is a fresh stamp [$since]"
+until_event "\"from\":null,\"to\":\"blocked\""
 ev="$(cat "$work/events"/0* 2>/dev/null)"
 assert_contains "$ev" "\"pane\":\"$p\"" "the event log has a line for the pane"
 assert_contains "$ev" "\"from\":null,\"to\":\"blocked\"" "from null to blocked"
@@ -109,6 +122,7 @@ until_opt "$p" @agent_state "" 80
 assert_eq "$(opt "$p" @agent_state)" "" "once the dialog leaves the screen the badge is gone"
 assert_eq "$(opt "$p" @agent_since)" "" "and its stamp"
 assert_eq "$(opt "$p" @roost-blocked-on)" "" "and @roost-blocked-on"
+until_event "\"from\":\"blocked\",\"to\":null"
 ev="$(cat "$work/events"/0* 2>/dev/null)"
 assert_contains "$ev" "\"from\":\"blocked\",\"to\":null" "the event log has the clear"
 rc=0; "$ROOST" send "$p" "after" >/dev/null 2>"$work/err" || rc=$?

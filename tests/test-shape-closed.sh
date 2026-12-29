@@ -27,6 +27,8 @@ gen_of() { cat "$1/gen" 2>/dev/null || printf -- '-'; }
 nhist() { ls "$1/history" 2>/dev/null | wc -l | tr -d ' '; }
 trig() { sed -n 's/^trigger //p;/^$/q' "$1/shape" 2>/dev/null; }
 wait_at() { local i=0; while [ "$i" -lt 100 ]; do ls "$1".at.* >/dev/null 2>&1 && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
+# wait_want TRIGGER — wait, bounded, until that cause waits for the next round.
+wait_want() { local i=0; while [ "$i" -lt 100 ]; do ls "$SD/want/$1"* >/dev/null 2>&1 && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
 settle() { shape_settle "$SD"; }
 # kills BOOT — every pane id named by a kill file of that boot, sorted, one line.
 kills() { cat "$SD/closed/$1"/kill.* 2>/dev/null | sort -u | tr '\n' ' '; }
@@ -92,7 +94,19 @@ TL new-session -d -s other 'ENV= exec /bin/sh'
 o1="$(TL display -p -t '=other:' '#{pane_id}')"
 o2="$(TL split-window -d -P -F '#{pane_id}' -t "$o1" 'ENV= exec /bin/sh')"
 settle
-TL kill-session -t '=other'; settle
+# This kill fires window-unlinked AND session-closed, each with a save of its
+# own. The two see the same fleet, so whichever saves second writes nothing
+# and its label is never on disk (#409). Hold a saver past its listing until
+# both causes wait in want/: the next round then takes them together.
+H="$SHAPE_TMP/hold-sess"
+TL set-environment -g ROOST_TEST_SAVE_HOLD_AFTER_LIST "$H"
+TL rename-window -t '=main:1' hold-sess
+wait_at "$H"; assert_true $? "a hook's saver is held after its listing"
+TL set-environment -gu ROOST_TEST_SAVE_HOLD_AFTER_LIST
+TL kill-session -t '=other'
+wait_want window-unlinked && wait_want session-closed
+assert_true $? "kill-session (not the last): both its hooks ask for a save"
+: > "$H"; settle
 assert_eq "$(kills "$BOOT")" "$(printf '%s\n' "$o1" "$o2" | sort | tr '\n' ' ')" "kill-session (not the last): its panes"
 assert_contains "$(trig "$SD")" "session-closed" "...the save after it is labelled session-closed"
 rm -rf "$SD/closed"
