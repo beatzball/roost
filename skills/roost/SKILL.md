@@ -11,8 +11,8 @@ each agent is a pane. These commands let you coordinate with sibling agents.
 ## Preflight — are you inside roost?
 
 If roost's `SessionStart` hook is wired, your context already opens with a line
-naming this pane — "This pane is `p-k7q-2x9-z`". That id is YOUR address, and its
-presence means you are inside roost.
+naming this pane — "This pane is swift-otter (p-k7q-2x9-z, %3)". That line
+means you are inside roost and gives you your address.
 
 **Its absence proves nothing.** That hook is opt-in: the user merges it into
 their Claude settings by hand, and a settings file written before the hook
@@ -43,8 +43,8 @@ alone. See `AGENTS.md`; in particular, never run `tmux kill-server` without
 `roost status` lists every session and pane with its state, e.g.:
 
 ```
-    p-k7q-2x9-z  %3  main:1.1 api  [working]
-    p-000-100-8  %7  main:2.1 web  [blocked]
+    p-k7q-2x9-z swift-otter  %3  main:1.1 api  [working]
+    p-000-100-8 quiet-heron  %7  main:2.1 web  [blocked]
 ```
 
 If you are going to PARSE the output, do not parse that text — it is for people
@@ -55,12 +55,17 @@ Each prints one JSON document with `"schema": 1`; failures print nothing on
 stdout and keep their exit status. The fields are documented on the "Driving a
 Fleet" docs page.
 
-## Targets are stable ids
+## Target a pane by name or stable ID
 
 `whoami` prints your stable address. `status` lists the stable addresses of
-the other panes. Use them across restores, renames and reordering. `spawn`,
-`split` and `view` print a tmux number such as `%7` for immediate use. Window
-names and `session:window.pane` also work.
+the other panes. Each pane also has a name such as `swift-otter`. Use it
+wherever its stable ID works, across restores, renames and reordering.
+`roost whoami --nick` gives you that name for a return address such as
+`[from swift-otter]`. If the pane has no name, it falls back to the usual
+`roost whoami` address.
+
+`spawn`, `split` and `view` print a tmux number such as `%7` for immediate use.
+Window names and `session:window.pane` also work.
 
 State is per-pane. A pane opened with `roost split` is a real agent: it has its
 own badge, appears in the switcher, and is addressable by its `%N` for `send`,
@@ -73,7 +78,7 @@ a shell command, a log tail, or a pager is not an agent and never shows a state.
 ## Spawn a co-agent (a new window, no focus stealing)
 
 ```sh
-me="$(roost whoami)"
+me="$(roost whoami --nick)"
 helper="$(roost spawn helper claude)"  # NAME, then the command → its %N
 # send waits, bounded (15 s), for a pane spawn just started to draw, and
 # refuses (exit 3) a trust dialog instead of typing into it. See below for the
@@ -568,7 +573,7 @@ instead of your answer.
 
 ## The coordination idiom
 
-1. `me="$(roost whoami)"` — confirm you're in roost and learn your address.
+1. `me="$(roost whoami --nick)"` — confirm you're in roost and learn your address.
 2. `roost status` — find a target, or `roost spawn`/`roost split` a helper.
 3. `out="$(roost send --from "$me" TARGET "[from $me] <task>")"; rc=$?` then
    `read -r pane turn <<<"$out"` — keep both, and read `$rc` from `send`, not
