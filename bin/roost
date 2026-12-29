@@ -623,7 +623,11 @@ resolve_was() {
   RW_STABLE_MISSING=0
   if roost_pane_id_target "$raw"; then
     if ! roost_pane_id_parse "$raw"; then
-      echo "roost $verb: '$raw' is not a valid pane id" >&2
+      if [ -n "$ROOST_PANE_NAME_INPUT" ]; then
+        echo "roost $verb: no pane is called $ROOST_PANE_NAME_INPUT" >&2
+      else
+        echo "roost $verb: '$raw' is not a valid pane id" >&2
+      fi
       return 1
     fi
     local id_rc=0
@@ -631,9 +635,17 @@ resolve_was() {
     case "$id_rc" in
       0) RW_TARGET="$ROOST_PANE_ID_PANE"; RW_STABLE_INPUT="$raw"; RW_STABLE_ID="$ROOST_PANE_ID"
          RW_STABLE_BOOT="$ROOST_PANE_ID_BOOT"; return 0 ;;
-      2) echo "roost $verb: pane id '$raw' is ambiguous" >&2 ;;
+      2) if [ -n "$ROOST_PANE_NAME_INPUT" ]; then
+           echo "roost $verb: pane name '$raw' is ambiguous" >&2
+         else
+           echo "roost $verb: pane id '$raw' is ambiguous" >&2
+         fi ;;
       *) RW_STABLE_MISSING=1
-         echo "roost $verb: no pane with id '$raw' on this server" >&2 ;;
+         if [ -n "$ROOST_PANE_NAME_INPUT" ]; then
+           echo "roost $verb: $ROOST_PANE_NAME_INPUT ($ROOST_PANE_ID) has closed" >&2
+         else
+           echo "roost $verb: no pane with id '$raw' on this server" >&2
+         fi ;;
     esac
     return 1
   fi
@@ -1865,6 +1877,10 @@ case "${1:-up}" in
     fi
     name="$2"; shift 2
     reject_bad_name "$name" spawn
+    if roost_pane_name_is "$name"; then
+      echo "roost spawn: $name looks like a pane name; pick another name for the window" >&2
+      exit 2
+    fi
     resolve_tmux_targets spawn 'abdkPSc:e:F:n:t:' "$@" || exit 2
     roost_placement_check_view spawn || exit 2
     # The worktree is made before the session and the pane, so a refusal

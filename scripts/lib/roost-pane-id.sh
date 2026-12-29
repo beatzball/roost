@@ -25,8 +25,19 @@ roost_pane_id__residue() {
 # Normalize into ROOST_PANE_ID. The prefix is syntax, not a check digit.
 roost_pane_id_parse() {
   local LC_ALL=C compact="${1//-/}" digits
+  ROOST_PANE_NAME_INPUT=""
   ROOST_PANE_ID=""
   roost_pane_id_target "$1" || return 1
+  # A name never equals its ID, so callers checking [ "$x" = "$ROOST_PANE_ID" ]
+  # still accept stable IDs only. Resolving parses the stored ID recursively.
+  case "$1" in
+    [pP]-*) ;;
+    *)
+      local folded="$ROOST_PANE_NAME_TEXT" rc=0
+      roost_pane_name_resolve "$folded" || rc=$?
+      ROOST_PANE_NAME_INPUT="$folded"
+      return "$rc" ;;
+  esac
   case "$compact" in *[ABCDEFGHIJKLMNOPQRSTUVWXYZilo]*)
     compact="$(printf '%s' "$compact" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZilo' 'abcdefgh1jk1mn0pqrstuvwxyz110')" ;;
   esac
@@ -41,10 +52,13 @@ roost_pane_id_parse() {
 # A colon qualifies a tmux target, even when its session starts with p-.
 # Reserve bare p- addresses, including a bad check digit or an extra dot,
 # so a malformed ID can never fall back to a tmux name match.
+# Pane names reserve address space for the same reason (#268). Check shape
+# first, then the name file, then the lists only for an unissued spelling.
 roost_pane_id_target() {
   # Compact forms keep the initial hyphen. Other p-prefixed words such as
   # "postgres" are ordinary window names regardless of their checksum.
-  case "$1" in *:*) return 1 ;; [pP]-*) return 0 ;; *) return 1 ;; esac
+  case "$1" in *:*) return 1 ;; [pP]-*) return 0 ;; esac
+  roost_pane_name_is "$1"
 }
 
 roost_pane_id__new() {
