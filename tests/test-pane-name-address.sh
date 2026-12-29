@@ -125,9 +125,21 @@ done
 
 # Closing consumes the pane. Restore its identity at the same tmux number
 # on a fresh server for each spelling so even the close output can match.
+# On tmux 3.4 starting a session while the old server is shutting down can
+# fail with "server exited unexpectedly". Wait for its PID to disappear
+# because tmux can leave the socket file behind after it exits.
 for target in "$id" "$nick" "$upper"; do
   if [ "$target" != "$id" ]; then
+    old_pid="$(T display -p '#{pid}')"
     T kill-server
+    for ((attempt=0; attempt<100; attempt++)); do
+      kill -0 "$old_pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    if [ "$attempt" -eq 100 ]; then
+      echo "FAIL: timed out waiting for tmux server PID $old_pid to exit" >&2
+      exit 1
+    fi
     T -f /dev/null new-session -d -s main 'exec sleep 300'
     for ((i=1; i<=${pane#%}; i++)); do T new-window -d 'exec sleep 300'; done
     roost_pane_id_restore T "$pane" "$id" || exit 1
