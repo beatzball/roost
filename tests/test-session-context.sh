@@ -78,8 +78,9 @@ ev="$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdi
 assert_eq "$ev" "SessionStart" "hookEventName is exactly SessionStart"
 
 text="$(printf '%s' "$out" | ctx 2>/dev/null)"
+nick="$(tmux -S "$s" show -pqv -t "$spane" @roost-nick)"
 roost_id="$(tmux -S "$s" show -pqv -t "$spane" @roost-id)"
-assert_contains "$text" "This pane is $roost_id ($spane)" "the injected context starts with the stable address"
+assert_contains "$text" "This pane is $nick ($roost_id, $spane)" "the injected context starts with the name and stable address"
 assert_contains "$text" "$spane" "the injected context names this pane's own id"
 assert_contains "$text" "roost split" "the injected context steers at roost split"
 assert_contains "$text" "roost send" "the injected context steers at roost send"
@@ -107,7 +108,7 @@ base="$out"
 tmux -S "$s" set-option -p -t "$spane" @roost-was %930
 out2="$(in_roost "$SC" </dev/null 2>/dev/null)"
 text2="$(printf '%s' "$out2" | ctx 2>/dev/null)"
-assert_contains "$text2" "This pane is $roost_id ($spane) (it was %930 before a restore)" "with @roost-was %930: the context adds the id it had before the restore"
+assert_contains "$text2" "This pane is $nick ($roost_id, $spane) (it was %930 before a restore)" "with @roost-was %930: the context adds the id it had before the restore"
 assert_eq "$(printf '%s' "$out2" | sed 's/ (it was %930 before a restore)//')" "$base" "...and nothing else changes"
 tmux -S "$s" set-option -pu -t "$spane" @roost-was
 out3="$(in_roost "$SC" </dev/null 2>/dev/null)"

@@ -58,12 +58,13 @@ caller="$(T display -p '#{pane_id}')"
 assert_eq "$(id_of "$caller")" '' "a manually opened pane starts without an ID"
 me="$(in_pane "$caller" "$ROOST" whoami)"
 valid "$me"; assert_true $? "whoami adopts the caller and prints its stable ID"
+nick="$(T show -pqv -t "$caller" @roost-nick)"
 T set -p -t "$caller" @roost-role coordinator
-assert_contains "$(R status)" "$me coordinator  $caller" "status puts the ID and role before the tmux number"
+assert_contains "$(R status)" "$me $nick coordinator  $caller" "status puts the ID, name and role before the tmux number"
 assert_contains "$(R status --json)" "\"roost_id\":\"$me\",\"role\":\"coordinator\",\"id\":\"$caller\"" "status JSON includes the stable ID and role"
 context="$(in_pane "$caller" "$HERE/scripts/roost-session-context" </dev/null)"
-assert_contains "$context" "This pane is $me ($caller)" "SessionStart leads with the stable ID"
-assert_contains "$context" "roost send $me" "SessionStart gives the stable address for replies"
+assert_contains "$context" "This pane is $nick ($me, $caller)" "SessionStart includes the name and stable ID"
+assert_contains "$context" "roost send $nick" "SessionStart gives the name for replies"
 
 worker="$(R spawn worker "exec /bin/sh '$HERE/tests/fixtures/turn-agent.sh' '$HERE/scripts/roost-agent-state' 0 0.5")"
 require_pane "$worker" worker

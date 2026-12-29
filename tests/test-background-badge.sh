@@ -133,7 +133,13 @@ assert_contains "$(prow "$pq")" "G background " "switcher: the ? pane's row"
 assert_contains "$(prow "$pb")" "W working " "switcher: the working pane's row is unchanged"
 # The state column is as wide as its widest word, so the rows still line up.
 ca="$(prow "$pa" | cut -f4)"; cb="$(prow "$pb" | cut -f4)"
-assert_eq "$(printf '%s' "${ca%%$pa*}" | wc -m | tr -d ' ')" "$(printf '%s' "${cb%%$pb*}" | wc -m | tr -d ' ')" "switcher: the pane id starts in the same column on both rows"
+# Step back over the variable-width name and stable ID to measure where
+# the pane column starts. Check the whole address on each row first.
+addr_a="$(T display -p -t "$pa" '#{@roost-nick} #{@roost-id} #{pane_id}')"
+addr_b="$(T display -p -t "$pb" '#{@roost-nick} #{@roost-id} #{pane_id}')"
+assert_contains "$ca" "$addr_a" "switcher: the held row has the full pane address"
+assert_contains "$cb" "$addr_b" "switcher: the working row has the full pane address"
+assert_eq "$(printf '%s' "${ca%%"$addr_a"*}" | wc -m | tr -d ' ')" "$(printf '%s' "${cb%%"$addr_b"*}" | wc -m | tr -d ' ')" "switcher: the pane address starts in the same column on both rows"
 # With no held pane at all, the column is the old 8 wide: nothing moves.
 rows_plain="$(printf '%s\n' "$rows" | awk -F'\t' -v p="$pb" '$3==p')"
 assert_contains "$rows_plain" "W working " "switcher: a working row reads as before"

@@ -41,7 +41,7 @@
 #                            run one action of the omnibar (prefix o) as a plain command: spawn PRESET [window|split|worktree], open FILE (in preen), move join|break|window|session PANE [WINDOW|SESSION], send BRIEF PANE, close-done PANE...|--all, or an action from an actions file (roost's config/actions, an extension's roost-actions as EXT:NAME, then ${XDG_CONFIG_HOME:-~/.config}/roost/actions). Every input is positional; a missing or bad one exits 2. --focus CLIENT moves that client to the pane a spawn made (the popup passes it; without it focus never moves)
 #   roost do [--list [--json]] | --inputs ACTION [PICK...] | --choices KIND [--pane TGT]
 #                            list the actions (NAME, SOURCE, INPUTS); the next input kind ACTION needs after PICK..., nothing when complete; the candidates for one input kind, VALUE<TAB>LABEL, best first
-#   roost whoami [--json]    print this pane's stable roost ID
+#   roost whoami [--nick] [--json]    print this pane's stable roost ID or name
 #   roost targets [--neru] [--client NAME]
 #                            print where the other tabs and panes are in the client that has focus, one per line, in cells: COL ROW COLS ROWS KIND ID TITLE, tab-separated. Exit 1 when no roost client has focus. --neru is a filter for a keyboard click tool: it reads `neru query hints --json` and puts them in, on screen coordinates; with nothing to add, the list goes through as it came. Needs python3 for --neru
 #   roost ssh HOST [ARGS]    run roost on a remote host (agents there, driven here)
@@ -1776,7 +1776,10 @@ case "${1:-up}" in
     fi
     if [ "${2:-}" = "--json" ]; then
       . "$ROOST_HOME/scripts/lib/roost-jsonout.sh"
-      roost_jsonout_emit whoami roost_id z "$ROOST_PANE_ID" pane s "$me" || roost_jsonout_fail whoami
+      roost_jsonout_emit whoami roost_id z "$ROOST_PANE_ID" pane s "$me" nick z "$ROOST_PANE_NICK" || roost_jsonout_fail whoami
+      exit 0
+    elif [ "${2:-}" = "--nick" ] && [ -n "$ROOST_PANE_NICK" ]; then
+      printf '%s\n' "$ROOST_PANE_NICK"
       exit 0
     fi
     printf '%s\n' "${ROOST_PANE_ID:-$me}"
@@ -1938,6 +1941,7 @@ case "${1:-up}" in
     fi
     roost_pane_id_ensure t "$new" "" "${RW_STABLE_BOOT:-}" || true
     sp_rid="${ROOST_PANE_ID:-}"
+    sp_nick="${ROOST_PANE_NICK:-}"
     # Naming is best-effort; the pane id is the contract. A short-lived CMD's
     # pane can already be gone by the time we set-option — don't let that abort
     # the command and swallow the id we already have.
@@ -1976,11 +1980,11 @@ case "${1:-up}" in
         roost_jsonout_emit spawn pane s "$new" roost_id z "$sp_rid" name s "$name" \
           worktree s "$ROOST_WT_PATH" branch s "$ROOST_WT_BRANCH" base s "$ROOST_WT_BASE" \
           base_commit s "$ROOST_WT_BASE_COMMIT" excluded b "$ROOST_WT_EXCLUDED" copied r "$ROOST_WT_COPIED_JSON" \
-          || roost_jsonout_fail spawn
+          nick z "$sp_nick" || roost_jsonout_fail spawn
       else
         roost_jsonout_emit spawn pane s "$new" roost_id z "$sp_rid" name s "$name" \
           worktree z "" branch z "" base z "" base_commit z "" excluded n "" copied r "" \
-          || roost_jsonout_fail spawn
+          nick z "$sp_nick" || roost_jsonout_fail spawn
       fi
       exit 0
     fi
@@ -7011,7 +7015,7 @@ EOF
       # still `working`, and `status --json` still says so in `state`.
       # A restored pane ends with `(was %930)`, its id before the reboot
       # (#191 Part 3, §5.4); this refers to its previous tmux number.
-      t list-panes -a -F '    #{?@roost-id,#{@roost-id}#{?#{!=:#{@roost-role},}, #{@roost-role},}  ,}#{pane_id}  #{session_name}:#{window_index}.#{pane_index} #{window_name}#{?#{==:#{?#{==:#{@roost-name},},#{pane_current_command},#{@roost-name}},#{window_name}},,/#{?#{==:#{@roost-name},},#{pane_current_command},#{@roost-name}}}  [#{?@agent_state,#{?#{&&:#{==:#{@agent_state},working},#{&&:#{!=:#{@agent_since},},#{&&:#{==:#{s/ .*//:#{@roost-background}},#{@agent_since}},#{m/r:^[0-9]+ ([1-9][0-9]*|[?])$,#{@roost-background}}}}},background#{?#{m/r:^[^ ]+ [1-9][0-9]*$,#{@roost-background}}, (#{s/^[^ ]* //:#{@roost-background}}),},#{@agent_state}},-}]#{?@roost-was, (was #{@roost-was}),}'
+      t list-panes -a -F '    #{?@roost-id,#{@roost-id} #{?@roost-nick,#{@roost-nick},-}#{?#{!=:#{@roost-role},}, #{@roost-role},}  ,}#{pane_id}  #{session_name}:#{window_index}.#{pane_index} #{window_name}#{?#{==:#{?#{==:#{@roost-name},},#{pane_current_command},#{@roost-name}},#{window_name}},,/#{?#{==:#{@roost-name},},#{pane_current_command},#{@roost-name}}}  [#{?@agent_state,#{?#{&&:#{==:#{@agent_state},working},#{&&:#{!=:#{@agent_since},},#{&&:#{==:#{s/ .*//:#{@roost-background}},#{@agent_since}},#{m/r:^[0-9]+ ([1-9][0-9]*|[?])$,#{@roost-background}}}}},background#{?#{m/r:^[^ ]+ [1-9][0-9]*$,#{@roost-background}}, (#{s/^[^ ]* //:#{@roost-background}}),},#{@agent_state}},-}]#{?@roost-was, (was #{@roost-was}),}'
     else echo "roost: not running"; fi
     ;;
   kill|down|stop)
