@@ -334,11 +334,14 @@ echo "== §8.1 test 11: a real attach resumes the agents, 2 s apart, in order ==
 fresh_fleet
 assert_eq "$(npend "$PEND")" "3" "(fixture) three agents wait"
 attach_from 1 k1; wait_clients 1
-wait_launches 3 100
+wait_launches 3 300
 assert_eq "$(launches)" "3" "the attach launches exactly three"
 assert_eq "$(grep -- "--resume " "$STUB_LOG" | awk '{print $2}' | tr '\n' ' ')" "$D1 $D2 $D3 " "...in the saved order, each in its own directory"
 t1="$(awk 'NR==1{print $1}' "$STUB_LOG")"; t3="$(awk 'NR==3{print $1}' "$STUB_LOG")"
-assert_true "$([ $((t3 - t1)) -ge 3 ] && [ $((t3 - t1)) -le 6 ] && echo 0 || echo 1)" "...2 s apart (first to third: $((t3 - t1)) s)"
+# A lower bound only: roost promises the pause. How much longer it takes is
+# the speed of the machine (7 s on a busy macOS runner, #394), and
+# wait_launches above already bounds it.
+assert_true "$([ $((t3 - t1)) -ge 3 ] && echo 0 || echo 1)" "...at least 2 s apart (first to third: $((t3 - t1)) s)"
 i=0; while [ "$(ls "$PEND" 2>/dev/null | grep -c .)" != 0 ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 assert_eq "$(ls "$PEND" 2>/dev/null | tr '\n' ' ')" "" "...and each pending file is gone once its agent identified"
 assert_eq "$(TL display -p -t "$(first_pane k2)" '#{@roost-session}')" "$U2" "...the pane carries its key again"
