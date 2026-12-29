@@ -56,18 +56,25 @@ roost_pane_id__new() {
   ROOST_PANE_ID="p-${digits:0:3}-${digits:3:3}-${ROOST_PANE_ID_ALPHABET:ROOST_PANE_ID_RESIDUE:1}"
 }
 
+# Both registries must agree on an absolute root even when callers change cwd.
+roost_pane_id__state_root() {
+  local root="${XDG_STATE_HOME:-}"
+  ROOST_PANE_ID_STATE_ROOT=""
+  case "$root" in /*) ;; *)
+    case "${HOME:-}" in /*) root="$HOME/.local/state" ;; *) return 1 ;; esac ;;
+  esac
+  [ -n "${root//\//}" ] || return 1
+  ROOST_PANE_ID_STATE_ROOT="$root"
+}
+
 # An empty marker records each issued ID permanently. Bash noclobber creates
 # it atomically, including when two separate tmux servers share this state
 # directory. Bucket by the first two digits so no directory holds the whole
 # set and allocation never reads a growing list. A process that dies after
 # reservation burns the ID, which is safe even if tmux already stored it.
 roost_pane_id__bucket() {
-  local root="${XDG_STATE_HOME:-}"
-  case "$root" in /*) ;; *)
-    case "${HOME:-}" in /*) root="$HOME/.local/state" ;; *) return 1 ;; esac ;;
-  esac
-  [ -n "${root//\//}" ] || return 1
-  ROOST_PANE_ID_BUCKET="$root/roost/pane-ids/${1:2:2}"
+  roost_pane_id__state_root || return 1
+  ROOST_PANE_ID_BUCKET="$ROOST_PANE_ID_STATE_ROOT/roost/pane-ids/${1:2:2}"
   (umask 077; mkdir -p "$ROOST_PANE_ID_BUCKET")
 }
 
@@ -262,3 +269,5 @@ roost_target_condition() {
   fi
   printf '%s' "$cond"
 }
+
+. "${BASH_SOURCE[0]%/*}/roost-pane-name.sh"
