@@ -98,6 +98,20 @@ for verb in read wait-done answer; do
   done
 done
 
+# The action picker checks its own pane inputs before handing off to send.
+T set-option -p -t "$pane" @roost-harness claude
+for target in "$id" "$nick"; do
+  brief="$work/$target.md"
+  echo hello > "$brief"
+  run do send "$brief" "$target"
+  assert_eq "$rc" 0 "do send accepts $target"
+  turn=$((turn+1))
+  R wait-done --turn "$turn" "$id" 5 >/dev/null || exit 1
+  assert_contains "$(R read "$id")" "Read $brief and follow it." "do send delivered the brief for $target"
+done
+run do send "$brief" quiet-heron
+assert_eq "$rc" 2 "do send refuses an unissued name"
+
 turn=0
 for label in "$nick" quiet-heron; do
   run send --from "$label" "$other" hi
