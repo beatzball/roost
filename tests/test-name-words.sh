@@ -47,7 +47,7 @@ for list in adjectives nouns; do
       bad = 1
     }
     {
-      if ($0 !~ /^[a-z]{3,10}$/ || $0 in reserved || seen[$0]++) {
+      if (length($0) < 3 || length($0) > 10 || $0 !~ /^[a-z]+$/ || $0 in reserved || seen[$0]++) {
         print FILENAME, FNR, "invalid, reserved or duplicate:", $0
         bad = 1
         next
