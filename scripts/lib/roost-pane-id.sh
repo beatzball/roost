@@ -123,12 +123,14 @@ roost_pane_id_find() {
 # already warned once, so leave a retry to the next adoption.
 roost_pane_id__nick() {
   local tmux_call="$1" pane="$2" id="$3" failed="${4:-}" ROOST_PANE_ID
+  ROOST_PANE_NICK_NEW=0
   ROOST_PANE_NICK="$("$tmux_call" show-options -pqv -t "$pane" @roost-nick 2>/dev/null)" || return 0
   [ -z "$ROOST_PANE_NICK" ] && [ "$failed" != "$id" ] || return 0
   roost_pane_name_for "$id" || return 0
   "$tmux_call" if-shell -F -t "$pane" "#{==:#{@roost-id},$id}" \
     "set-option -po -t $pane @roost-nick $ROOST_PANE_NICK" >/dev/null 2>&1 || true
   ROOST_PANE_NICK="$("$tmux_call" show-options -pqv -t "$pane" @roost-nick 2>/dev/null)" || true
+  if [ -n "$ROOST_PANE_NICK" ]; then ROOST_PANE_NICK_NEW=1; fi
 }
 
 # Put the duplicate check and stamp on one tmux command queue. The registry
@@ -136,7 +138,8 @@ roost_pane_id__nick() {
 # already issued ID and IDs already on this server from another state root.
 # -o makes concurrent adoption of the same pane keep the first stamp.
 roost_pane_id__stamp() {
-  local tmux_call="$1" pane="$2" id="$3" boot="${4:-}" cond stamp failed=""
+  local tmux_call="$1" pane="$2" id="$3" boot="${4:-}" cond stamp candidate failed=""
+  ROOST_PANE_NICK=""
   case "$pane" in %*) ;; *) return 1 ;; esac
   case "${pane#%}" in ''|*[!0123456789]*) return 1 ;; esac
   cond="#{m:* $id *,#{S:#{W:#{P: #{@roost-id} }}}}"
@@ -145,8 +148,10 @@ roost_pane_id__stamp() {
   # Measured on tmux 3.6: when -o fails inside an if-shell command list,
   # tmux skips every later command. A losing caller cannot stamp its name
   # over the name belonging to the winning ID.
-  if roost_pane_name_for "$id"; then
-    stamp="$stamp ; set-option -p -t $pane @roost-nick $ROOST_PANE_NICK"
+  # Keep the draw private until tmux accepts it. Only read-back can tell
+  # the caller which name won a concurrent adoption.
+  if candidate="$(roost_pane_name_for "$id" && printf '%s' "$ROOST_PANE_NICK")"; then
+    stamp="$stamp ; set-option -p -t $pane @roost-nick $candidate"
   else
     failed="$id"
   fi
@@ -167,13 +172,18 @@ roost_pane_id__on_boot() {
 # its shape block. Let restore assign it before SessionStart or status can.
 roost_pane_id_ensure() {
   local tmux_call="$1" pane="$2" boot="${4:-}" launch id tries=0
-  ROOST_PANE_ID="" ROOST_PANE_ID_NEW=0
+  ROOST_PANE_ID="" ROOST_PANE_ID_NEW=0 ROOST_PANE_NICK=""
   [ -n "$pane" ] || return 1
   id="$("$tmux_call" show-options -pqv -t "$pane" @roost-id 2>/dev/null)" || return 1
   if [ -n "$id" ]; then
     roost_pane_id_parse "$id" && [ "$id" = "$ROOST_PANE_ID" ] || return 1
     roost_pane_id__on_boot "$tmux_call" "$pane" "$boot" || return 1
     roost_pane_id__nick "$tmux_call" "$pane" "$id" || true
+    # An older record already has its ID. Fill in a late name without
+    # requesting a shape save or probing the record on every lookup.
+    if [ "$ROOST_PANE_NICK_NEW" = 1 ]; then
+      roost_pane_id__backfill_record "$tmux_call" "$pane" "$id" "$boot" || true
+    fi
     return 0
   fi
   if [ "${3:-}" != restore ]; then
@@ -205,8 +215,11 @@ roost_pane_id_ensure() {
       # fails here, as it did.
       id="$("$tmux_call" show-options -pqv -t "$pane" @roost-id 2>/dev/null)" || return 1
       ROOST_PANE_ID=""
-      [ -n "$id" ] && roost_pane_id_parse "$id" && [ "$id" = "$ROOST_PANE_ID" ] \
-        && roost_pane_id__on_boot "$tmux_call" "$pane" "$boot" && return 0
+      if [ -n "$id" ] && roost_pane_id_parse "$id" && [ "$id" = "$ROOST_PANE_ID" ] \
+        && roost_pane_id__on_boot "$tmux_call" "$pane" "$boot"; then
+        roost_pane_id__nick "$tmux_call" "$pane" "$id" || true
+        return 0
+      fi
       ROOST_PANE_ID=""
       return 1
     fi

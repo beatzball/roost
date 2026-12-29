@@ -66,27 +66,42 @@ assert_true $? "move carries the old name and gives the source a fresh pair"
 # Simulate panes issued before names existed.
 old_pane() {
   roost_pane_id__new && roost_pane_id_remember "$ROOST_PANE_ID" &&
-    T set-option -p -t "$1" @roost-id "$ROOST_PANE_ID"
+    T set-option -p -t "$1" @roost-id "$ROOST_PANE_ID" || return 1
+  local dir="$ROOST_RECORD_DIR/$boot/${1#%}"
+  TMUX="$sock,0,0" TMUX_PANE="$1" "$ROOST" identify --session "old-${1#%}" --cwd /r/one --harness pi &&
+    [ "$(cat "$dir/roost_id")" = "$ROOST_PANE_ID" ] && [ ! -e "$dir/nick" ]
+}
+
+# Check the file before another identity report can repair the record.
+backed_up() {
+  [ "$(cat "$ROOST_RECORD_DIR/$boot/${1#%}/nick" 2>/dev/null)" = "$(T show-options -pqv -t "$1" @roost-nick)" ]
 }
 a="$(new_pane)"
-old_pane "$a" && roost_pane_id_ensure T "$a" && [ "$ROOST_PANE_ID_NEW" = 0 ] && matches "$a"
+old_pane "$a" && roost_pane_id_ensure T "$a" && [ "$ROOST_PANE_ID_NEW" = 0 ] && matches "$a" && backed_up "$a"
 assert_true $? "ensure names an old pane without requesting a shape save"
 b="$(new_pane)"
-old_pane "$b" && "$ROOST" status >/dev/null && matches "$b"
+old_pane "$b" && "$ROOST" status >/dev/null && matches "$b" && backed_up "$b"
 assert_true $? "status names an old pane"
+
+# Capture each caller's own result before reading the server's options.
+ensure_pair() {
+  roost_pane_id_ensure T "$1" && printf '%s|%s\n' "$ROOST_PANE_ID" "${ROOST_PANE_NICK:-}"
+}
 
 # Race two callers on each blank pane and inspect the winning pair.
 race() {
-  local i p first second
+  local i p first second pair
   for ((i=0; i<20; i++)); do
     p="$(new_pane)" || return 1
-    roost_pane_id_ensure T "$p" & first=$!
-    roost_pane_id_ensure T "$p" & second=$!
+    ensure_pair "$p" > "$work/first" & first=$!
+    ensure_pair "$p" > "$work/second" & second=$!
     wait "$first" && wait "$second" && matches "$p" || return 1
+    pair="$(T display -p -t "$p" '#{@roost-id}|#{@roost-nick}')" || return 1
+    [ "$(cat "$work/first")" = "$pair" ] && [ "$(cat "$work/second")" = "$pair" ] || return 1
   done
 }
 race
-assert_true $? "two callers leave a matching pair on each of 20 panes"
+assert_true $? "both callers return the winning pair on each of 20 panes"
 
 # Collect only the windows this job opened, excluding the seed session.
 allocate() {
