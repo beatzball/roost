@@ -437,8 +437,24 @@ verb() {
 }
 settle
 mp="$(TL display -p -t '=main:1' '#{pane_id}')"
+# A hook can adopt and name the pane before the verb saves, leaving no
+# change for its own trigger. Hold just the competing slots for each verb.
+save_slots() {
+  TL show-hooks -g | grep -Eo "^($1)\\[98\\]" | sort
+}
+TL set-hook -gu 'after-new-window[98]'
+TL set-hook -gu 'window-linked[98]'
+assert_eq "$(save_slots 'after-new-window|window-linked')" "" "spawn: both hook slots are absent"
 verb "roost spawn" spawn R spawn helper1
+TL source-file tmux/roost.conf
+assert_eq "$(save_slots 'after-new-window|window-linked')" $'after-new-window[98]\nwindow-linked[98]' "spawn: both hook slots are back"
+
+TL set-hook -gu 'after-split-window[98]'
+assert_eq "$(save_slots after-split-window)" "" "split: the hook slot is absent"
 verb "roost split" split env -u TMUX ROOST_SOCKET=roost TMUX_PANE="$mp" "$ROOST" split -n helper2
+TL source-file tmux/roost.conf
+assert_eq "$(save_slots after-split-window)" "after-split-window[98]" "split: the hook slot is back"
+
 verb "rename-window" after-rename-window TL rename-window -t '=main:1' verbs
 verb "kill-pane" after-kill-pane TL kill-pane -t "$(TL list-panes -a -F '#{pane_id} #{@roost-name}' | awk '$2 == "helper2" { print $1 }')"
 TL new-window -d -t '=main:' -n lone 'ENV= exec /bin/sh'; settle
