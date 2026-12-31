@@ -61,6 +61,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The pane border shows the pane's name in place of its stable ID:
+  `swift-otter %12 claude`. `roost status` still prints both.
+
 - Roost now treats a bare target such as `quiet-heron` as a pane name. This
   applies to one or two adjectives followed by a noun from the name lists,
   joined by hyphens. Such a target no longer reaches a window with that name.

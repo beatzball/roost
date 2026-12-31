@@ -58,8 +58,9 @@ For stable IDs, uppercase works
 and you can move or leave out the hyphens after the initial `p-`. An invalid
 `p-` address prints `not a valid pane id` and exits `2` before typing anything.
 
-The pane border and the `prefix a` switcher show the ID too, before the tmux
-number: `p-k7q-2x9-z %12 claude`. A pane you open by hand (`prefix -`,
+The pane border shows the pane's name before the tmux number:
+`swift-otter %12 claude`. A pane with no name shows its ID there. The
+`prefix a` switcher shows the ID too. A pane you open by hand (`prefix -`,
 `prefix _`, `prefix c` or a new session) gets its ID a moment after it opens.
 A pane started with a command of its own, such as `tmux split-window htop`,
 gets one at the next `roost status` or `roost whoami`.
