@@ -483,6 +483,8 @@ can use the same address, for example `roost send p-k7q-2x9-z "carry on"`.
 A pane with a missing or damaged ID in the save gets a new ID. `roost status` lists the IDs after
 restore. Roost keeps a list of issued IDs in `pane-ids/` next to the shapes
 directory under `$XDG_STATE_HOME/roost` (normally `~/.local/state/roost`).
+A restored pane keeps its name. Roost keeps issued names in `names/` beside
+`pane-ids/`.
 
 ### Old tmux numbers and `was:%N`
 

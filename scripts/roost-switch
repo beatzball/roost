@@ -95,9 +95,11 @@ rows() {
   # stays the raw state: the filters read that, and a held pane IS working.
   #
   # The fifteenth field is the pane's stable ID (#247, @roost-id), empty for
-  # a pane that has none yet. It is added LAST so no field above moves: the
+  # a pane that has none yet. It was appended so no field above moves: the
   # sort keys below and every f[N] in the awk read the same columns as before.
-  raw="$(tmx list-panes -a -F '#{session_id}	#{session_name}	#{window_id}	#{window_index}	#{window_name}	#{window_panes}	#{pane_id}	#{pane_index}	#{pane_current_command}	#{b:pane_current_path}	#{@agent_state}	#{@agent_since}	#{@roost-name}	#{?#{&&:#{==:#{@agent_state},working},#{&&:#{!=:#{@agent_since},},#{&&:#{==:#{s/ .*//:#{@roost-background}},#{@agent_since}},#{m/r:^[0-9]+ ([1-9][0-9]*|[?])$,#{@roost-background}}}}},background#{?#{m/r:^[^ ]+ [1-9][0-9]*$,#{@roost-background}}, (#{s/^[^ ]* //:#{@roost-background}}),},}	#{@roost-id}' 2>/dev/null \
+  # The sixteenth field is the friendly name (@roost-nick), empty when no
+  # name is available. Append it so all existing field numbers stay put.
+  raw="$(tmx list-panes -a -F '#{session_id}	#{session_name}	#{window_id}	#{window_index}	#{window_name}	#{window_panes}	#{pane_id}	#{pane_index}	#{pane_current_command}	#{b:pane_current_path}	#{@agent_state}	#{@agent_since}	#{@roost-name}	#{?#{&&:#{==:#{@agent_state},working},#{&&:#{!=:#{@agent_since},},#{&&:#{==:#{s/ .*//:#{@roost-background}},#{@agent_since}},#{m/r:^[0-9]+ ([1-9][0-9]*|[?])$,#{@roost-background}}}}},background#{?#{m/r:^[^ ]+ [1-9][0-9]*$,#{@roost-background}}, (#{s/^[^ ]* //:#{@roost-background}}),},}	#{@roost-id}	#{@roost-nick}' 2>/dev/null \
     | sort -t'	' -k2,2 -k4,4n -k8,8n)"
 
   # No panes (e.g. a dead/unreachable socket) -> $raw is empty, and
@@ -168,11 +170,13 @@ rows() {
       # The state column is as wide as the widest word shown, never under the
       # 8 it always was, so a list with no held pane is laid out as before.
       if (length($14) > sw) sw = length($14)
-      # The pane column is "ID %N", or just "%N" for a pane with no ID yet,
+      # The pane column is "NICK ID %N", "ID %N" without a name, or just
+      # "%N" for a pane with no ID yet,
       # as wide as the widest shown and never under the 6 it always was: a
       # list with no IDs is laid out exactly as before, and in a mixed list
       # the window name after it still starts in one column.
       pl = ($15 != "") ? length($15) + 1 + length($7) : length($7)
+      if ($16 != "") pl += length($16) + 1
       if (pl > iw) iw = pl
       shown[$3]++
       if (!($1 in seen)) { seen[$1] = 1; nsess++ }
@@ -184,12 +188,13 @@ rows() {
       for (i = 1; i <= n; i++) {
         split(line[i], f, "\t")
         sid=f[1]; sname=f[2]; wid=f[3]; wname=f[5]; pid=f[7]; cmd=f[9]; path=f[10]; st=f[11]; since=f[12]; nm=f[13]; rid=f[15]
-        # Shown as the border shows it, the ID first, then the tmux number.
+        # Show the name before the border’s ID and tmux number.
         # Only the shown text: the hidden key field 3 stays pid, the %N that
         # switch-client, select-pane and the preview are given. Typing part
         # of an ID in the fzf box matches the row, since --with-nth=4.. is
         # the shown text.
         pcol = (rid != "") ? rid " " pid : pid
+        if (f[16] != "") pcol = f[16] " " pcol
         # A held pane (#193) is painted and badged as its own class, and
         # named by its word; its elapsed time is still that of the turn.
         cls = (f[14] != "") ? "background" : st

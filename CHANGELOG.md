@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Every pane gets a name such as `swift-otter`. Use it wherever you can use
+  its stable ID. `roost whoami --nick` prints the name. `roost status --json`,
+  `roost spawn --json` and `roost whoami --json` include it as `nick`.
+
 - `roost answer` can approve a Codex command once or decline it (#389).
   `roost dialog --json` checks the full command in the pane against the
   hook request. Both require a Codex TUI started through roost's shim.
@@ -45,6 +49,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
   put them there too (#378). `--neru` is a filter for
   [neru](https://github.com/y3owk1n/neru) on macOS: it adds them to neru's own
   list. Using roost has the hotkey to bind.
+
+### Changed
+
+- Roost now treats a bare target such as `quiet-heron` as a pane name. This
+  applies to one or two adjectives followed by a noun from the name lists,
+  joined by hyphens. Such a target no longer reaches a window with that name.
+  `roost spawn` refuses such window names.
 
 ### Fixed
 

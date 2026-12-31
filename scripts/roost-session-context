@@ -107,6 +107,12 @@ pane_note="$pane"
 if roost_pane_id_parse "$address"; then
   address="$ROOST_PANE_ID"
   pane_note="$address ($pane)"
+  nick="$(tmux -S "$ROOST_SELF_SOCK" show-options -pqv -t "$pane" @roost-nick 2>/dev/null || true)"
+  # Only put a name shaped like a roost address into the JSON and shell example.
+  if roost_pane_name_shape "$nick"; then
+    pane_note="$nick ($address, $pane)"
+    address="$nick"
+  fi
 else
   address="$pane"
 fi

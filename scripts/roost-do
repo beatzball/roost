@@ -32,6 +32,7 @@ esac
 ROOST_HOME="$(cd -P "$ROOST_DO_HERE/.." && pwd)"
 ROOST="$ROOST_HOME/bin/roost"
 . "$ROOST_HOME/scripts/lib/roost-ext.sh"
+. "$ROOST_HOME/scripts/lib/roost-pane-id.sh"
 # roost_close_bare_shell: is a pane at a bare shell prompt (send, fix G1).
 . "$ROOST_HOME/scripts/lib/roost-close.sh"
 
@@ -104,8 +105,9 @@ caller_label() {
 # --- checking an input --------------------------------------------------------
 
 # check_pane VALUE -> PANE_OK: the live %N VALUE names. A %N, or a stable ID
-# (p-xxx-xxx-x, matched as tmux would print it). Anything else, or a pane
-# that is not there now: empty.
+# (p-xxx-xxx-x, matched as tmux would print it), or a pane name resolved
+# through its stable ID and checked against the pane-owned option.
+# Anything else, or a pane that is not there now: empty.
 check_pane() {
   PANE_OK=""
   local v="$1" id rid
@@ -117,6 +119,9 @@ check_pane() {
         [ -n "$rid" ] && [ "$rid" = "$v" ] && { PANE_OK="$id"; break; }
       done < <(t list-panes -a -F '#{pane_id} #{@roost-id}' 2>/dev/null || true)
       ;;
+    *)
+      roost_pane_name_is "$v" && roost_pane_id_parse "$v" &&
+        roost_pane_id_find t "$ROOST_PANE_ID" && PANE_OK="$ROOST_PANE_ID_PANE" ;;
   esac
   [ -n "$PANE_OK" ]
 }

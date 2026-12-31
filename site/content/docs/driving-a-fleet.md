@@ -34,6 +34,7 @@ echo "all three agents finished"
 An agent (or you) can coordinate the fleet from inside roost.
 
 - `roost whoami` — this pane's stable ID
+- `roost whoami --nick` — this pane's name, or its usual address if unnamed
 - `roost spawn NAME [cmd]` — open a co-agent **window** without attaching; prints its `%N`
 - `roost spawn --worktree NAME [cmd]` — the same, in a git worktree and branch of its own; prints its `%N` and the path (see below)
 - `roost split [-h|-v] [-t P] [-n NAME] [cmd]` — a helper **pane** in your current window (prints its `%N`); compose layouts by splitting a specific pane, `-n NAME` labels it (border, tab, switcher) instead of showing the raw process name
@@ -52,7 +53,8 @@ An agent (or you) can coordinate the fleet from inside roost.
 
 Use a stable address such as `p-k7q-2x9-z` when you want to find the same
 pane after a restore. `roost whoami` prints yours, and `roost status` lists
-each one with its current tmux number and its role, when set. Uppercase works
+each one with its pane name, current tmux number and role, when set.
+For stable IDs, uppercase works
 and you can move or leave out the hyphens after the initial `p-`. An invalid
 `p-` address prints `not a valid pane id` and exits `2` before typing anything.
 
@@ -64,9 +66,12 @@ gets one at the next `roost status` or `roost whoami`.
 
 `send`, `read`, `screen`, `wait-done`, `answer`, `close`, `revive`, `forget`,
 `events --pane` and `split -t` all accept a stable ID for a live pane. You can
-still use `%N`, a window name or `session:window.pane` where the command
+use the pane's name, such as `swift-otter`, wherever its stable ID works.
+Names are unique on this machine. A bare name only addresses a local pane.
+It never reaches a window or another machine, even if no pane matches.
+You can still use `%N`, a window name or `session:window.pane` where the command
 allows it. `spawn`, `split` and `view` print the new pane's `%N`. Look up its
-stable ID in `roost status` when you need to keep the address for later.
+name or stable ID in `roost status` when you need to keep the address for later.
 Any target containing a colon uses tmux syntax, for example `main:p-worker`
 or `p-proj:web.1`. A bare name starting with `p-` is read as a pane ID.
 To select a saved session called `p-proj`, use `roost restore --only =p-proj`
@@ -92,7 +97,7 @@ repository, on its own branch:
 
 ```sh
 roost spawn --worktree fix-login claude
-# %12 /home/you/src/api/.claude/worktrees/fix-login-k7q
+# %12 /src/api/.claude/worktrees/fix-login-k7q
 read -r pane path <<<"$(roost spawn --worktree fix-login claude)"
 ```
 
@@ -1278,6 +1283,7 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 | `sessions[].windows` | integer | number of windows |
 | `sessions[].attached_clients` | integer | clients attached to it; `0` when nobody is looking |
 | `panes[].roost_id` | string or `null` | the pane's stable ID, safe to keep across restores |
+| `panes[].nick` | string or `null` | the pane's name, such as `swift-otter` |
 | `panes[].role` | string or `null` | the pane's role when set |
 | `panes[].id` | string | the pane's current tmux number (`%N`) |
 | `panes[].session` | string | its session |
@@ -1316,10 +1322,10 @@ A codex pane is identified at its first prompt, because that is when codex first
 ### `roost spawn --json`
 
 ```json
-{"schema":1,"command":"spawn","pane":"%12","roost_id":"p-k7q-2x9-z","name":"fix-login-k7q","worktree":"/home/you/src/api/.claude/worktrees/fix-login-k7q","branch":"roost/fix-login-k7q","base":"origin/main","base_commit":"96c4e22f0d1e8a7b3c5d9e2f4a6b8c0d1e3f5a7b","excluded":false,"copied":[".env"]}
+{"schema":1,"command":"spawn","pane":"%12","roost_id":"p-k7q-2x9-z","name":"fix-login-k7q","worktree":"/src/api/.claude/worktrees/fix-login-k7q","branch":"roost/fix-login-k7q","base":"origin/main","base_commit":"96c4e22f0d1e8a7b3c5d9e2f4a6b8c0d1e3f5a7b","excluded":false,"copied":[".env"],"nick":"swift-otter"}
 ```
 
-`name` is the settled name: the window, and with `--worktree` the folder.
+`nick` is the pane's name. `name` is the settled name: the window, and with `--worktree` the folder.
 `base` is what the base was asked as (`origin/main`, `HEAD`, or your
 `--base REF`), and `base_commit` the full commit. `excluded` is `true` when
 this spawn added the line to `.git/info/exclude`. `copied` lists the
@@ -1334,8 +1340,8 @@ remove --json` prints
 
 ### `roost whoami --json`
 
-`{"schema":1,"command":"whoami","roost_id":"p-k7q-2x9-z","pane":"%7"}` gives your
-stable ID and current tmux number. Outside roost it exits `1`.
+`{"schema":1,"command":"whoami","roost_id":"p-k7q-2x9-z","pane":"%7","nick":"swift-otter"}`
+gives your stable ID, current tmux number and pane name. Outside roost it exits `1`.
 
 ### `roost read --json`
 

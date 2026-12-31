@@ -488,7 +488,7 @@ roost_jsonout_status() {
   local kind=path trusted id k doc sep alive
   local -a strs s_name s_win s_att p_id p_sess p_wid p_widx p_wname p_pidx p_state p_since p_cmd p_name
   local -a p_sid p_cwd p_harness p_tr p_sub p_dialog p_answered p_bg p_ver p_ref p_was p_roost_id p_role p_wt p_wtb
-  local -a p_process p_alive
+  local -a p_process p_alive p_nick
   p_process=()
   p_alive=()
   local ns=0 np=0 j
@@ -567,7 +567,7 @@ roost_jsonout_status() {
   # Then @roost-agent-process (#361), the identity stamp used to look up
   # all recorded agent processes in one process-table snapshot.
   trusted=0
-  roost_jsonout_list 26 '#{pane_id}' $'#{pane_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{@agent_state}\t#{@agent_since}\t#{pane_current_command}\t#{@roost-name}\t#{@roost-session}\t#{@roost-cwd}\t#{@roost-harness}\t#{@roost-transcript-path}\t#{@roost-subagents}\t#{@roost-dialog}\t#{@roost-answered}\t#{@roost-background}\t#{@roost-verified}\t#{@roost-refused}\t#{@roost-was}\t#{@roost-id}\t#{@roost-role}\t#{@roost-worktree}\t#{@roost-worktree-branch}\t#{@roost-agent-process}' list-panes -a && trusted=1 || true
+  roost_jsonout_list 27 '#{pane_id}' $'#{pane_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{@agent_state}\t#{@agent_since}\t#{pane_current_command}\t#{@roost-name}\t#{@roost-session}\t#{@roost-cwd}\t#{@roost-harness}\t#{@roost-transcript-path}\t#{@roost-subagents}\t#{@roost-dialog}\t#{@roost-answered}\t#{@roost-background}\t#{@roost-verified}\t#{@roost-refused}\t#{@roost-was}\t#{@roost-id}\t#{@roost-role}\t#{@roost-worktree}\t#{@roost-worktree-branch}\t#{@roost-agent-process}\t#{@roost-nick}' list-panes -a && trusted=1 || true
   k=0
   while [ "$k" -lt "${#ROOST_JSONOUT_IDS[@]}" ]; do
     id="${ROOST_JSONOUT_IDS[k]}"
@@ -601,6 +601,7 @@ roost_jsonout_status() {
       ROOST_JSONOUT_F[23]="$(t display-message -p -t "$id" '#{@roost-worktree}' 2>/dev/null || true)"
       ROOST_JSONOUT_F[24]="$(t display-message -p -t "$id" '#{@roost-worktree-branch}' 2>/dev/null || true)"
       ROOST_JSONOUT_F[25]="$(t display-message -p -t "$id" '#{@roost-agent-process}' 2>/dev/null || true)"
+      ROOST_JSONOUT_F[26]="$(t display-message -p -t "$id" '#{@roost-nick}' 2>/dev/null || true)"
     fi
     p_id[np]="${ROOST_JSONOUT_F[0]}"; p_sess[np]="${ROOST_JSONOUT_F[1]}"; p_wid[np]="${ROOST_JSONOUT_F[2]}"
     p_widx[np]="${ROOST_JSONOUT_F[3]}"; p_wname[np]="${ROOST_JSONOUT_F[4]}"; p_pidx[np]="${ROOST_JSONOUT_F[5]}"
@@ -616,6 +617,7 @@ roost_jsonout_status() {
     p_roost_id[np]="${ROOST_JSONOUT_F[21]:-}"; p_role[np]="${ROOST_JSONOUT_F[22]:-}"
     p_wt[np]="${ROOST_JSONOUT_F[23]:-}"; p_wtb[np]="${ROOST_JSONOUT_F[24]:-}"
     p_process[np]="${ROOST_JSONOUT_F[25]:-}"
+    p_nick[np]="${ROOST_JSONOUT_F[26]:-}"
     np=$((np + 1)); k=$((k + 1))
   done
 
@@ -632,7 +634,7 @@ roost_jsonout_status() {
   while [ "$k" -lt "$np" ]; do
     strs+=("${p_id[k]}" "${p_sess[k]}" "${p_wid[k]}" "${p_wname[k]}" "${p_state[k]}" "${p_cmd[k]}" "${p_name[k]}"
       "${p_sid[k]}" "${p_cwd[k]}" "${p_harness[k]}" "${p_tr[k]}" "${p_roost_id[k]}" "${p_role[k]}"
-      "${p_wt[k]}" "${p_wtb[k]}")
+      "${p_wt[k]}" "${p_wtb[k]}" "${p_nick[k]}")
     k=$((k + 1))
   done
   roost_jsonout_encode "${strs[@]}" || roost_jsonout_fail status
@@ -730,8 +732,9 @@ roost_jsonout_status() {
     # §4.7), or null for a pane it did not make. Additive under the schema-1
     # rule, after `was` so every field before them keeps its place.
     if [ -n "${p_wt[k]}" ]; then doc="$doc,\"worktree\":${ROOST_JSONOUT_STR[j + 13]}"; else doc="$doc,\"worktree\":null"; fi
-    if [ -n "${p_wtb[k]}" ]; then doc="$doc,\"branch\":${ROOST_JSONOUT_STR[j + 14]}}"; else doc="$doc,\"branch\":null}"; fi
-    j=$((j + 15)); sep=","; k=$((k + 1))
+    if [ -n "${p_wtb[k]}" ]; then doc="$doc,\"branch\":${ROOST_JSONOUT_STR[j + 14]}"; else doc="$doc,\"branch\":null"; fi
+    if [ -n "${p_nick[k]}" ]; then doc="$doc,\"nick\":${ROOST_JSONOUT_STR[j + 15]}}"; else doc="$doc,\"nick\":null}"; fi
+    j=$((j + 16)); sep=","; k=$((k + 1))
   done
   printf '%s]}\n' "$doc"
 }

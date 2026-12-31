@@ -77,7 +77,7 @@ import re, sys
 p, label, sock = sys.argv[1], sys.argv[2], sys.argv[3].encode()
 out = open(p + '.out', 'rb').read().replace(sock, b'<SOCK>')
 if label.startswith('status'):
-    out = re.sub(rb'(?m)^    p-[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]  ', b'    ', out)
+    out = re.sub(rb'(?m)^    p-[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9] [a-z]{3,10}-(?:[a-z]{3,10}-)?[a-z]{3,10}  ', b'    ', out)
 if label == 'whoami in %1' and re.fullmatch(rb'p-[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]\n', out):
     out = b'%1\n'
 err = open(p + '.err', 'rb').read().replace(sock, b'<SOCK>')
@@ -194,11 +194,12 @@ status_doc() {
   } | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
-for pane, stable_id in zip(doc["panes"], sys.argv[1:]):
-    pane.update(roost_id=stable_id, role=None, agent_alive=None)
+for pane, stable_id, nick in zip(doc["panes"], sys.argv[1:6], sys.argv[6:]):
+    pane.update(roost_id=stable_id, role=None, agent_alive=None, nick=nick)
 print(json.dumps(doc))
 ' "$(T show -pqv -t %0 @roost-id)" "$(T show -pqv -t %1 @roost-id)" \
-    "$(T show -pqv -t %2 @roost-id)" "$(T show -pqv -t %3 @roost-id)" "$(T show -pqv -t %4 @roost-id)"
+    "$(T show -pqv -t %2 @roost-id)" "$(T show -pqv -t %3 @roost-id)" "$(T show -pqv -t %4 @roost-id)" \
+    "$(T show -pqv -t %0 @roost-nick)" "$(T show -pqv -t %1 @roost-nick)" "$(T show -pqv -t %2 @roost-nick)" "$(T show -pqv -t %3 @roost-nick)" "$(T show -pqv -t %4 @roost-nick)"
 }
 cap st "$ROOST" status --json
 doc_is st "$(status_doc '"helper"')" "status --json carries every session and pane with raw values"
@@ -207,7 +208,7 @@ assert_eq "$(cat "$work/st.err")" "" "status --json writes nothing to stderr"
 assert_eq "$(jv st 'list(d)[:2]')" "['schema', 'command']" "schema and command are the first two keys"
 
 cap wh as_pane %1 "$ROOST" whoami --json
-doc_is wh "{\"schema\":1,\"command\":\"whoami\",\"roost_id\":\"$(T show -pqv -t %1 @roost-id)\",\"pane\":\"%1\"}" "whoami --json names the caller's pane"
+doc_is wh "{\"schema\":1,\"command\":\"whoami\",\"roost_id\":\"$(T show -pqv -t %1 @roost-id)\",\"pane\":\"%1\",\"nick\":\"$(T show -pqv -t %1 @roost-nick)\"}" "whoami --json names the caller's pane"
 cap wh_h "$ROOST" whoami
 cap wh_j "$ROOST" whoami --json
 assert_eq "$(rc wh_j)" "$(rc wh_h)" "whoami --json outside a pane keeps the human exit status"
