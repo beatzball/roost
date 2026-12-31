@@ -106,7 +106,7 @@ Some of those are subtler than they look:
 A Claude Code turn can end while work it started is still running: a `run_in_background` command, a background agent, or a `Monitor`. Claude's `Stop` lists that work, and roost keeps the pane busy until the turn Claude starts by itself when the work ends. That pane shows its own badge:
 
 ```
-🔄 p-k7q-2x9-z %12 claude · background (2) 14:20
+🔄 swift-otter %12 claude · background (2) 14:20
 ```
 
 - **It is still `working` underneath.** `@agent_state` reads `working`, and so does `state` in `roost status --json`. `roost wait-done` keeps waiting, `roost send --when-idle` keeps holding, and every exit code is the same as for a ⏳ pane. The background job may still change files or print a result, so the pane is not free. Only what you see is different.
@@ -123,7 +123,7 @@ Only Claude Code reports background work. The other harnesses never show this ba
 A turn can end on a question to you: "Which port should it listen on?". The agent is not busy, and it is not done with the task: it waits on your answer. roost shows that pane as ❓ `asking`, not ✅ `done`:
 
 ```
-❓ p-k7q-2x9-z %12 claude · asking 14:20
+❓ swift-otter %12 claude · asking 14:20
 ```
 
 - **When.** The reply's last line ends in `?` (the `question` rule, below), the reply holds a peck's closing line, ``Reply `defaults` to take every recommendation, or answer only the ones you want to change.`` (the `peck` rule), or the agent ran `roost ask` in this turn (the `ask` reason). A turn that ends with no reply is ✅ `done`, unless the agent ran `roost ask`.

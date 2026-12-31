@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The stable pane ID (#247, @roost-id) in the TUI: the pane border, the
 # switcher rows, and the creation hooks that stamp a pane opened by hand.
-# The label order is the one `roost status` prints: ID, then %N, then name.
+# The border shows the friendly name (@roost-nick) in place of the ID, and the
+# ID when there is no friendly name; then %N, then the label.
 set -u
 . "$(dirname "$0")/lib.sh"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,7 +37,7 @@ ida="p-38m-3t4-3"
 roost_pane_id_parse "$ida"; assert_eq "$ROOST_PANE_ID" "$ida" "the fixture ID is a valid pane ID"
 T set-option -p -t "$pa" @roost-id "$ida"
 
-assert_eq "$(border "$pa")" " $ida $pa sleep " "a pane with an ID: the border reads ID, then %N, then the name"
+assert_eq "$(border "$pa")" " $ida $pa sleep " "an ID and no friendly name: the border reads ID, then %N, then the label"
 assert_eq "$(border "$pb")" " $pb sleep " "a pane with no ID: the border reads %N exactly as before, no stray space"
 
 T set-option -p -t "$pa" @roost-name claude
@@ -48,6 +49,17 @@ assert_eq "$(border "$pb")" " B $pb sleep · blocked " "an agent pane with no ID
 T set-option -pu -t "$pb" @agent_state
 T set-option -pu -t "$pa" @agent_state
 T set-option -pu -t "$pa" @roost-name
+
+# A friendly name takes the ID's place; without one the ID comes back.
+T set-option -p -t "$pa" @roost-nick swift-otter
+assert_eq "$(border "$pa")" " swift-otter $pa sleep " "a named pane: the border reads the friendly name, then %N, and no ID"
+T set-option -p -t "$pa" @roost-name claude
+T set-option -p -t "$pa" @agent_state blocked
+assert_eq "$(border "$pa")" " B swift-otter $pa claude · blocked " "a named agent pane: glyph, friendly name, %N, label, state"
+T set-option -pu -t "$pa" @agent_state
+T set-option -pu -t "$pa" @roost-name
+T set-option -pu -t "$pa" @roost-nick
+assert_eq "$(border "$pa")" " $ida $pa sleep " "with the friendly name gone, the border shows the ID again"
 
 # The format tmux actually draws is the installed option, not a copy of it.
 assert_eq "$(T show-options -wgqv pane-border-format)" "#{E:@roost-pane-border}" \
@@ -220,7 +232,9 @@ nid="$(wait_id "$hn")"
 roost_pane_id_parse "$nid"; assert_eq "$ROOST_PANE_ID" "${nid:-<none>}" "a bare new-session gets a valid ID from the after-new-session hook"
 [ "$hid" != "$wid" ] && [ "$wid" != "$nid" ] && [ "$hid" != "$nid" ]; assert_true $? "the three hand-opened panes get three different IDs"
 # And the border shows it, with nothing else run.
-assert_prefix "$(border "$hs")" " $hid $hs " "the hand-opened pane's border shows its ID before %N"
+hnick="$(T show-options -pqv -t "$hs" @roost-nick)"
+[ -n "$hnick" ]; assert_true $? "the hook gives the hand-opened pane a friendly name with its ID"
+assert_prefix "$(border "$hs")" " $hnick $hs " "the hand-opened pane's border shows its friendly name before %N"
 # A pane opened with its own command waits for roost to stamp it. The bare
 # split after it is the control: once that one is stamped, the hook for the
 # command pane has had the same time.

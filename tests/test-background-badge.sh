@@ -49,8 +49,9 @@ hold='sh -c "while :; do sleep 5; done"'
 # the creation hooks stamp a pane soon after it opens, in the background. So
 # whether a pane here has its ID yet is a race this file does not care about:
 # it tests the badge. The helpers drop the ID, so "G %N" reads the same either
-# way. tests/test-pane-id-labels.sh tests the ID on the border.
-noid() { sed 's/ p-[0-9a-z][0-9a-z][0-9a-z]-[0-9a-z][0-9a-z][0-9a-z]-[0-9a-z] %/ %/'; }
+# way. tests/test-pane-id-labels.sh tests the ID and the name on the border.
+# The border shows the friendly name in the ID's place when the pane has one.
+noid() { sed -E -e 's/ p-[0-9a-z]{3}-[0-9a-z]{3}-[0-9a-z] %/ %/' -e 's/ [a-z]+(-[a-z]+){1,2} %/ %/'; }
 border() { T list-panes -a -F "#{pane_id}|#{E:@roost-pane-border}" | grep "^$1|" | cut -d'|' -f2 | noid; }
 badge()  { T list-windows -a -F "#{window_id}|#{E:@roost-tab-badge}" | grep "^$1|" | cut -d'|' -f2; }
 busy()   { T list-windows -a -F "#{window_id}|#{E:@roost-tab-busy}"  | grep "^$1|" | cut -d'|' -f2; }
