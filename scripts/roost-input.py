@@ -188,6 +188,40 @@ def classify(harness, rows, x, y, borders, draft_rows=None):
     return "unknown"
 
 
+def agy_editor(raw_rows, rows, x, y, width):
+    """Return the focused box's state and all visible draft lines, if any."""
+    # capture-pane -pe can omit the first grey escape if the row above
+    # already used that colour. The two full-width rules are still visible.
+    rule = "─" * width
+    if width < 8 or not 0 <= y < len(rows):
+        return "unknown", []
+    top = next((i for i in range(y - 1, -1, -1) if rows[i] == rule), None)
+    bottom = next((i for i in range(y + 1, len(rows)) if rows[i] == rule), None)
+    if top is None or bottom is None:
+        return "unknown", []
+    first = top + 1
+    prompt = rows[first].lstrip()
+    if prompt != ">" and not prompt.startswith("> "):
+        return "unknown", []
+    body = [prompt[2:]] + [row[2:] for row in rows[first + 1:bottom]]
+    marker = "\x1b[94m>\x1b[39m"
+    focused = raw_rows[first].startswith(marker) and y == bottom - 1
+    if len(body) == 1 and x == 2 and focused:
+        # A draft can start with the hint's exact words and the cursor
+        # can be at Home. Only the styled hint is evidence of emptiness.
+        hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+        # Two cells for the marker, three dots and one spare column.
+        clipped = hint[:width - 6] + "..."
+        if not body[0] or (body[0] in (hint, clipped) and
+                           raw_rows[first].startswith(marker + " \x1b[90m")):
+            return "empty", []
+    if any(row.strip() for row in rows[first + 1:bottom]) or body[0]:
+        if not focused or any(not row.startswith("  ") for row in rows[first + 1:bottom]):
+            return "occupied", []
+        return "occupied", body
+    return "unknown", []
+
+
 def own_draft(harness, raw_rows, x, y, width, text):
     """The active editor must end at the cursor with our text.
 
@@ -199,6 +233,21 @@ def own_draft(harness, raw_rows, x, y, width, text):
     rows = [ANSI.sub("", row).rstrip() for row in raw_rows]
     if not 0 <= y < len(rows) or not 0 <= x < width:
         return False
+    if harness == "agy":
+        # A modal can leave the entire editor painted behind it. Require
+        # the cursor at the visible end, and account for every wrapped row.
+        _, body = agy_editor(raw_rows, rows, x, y, width)
+        if not body or x != len(body[-1]) + 2:
+            return False
+        # agy wraps at a word boundary and can consume one separator.
+        remaining = text
+        for i, line in enumerate(body):
+            if i and remaining.startswith((" ", "\\n")):
+                remaining = remaining[1:]
+            if not line or not remaining.startswith(line):
+                return False
+            remaining = remaining[len(line):]
+        return not remaining
     if harness == "codex":
         if y + 1 >= len(rows) or rows[y + 1]:
             return False
@@ -292,25 +341,7 @@ def composer_input(harness, raw_lines, x, y, width):
     raw_rows = [line.decode("utf-8", "replace") for line in raw_lines]
     rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
     if harness == "agy":
-        # A rule in the conversation alone cannot identify the editor.
-        # Require the prompt inside the pair surrounding the cursor. The
-        # mode hint can also be typed literally, so it never proves empty.
-        rules = [i for i, row in enumerate(rows)
-                 if len(row.strip()) >= max(8, width - 6)
-                 and re.fullmatch(r"\s*[─━-]+\s*", row)]
-        top = max((i for i in rules if i < y), default=-1)
-        bottom = min((i for i in rules if i > y), default=len(rows))
-        if top < 0 or bottom == len(rows):
-            return "unknown"
-        body = rows[top + 1:bottom]
-        prompt = body[0].lstrip()
-        if prompt != ">" and not prompt.startswith("> "):
-            return "unknown"
-        draft = prompt[1:].strip()
-        hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
-        if any(line.strip() for line in body[1:]) or (draft and draft != hint):
-            return "occupied"
-        return "unknown"
+        return agy_editor(raw_rows, rows, x, y, width)[0]
     # Claude Code 2.1.322 draws a non-breaking space after its marker
     # (measured in an isolated home). It separates the marker from text
     # just like an ordinary space; it is not itself a human draft.

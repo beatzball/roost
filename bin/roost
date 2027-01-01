@@ -2688,7 +2688,7 @@ JSON
       # Use the pinned harness even if the reader fails or its pane options
       # disappear. An unsupported harness still follows the ordinary policy.
       if [ -n "$expect_session" ]; then
-        case "$GUARD_HARNESS" in claude|codex|pi) session_reader=1 ;; esac
+        case "$GUARD_HARNESS" in claude|codex|pi|agy) session_reader=1 ;; esac
       fi
     else
       resolve_was send "$raw" || exit 2; raw="$RW_TARGET"
@@ -4489,7 +4489,7 @@ JSON
         multiple_requests|subagent|unknown_pane|screen_mismatch|incomplete|unsupported_prompt)
           printf '{"schema":%s,"command":"dialog","reason":"%s"}\n' "$ROOST_JSON_SCHEMA" "$1" ;;
       esac
-      if [ "${1:-}" = unsupported_prompt ]; then
+      if [ "${2:-}" = agy ]; then
         echo "roost dialog: answer agy prompts in the pane (#442)" >&2
         exit 6
       fi
@@ -4498,7 +4498,7 @@ JSON
     }
     [ -n "$pane" ] || unknown_dialog
     if [ "$(roost_target_tmux display-message -p -t "$pane" '#{@roost-harness}')" = agy ]; then
-      unknown_dialog unsupported_prompt
+      unknown_dialog unsupported_prompt agy
     fi
     roost_unblock_pane "$pane" && unknown_dialog
     dialog_snapshot() {

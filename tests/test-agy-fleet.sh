@@ -36,17 +36,43 @@ for bad in "a-${id#??}" "-${id#?}" ABCDE123-1234-1234-1234-123456789ABC "../$id"
 done
 
 python3 - <<'PY'
+import json
 import runpy
 from types import SimpleNamespace
 from unittest.mock import patch
 reader = runpy.run_path("scripts/roost-input.py")
 read = reader["composer_input"]
+# Only the editor rows survive trimming. Cursor y is rebased to the top rule.
+with open("tests/fixtures/agy/editor.json") as captures:
+    frames = json.load(captures)
+for width in (30, 45, 60, 120):
+    for state in ("draft", "cleared", "empty"):
+        frame = frames[f"w{width}-{state}"]
+        rows, x, y = frame["rows"], frame["x"], frame["y"]
+        def classify():
+            return read("agy", [row.encode() for row in rows], x, y, width)
+        expected = "occupied" if state == "draft" else "empty"
+        assert classify() == expected, (width, state, classify())
+        if state == "draft":
+            message = "human draft that is long enough to wrap in a narrow pane"
+            match = reader["own_draft"]
+            assert match("agy", rows, x, y, width, message)
+            assert not match("agy", rows, x - 1, y, width, message)
+            assert not match("agy", rows, x, 0, width, message)
+            assert not match("agy", rows, x, y, width, "wrong " + message)
+        if state == "empty":
+            # Identical words in the default colour, cursor at Home.
+            assert not reader["own_draft"]("agy", rows, x, y, width, "Auto mode")
+            rows[1] = rows[1].replace("\x1b[90m", "")
+            assert classify() == "occupied", width
+            rows[1] += " my draft"
+            assert classify() == "occupied", width
 rule = "─" * 80
 def editor(*rows):
     return read("agy", [s.encode() for s in rows], 3, 1, 80)
 assert editor(rule, "> my draft", rule) == "occupied"
 assert editor(rule, " > ", "second line", rule) == "occupied"
-assert editor(rule, "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", rule) == "unknown"
+assert editor(rule, "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", rule) == "occupied"
 assert editor(rule, "> ", rule) == "unknown"
 assert editor("────────", "> my draft", "────────") == "unknown"
 assert editor(rule, "> my draft") == "unknown"
@@ -56,6 +82,16 @@ frame = f"%1|0|0|3|1|agy|||123|80|3|idle\n{rule}\n> \x1b[32mtext\x1b[0m\n{rule}\
 with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=frame.encode())):
     assert reader["snapshot"](["tmux"], "%1") == "occupied"
 PY
+# Codex file edits share agy's JSON refusal reason, but have their own UI.
+export ROOST_RECORD_DIR="$d/records"
+t set -p -t "$pane" @roost-session main
+ROOST_CODEX_TUI=$$ adapters/codex/roost-codex-hook PermissionRequest <<<'{"session_id":"main","tool_name":"Edit","tool_input":{"file_path":"sample"}}'
+rc=0
+bin/roost dialog --json "$pane" >"$d/dialog" 2>"$d/guidance" || rc=$?
+assert_eq "$rc" 6 "Codex edit refusal"
+assert_contains "$(cat "$d/dialog")" unsupported_prompt "Codex edit reason"
+assert_contains "$(cat "$d/guidance")" "roost dialog: request unknown" "Codex edit gets generic guidance"
+scripts/roost-agent-state working <<<'{}'
 t set -p -t "$pane" @roost-harness agy
 t set -p -t "$pane" @roost-session "$id"
 roost_target_tmux() { t "$@"; }

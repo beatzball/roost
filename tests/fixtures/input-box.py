@@ -41,6 +41,11 @@ def draw():
             row += '\x1b[2mTry "create a util logging.py that…"\x1b[0m'
         screen = border + "\r\n" + row + "\r\n" + border
         cursor = str(visible.count("\n") + 2) + ";"
+    if harness == "agy":
+        marker = "\x1b[94m>\x1b[39m "
+        hint = "\x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m"
+        screen = border + "\r\n" + marker + (visible or hint) + "\r\n" + border
+        cursor = "2;"
     if visible and Path(path + ".scroll").exists():
         last = visible[-(width - 5):]
         if harness == "claude":
@@ -71,6 +76,10 @@ def draw():
     if visible and Path(path + ".ask").exists():
         screen = "Which color?\r\n› 1. Blue\r\n  2. Red\r\n\r\n› " + visible
         cursor = str(visible.count("\n") + 2) + ";"
+    if harness == "agy" and visible and Path(path + ".focus").exists():
+        # Leave the entire matching paste on screen behind a focused chooser.
+        screen = "Allow?\r\n" + screen
+        cursor = "1;"
     if visible and Path(path + ".replace").exists():
         screen = "› other draft"
     if Path(path + ".queue").exists() and line == "queued":
