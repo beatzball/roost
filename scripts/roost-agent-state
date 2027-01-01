@@ -216,6 +216,27 @@ roost_self_socket
 sock="$ROOST_SELF_SOCK"
 [ -n "$sock" ] || exit 0
 
+# A title snapshot can withdraw a hold while the badge stays working.
+# Remove all three parts together, even in the second that stamped them.
+# A client or conversation change also retires the visible turn before
+# identify publishes the new owner. Startup is no turn boundary: leave
+# recorded replies and their numbering alone.
+case "$state" in
+  --owner-changed|--release-background)
+    clear_opts=(@roost-background-types @roost-background-session)
+    if [ "$state" = --owner-changed ]; then
+      clear_opts+=(@agent_state @agent_since @roost-reply @roost-reply-turn
+                   @roost-ended @roost-session-ended @roost-ask @roost-transcript
+                   @roost-blocked-on @roost-stop-swallowed @roost-verified)
+    fi
+    clear_cmd=(set-option -pu -t "$TMUX_PANE" @roost-background)
+    for opt in "${clear_opts[@]}"; do
+      clear_cmd+=(';' set-option -pu -t "$TMUX_PANE" "$opt")
+    done
+    tmux -S "$sock" "${clear_cmd[@]}" 2>/dev/null || true
+    exit 0 ;;
+esac
+
 # Reserve the pane before reading stdin or walking the process tree. The
 # server orders admissions. A hook can block on EOF indefinitely, and the
 # permissions API gives us no monotonic counter to sort by on its return.

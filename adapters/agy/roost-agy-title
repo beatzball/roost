@@ -40,7 +40,10 @@ sub state {
     my ($badge, $stop) = @_;
     my $sink = "$root/scripts/roost-agent-state";
     local $ENV{ROOST_AGENT_NAME} = 'agy';
-    if ($stop) {
+    if ($badge eq 'idle') {
+        # Both Esc and denial consume a turn number, even without an answer.
+        system($sink, 'idle', '--interrupted') == 0 or die;
+    } elsif ($stop) {
         open my $pipe, '|-', $sink, $badge, '--stop-hook' or die;
         print $pipe encode_json($stop);
         close $pipe or die;
@@ -92,12 +95,18 @@ sub update {
     seek $file, 0, 0 or return;
     my $memo = eval { decode_json(scalar <$file>) } || {};
     return if ($memo->{time} // 0) >= $started;
-    $memo = {client => $client} if ($memo->{client} // '') ne $client;
+    # A resumed client can have the same conversation ID. Conversely one
+    # live client can switch chats. Clear the previous visible answer before
+    # publishing either new identity. The first ID can arrive after working
+    # on a failed start and must not throw away that evidence.
+    if ((defined $memo->{client} && $memo->{client} ne $client) ||
+        ($id ne '' && $memo->{id} && $memo->{id} ne $id)) {
+        state('--owner-changed');
+        $memo = {};
+    }
+    $memo->{client} = $client;
     $memo->{time} = "$started";
     if ($id ne '' && ($memo->{id} // '') ne $id) {
-        # A switch between chats invalidates the previous chat's pending
-        # stop. The first ID may arrive after working at a failed start.
-        delete $memo->{badge} if $memo->{id};
         system("$root/bin/roost", 'identify', '--session', $id, '--cwd', $payload->{cwd},
                '--harness', 'agy', '--transcript', $path) == 0 or die;
         $memo->{id} = $id;
@@ -138,8 +147,13 @@ sub update {
     } elsif ($state eq 'error') {
         $badge = 'error';
     }
+    # A wake can repeat working, so there may be no badge write to carry
+    # the change. A successful stop already releases through the sink.
+    if ($memo->{held} && !$count && $badge ne 'done') {
+        state('--release-background');
+    }
     if ($badge ne $prev && $badge ne 'done') {
-        if ($badge eq 'idle' || $badge eq 'error') {
+        if ($badge eq 'error') {
             state($badge, {});
         } else {
             state($badge);

@@ -80,10 +80,15 @@ def recording(name, suffix):
     return list(map(json.loads, (fixtures / f"{name}.{suffix}.jsonl").read_text().splitlines()))
 
 
+def fresh_pane():
+    target = tmux("new-window", "-dP", "-F", "#{pane_id}", "ENV= exec /bin/sh")
+    os.environ["TMUX_PANE"] = target
+    return target
+
+
 def replay(name, changes):
     os.environ["ROOST_AGY_PID"] = str(int(os.environ["ROOST_AGY_PID"]) + 1)
-    pane = tmux("new-window", "-dP", "-F", "#{pane_id}", "ENV= exec /bin/sh")
-    os.environ["TMUX_PANE"] = pane
+    pane = fresh_pane()
     log = home / (name + ".jsonl")
     source = "shared-server-hooks" if name == "shared-server-client" else name
     rows = [] if name in ("resumed", "start-error") else recording(source, "transcript")
@@ -127,6 +132,7 @@ def replay(name, changes):
               and str(log) in json.dumps(status), "shared client identity in status")
 
 
+
 for name, changes in cases.items():
     replay(name, changes)
 
@@ -153,7 +159,7 @@ def badge():
 # answer on disk. A fresh prompt after that answer must cut it off.
 os.environ["ROOST_AGY_PID"] = str(int(os.environ["ROOST_AGY_PID"]) + 1)
 send("idle")
-check(badge() == "done", "startup idle leaves the previous stamp alone")
+check(not badge(), "startup idle clears the previous client without completing a turn")
 with log.open("a") as out:
     out.write(json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT"}) + "\n")
 send("working")
@@ -240,3 +246,73 @@ send("working")
 send("error")
 check(badge() == "error" and not tmux("show-options", "-pqv", "-t", pane, "@roost-reply"),
       "explicit error clears previous reply")
+
+
+# Public consumers see the turn number and outcome, even when a second
+# prompt finishes within the same second as the interruption.
+os.environ["ROOST_RECORD_DIR"] = str(home / "records")
+
+
+def cli(*args):
+    return subprocess.run(["bin/roost", *args], capture_output=True, text=True, timeout=8)
+
+
+def current():
+    return next(row for row in json.loads(cli("status", "--json").stdout)["panes"]
+                if row["id"] == pane)
+
+
+def finish_turn(text):
+    log.write_text(json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE",
+                               "status": "DONE", "content": text}) + "\n")
+    send("working")
+    send("idle")
+
+
+for name in ("escape", "permission-denied"):
+    pane = fresh_pane()
+    send("working")
+    log.write_text((fixtures / f"{name}.transcript.jsonl").read_text())
+    send("idle")
+    check(cli("wait-done", pane, "2").returncode == 5, f"{name} interrupts wait-done")
+    finish_turn("next answer")
+    second = cli("read", "--turn", "2", pane)
+    check(cli("wait-done", "--turn", "1", pane, "2").returncode == 5 and
+          second.returncode == 0 and second.stdout.strip() == "next answer",
+          f"{name} reserves turn one for the interruption")
+
+
+original_id = payload["conversation_id"]
+other_id = recording("escape", "events")[-1]["payload"]["conversation_id"]
+assert original_id != other_id
+for owner in ("conversation", "client"):
+    for busy in (False, True):
+        pane = fresh_pane()
+        finish_turn("prior answer")
+        if busy:
+            send("working")
+        if owner == "client":
+            os.environ["ROOST_AGY_PID"] = str(int(os.environ["ROOST_AGY_PID"]) + 1)
+        else:
+            payload["conversation_id"] = other_id
+        send("idle")
+        visible = json.loads(cli("read", "--json", pane).stdout)
+        saved = cli("read", "--turn", "1", pane)
+        cleared = current()["state"] is None and visible["source"] == "screen"
+        finish_turn("new answer")
+        second = cli("read", "--turn", "2", pane)
+        check(cleared and saved.returncode == 0 and saved.stdout.strip() == "prior answer"
+              and second.returncode == 0 and second.stdout.strip() == "new answer",
+              f"new {owner} retires {'busy' if busy else 'finished'} badge and keeps both turns")
+        payload["conversation_id"] = original_id
+
+
+for outcome in ("working", "error"):
+    pane = fresh_pane()
+    send("working")
+    run(json.dumps(dict(payload, agent_state="idle", task_count=1)).encode())
+    held = current()["background"]
+    send(outcome)
+    options = tmux("show-options", "-p", "-t", pane)
+    check(held == 1 and current()["background"] is None and badge() == outcome
+          and "@roost-background" not in options, f"{outcome} retires the hold")
