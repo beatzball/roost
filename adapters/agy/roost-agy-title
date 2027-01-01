@@ -1,0 +1,159 @@
+#!/usr/bin/perl
+# agy disables a repeatedly failing title. A vanished pane, partial log
+# line or broken user command must leave the next update free to try again.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use Time::HiRes qw(time);
+use Fcntl qw(:flock);
+use File::Path qw(make_path);
+
+my $started = sprintf("%.6f", time);
+my $root = "$RealBin/../..";
+my $socket = (split /,/, $ENV{TMUX} // '')[0] // '';
+my $pane = $ENV{TMUX_PANE} // '';
+exit 0 unless $socket =~ m{/roost\z} && $pane =~ /^%\d+\z/;
+open STDERR, '>', '/dev/null';
+$SIG{PIPE} = 'IGNORE';
+eval { require JSON::PP; JSON::PP->import(qw(decode_json encode_json)); 1 } or exit 0;
+my $raw = do { local $/; <STDIN> };
+my $payload = eval { decode_json($raw) };
+exit 0 unless ref $payload eq 'HASH';
+
+sub title {
+    open my $settings, '<', "$ENV{HOME}/.gemini/antigravity-cli/settings.json" or return;
+    my $title = decode_json(do { local $/; <$settings> })->{title};
+    return unless ref $title eq 'HASH' && ($title->{enabled} // 1);
+    my $command = $title->{command};
+    return unless defined $command && !ref $command && length $command;
+    # Only the person's command inherits stdout. It may be slow, so run it
+    # after dropping the badge lock and leave time inside agy's five seconds.
+    my $pid = open my $out, '|-', '/bin/sh', '-c', $command or return;
+    local $SIG{ALRM} = sub { kill 'KILL', $pid };
+    alarm 3;
+    print $out $raw;
+    close $out;
+    alarm 0;
+}
+
+sub state {
+    my ($badge, $stop) = @_;
+    my $sink = "$root/scripts/roost-agent-state";
+    local $ENV{ROOST_AGENT_NAME} = 'agy';
+    if ($stop) {
+        open my $pipe, '|-', $sink, $badge, '--stop-hook' or die;
+        print $pipe encode_json($stop);
+        close $pipe or die;
+    } else {
+        system($sink, $badge) == 0 or die;
+    }
+}
+
+# Read only at a dialog or a stop. A system message after the answer
+# belongs to the harness, while a new prompt invalidates every older answer.
+sub transcript {
+    my ($path) = @_;
+    return {} unless -f $path;
+    open my $log, '<', $path or return {};
+    # Older turns can be large. Decode only the tail, doubling until
+    # there is a model entry or prompt. Discard the partial first line.
+    my $size = -s $log;
+    for (my $bytes = 16384; ; $bytes *= 2) {
+        my $offset = $size > $bytes ? $size - $bytes : 0;
+        seek $log, $offset, 0 or return {};
+        scalar <$log> if $offset;
+        my @lines = <$log>;
+        for (reverse @lines) {
+            my $entry = eval { decode_json($_) } or return {};
+            return {} if $entry->{type} eq 'USER_INPUT';
+            return $entry if $entry->{source} eq 'MODEL';
+        }
+        return {} unless $offset;
+    }
+}
+
+sub update {
+    my $state = $payload->{agent_state} // '';
+    my $id = $payload->{conversation_id} // '';
+    my $path = $payload->{transcript_path} // '';
+    my $client = $ENV{ROOST_AGY_PID} // getppid;
+    return unless $client =~ /^\d+\z/;
+    # Order by entry, before reading stdin. Lock through BOTH writes, so
+    # a delayed idle cannot file its reply after a newer working snapshot.
+    # The shim's exec PID distinguishes a resumed chat from the old client.
+    umask 0077;
+    my $dir = ($ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state") . '/roost/agy';
+    make_path($dir);
+    my @socket = stat $socket or return;
+    open my $file, '+>>', "$dir/$socket[0]-$socket[1]-$pane" or return;
+    flock($file, LOCK_EX) or return;
+    seek $file, 0, 0 or return;
+    my $memo = eval { decode_json(scalar <$file>) } || {};
+    return if ($memo->{time} // 0) >= $started;
+    $memo = {client => $client} if ($memo->{client} // '') ne $client;
+    $memo->{time} = "$started";
+    if ($id ne '' && ($memo->{id} // '') ne $id) {
+        # A switch between chats invalidates the previous chat's pending
+        # stop. The first ID may arrive after working at a failed start.
+        delete $memo->{badge} if $memo->{id};
+        system("$root/bin/roost", 'identify', '--session', $id, '--cwd', $payload->{cwd},
+               '--harness', 'agy', '--transcript', $path) == 0 or die;
+        $memo->{id} = $id;
+    }
+
+    my $prev = $memo->{badge} // '';
+    my $badge = $prev;
+    my $count = $payload->{task_count} // 0;
+    $count += grep { $_->{status} =~ /^(running|waiting)$/ } @{$payload->{subagents} || []};
+    if ($payload->{tool_confirmation_pending} ||
+        ($state eq 'tool_use' && grep { $_->{name} eq 'ask_question' }
+            @{transcript($path)->{tool_calls} || []})) {
+        $badge = 'blocked';
+    } elsif ($state =~ /^(working|tool_use|reviewing)$/) {
+        $badge = 'working';
+    } elsif ($state eq 'idle' && $count) {
+        # The sink owns the held stamp and defers the turn file until release.
+        state('working') if $prev ne 'working';
+        if (($memo->{held} // 0) != $count || $prev ne 'working') {
+            state('done', {session_id => $id, background_tasks =>
+                [map { +{status => 'running'} } 1 .. $count]});
+        }
+        $memo->{held} = $count;
+        $badge = 'working';
+    } elsif ($state eq 'idle' && $prev =~ /^(working|blocked)$/) {
+        my $last = transcript($path);
+        if ($last->{status} eq 'CANCELED' ||
+            ($last->{status} eq 'ERROR' && $last->{error} =~ /user denied permission/)) {
+            $badge = 'idle';
+        } elsif ($last->{type} eq 'PLANNER_RESPONSE' && $last->{status} eq 'DONE' &&
+                 !@{$last->{tool_calls} || []} && $last->{content} =~ /\S/) {
+            state('done', {session_id => $id, background_tasks => [],
+                           last_assistant_message => $last->{content}});
+            $badge = 'done';
+        } else {
+            $badge = 'error';
+        }
+    } elsif ($state eq 'error') {
+        $badge = 'error';
+    }
+    if ($badge ne $prev && $badge ne 'done') {
+        if ($badge eq 'idle' || $badge eq 'error') {
+            state($badge, {});
+        } else {
+            state($badge);
+        }
+    }
+    delete $memo->{held} unless $state eq 'idle' && $count && $badge eq 'working';
+    $memo->{badge} = $badge;
+    truncate $file, 0 or die;
+    print $file encode_json($memo), "\n";
+}
+
+eval {
+    open my $saved, '>&', STDOUT or die;
+    open STDOUT, '>', '/dev/null' or die;
+    eval { update() };
+    open STDOUT, '>&', $saved;
+};
+eval { title() };
+exit 0;

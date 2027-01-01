@@ -2954,8 +2954,11 @@ else
     # stamp that ends the turn, so the else branch unsets it and the
     # swallowed branch, whose turn has not ended, keeps it for the next Stop.
     verified_wr "$now"
-    ended_dialog="$(tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
-      "#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}" \
+    # agy reports a snapshot of the parent AND its children. A completed
+    # snapshot closes a dialog even if the intervening working was missed.
+    swallow='#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}'
+    [ "${ROOST_AGENT_NAME:-}" = agy ] && swallow=0
+    ended_dialog="$(tmux -S "$sock" if-shell -F -t "$TMUX_PANE" "$swallow" \
       "set-option -p -t $TMUX_PANE @roost-stop-swallowed 1" \
       "display-message -p -t $TMUX_PANE '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' ; set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog-admissions ; set-option -pu -t $TMUX_PANE @roost-dialogs ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
       2>/dev/null || true)"
