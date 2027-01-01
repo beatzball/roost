@@ -70,7 +70,9 @@ export ROOST_TEST_SKIP_ANCESTRY=1
 roost_test_server() {
   # Short socket dir — the ~104-char unix socket limit silently corrupts long paths.
   ROOST_TEST_SOCKDIR="$(mktemp -d /tmp/amx.XXXX)"
+  # Self-reporting hooks require the production basename on a private socket.
   ROOST_TEST_SOCK="$ROOST_TEST_SOCKDIR/s"
+  if [ "${1:-}" = roost ]; then ROOST_TEST_SOCK="$ROOST_TEST_SOCKDIR/roost"; fi
   export ROOST_TEST_SOCK
   # Start the initial pane on a bare shell, NOT the developer's login shell.
   # A login shell sources rc files inside the pane, and every external helper

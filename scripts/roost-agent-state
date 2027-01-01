@@ -216,6 +216,27 @@ roost_self_socket
 sock="$ROOST_SELF_SOCK"
 [ -n "$sock" ] || exit 0
 
+# A title snapshot can withdraw a hold while the badge stays working.
+# Remove all three parts together, even in the second that stamped them.
+# A client or conversation change also retires the visible turn before
+# identify publishes the new owner. Startup is no turn boundary: leave
+# recorded replies and their numbering alone.
+case "$state" in
+  --owner-changed|--release-background)
+    clear_opts=(@roost-background-types @roost-background-session)
+    if [ "$state" = --owner-changed ]; then
+      clear_opts+=(@agent_state @agent_since @roost-reply @roost-reply-turn
+                   @roost-ended @roost-session-ended @roost-ask @roost-transcript
+                   @roost-blocked-on @roost-stop-swallowed @roost-verified)
+    fi
+    clear_cmd=(set-option -pu -t "$TMUX_PANE" @roost-background)
+    for opt in "${clear_opts[@]}"; do
+      clear_cmd+=(';' set-option -pu -t "$TMUX_PANE" "$opt")
+    done
+    tmux -S "$sock" "${clear_cmd[@]}" 2>/dev/null || true
+    exit 0 ;;
+esac
+
 # Reserve the pane before reading stdin or walking the process tree. The
 # server orders admissions. A hook can block on EOF indefinitely, and the
 # permissions API gives us no monotonic counter to sort by on its return.
@@ -2954,8 +2975,11 @@ else
     # stamp that ends the turn, so the else branch unsets it and the
     # swallowed branch, whose turn has not ended, keeps it for the next Stop.
     verified_wr "$now"
-    ended_dialog="$(tmux -S "$sock" if-shell -F -t "$TMUX_PANE" \
-      "#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}" \
+    # agy reports a snapshot of the parent AND its children. A completed
+    # snapshot closes a dialog even if the intervening working was missed.
+    swallow='#{&&:#{==:#{@agent_state},blocked},#{==:#{@roost-stop-swallowed},}}'
+    [ "${ROOST_AGENT_NAME:-}" = agy ] && swallow=0
+    ended_dialog="$(tmux -S "$sock" if-shell -F -t "$TMUX_PANE" "$swallow" \
       "set-option -p -t $TMUX_PANE @roost-stop-swallowed 1" \
       "display-message -p -t $TMUX_PANE '#{start_time}-#{pid} #{@roost-dialog}|#{@roost-dialogs}' ; set-option -p -t $TMUX_PANE @agent_state $state ; set-option -p -t $TMUX_PANE @agent_since $now$held_wr ; set-option -pu -t $TMUX_PANE @roost-ended ; set-option -pu -t $TMUX_PANE @roost-blocked-on ; set-option -pu -t $TMUX_PANE @roost-stop-swallowed ; set-option -pu -t $TMUX_PANE @roost-dialog-admissions ; set-option -pu -t $TMUX_PANE @roost-dialogs ; set-option -pu -t $TMUX_PANE @roost-dialog ; set-option -pu -t $TMUX_PANE @roost-answered ; set-option -pu -t $TMUX_PANE @roost-answer-nonce ; set-option -pu -t $TMUX_PANE @roost-ask$VER_STR" \
       2>/dev/null || true)"

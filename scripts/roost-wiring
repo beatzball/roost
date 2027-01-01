@@ -8,6 +8,7 @@
 #   roost wiring apply              what a starting server runs (bin/roost ensure_session)
 #
 # What it owns, and nothing else:
+#   ~/.config/roost/wiring/<checkout id>/agy/settings.json         title only, for the client pane
 #   ~/.config/roost/wiring/<checkout id>/claude/settings.json      hooks only, from roost_hooks_claude
 #   ~/.config/roost/wiring/<checkout id>/opencode/plugin/roost.js  a symlink to that checkout's adapter
 #   ~/.config/roost/wiring.off                    the "stay removed" marker
@@ -95,8 +96,8 @@ usage: roost wiring on  [-t SESSION]
        roost wiring remove
        roost wiring apply
 
-Roost's own route to the agents in its panes: a claude shim that adds a
-hooks-only --settings file, and OPENCODE_CONFIG_DIR for opencode 1.x. Files
+Roost's own route to the agents in its panes: shims that add hook
+settings for claude and a title command for agy, and OPENCODE_CONFIG_DIR for opencode 1.x. Files
 live in ~/.config/roost/wiring/, one directory per roost checkout. Your own
 config files are never edited.
 
@@ -105,7 +106,7 @@ directory instead of your own configuration, not as well as it.
 
   on            turn wiring on for this roost server (and undo remove)
   off           turn it off for this roost server; new panes start unwired,
-                and claude in existing panes runs without roost's settings
+                and existing panes skip the claude and agy settings
   on  -t S      clear session S's opt-out
   off -t S      opt session S out: new panes there start unwired
   remove        delete ~/.config/roost/wiring/ and keep wiring off, across
@@ -146,7 +147,7 @@ safe_root() {
 
 generate() {
   safe_root || return 1
-  mkdir -p "$WDIR/claude" "$WDIR/opencode/plugin" || return 1
+  mkdir -p "$WDIR/agy" "$WDIR/claude" "$WDIR/opencode/plugin" || return 1
   # Temp file in the SAME directory, then mv: a claude starting while this
   # runs reads the old file or the new one, never half of one.
   local tmp
@@ -154,6 +155,15 @@ generate() {
   if ! roost_hooks_claude > "$tmp"; then rm -f "$tmp"; return 1; fi
   chmod 644 "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$WDIR/claude/settings.json" || { rm -f "$tmp"; return 1; }
+  # agy runs the command through a shell. Quote for that shell first,
+  # then for JSON, so even a checkout path with spaces is one command.
+  tmp="$(mktemp "$WDIR/agy/.settings.json.XXXXXX")" || return 1
+  . "$HERE/scripts/lib/roost-jsonout.sh"
+  local title_path="$HERE/adapters/agy/roost-agy-title"
+  if ! roost_jsonout_encode "'${title_path//\'/\'\\\'\'}'"; then rm -f "$tmp"; return 1; fi
+  printf '{"title":{"enabled":true,"command":%s}}\n' "${ROOST_JSONOUT_STR[0]}" > "$tmp" \
+    || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$WDIR/agy/settings.json" || { rm -f "$tmp"; return 1; }
   # The plugin is a symlink, like the one `roost install` makes, so updating
   # the checkout updates the plugin. The old name is removed first and the new
   # link renamed into place. Renaming straight over the old name is not

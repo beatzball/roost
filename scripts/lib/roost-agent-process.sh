@@ -14,6 +14,8 @@ roost_agent_process_foreground() {
 # ps comm can include a path on macOS. Use roost's distinctive command names,
 # with no fallback to labels or to a generic runtime such as node.
 roost_agent_process_command() {
+  # Recognise the title client for identity without enabling close.
+  if [ "$1" = agy ]; then [ "${2##*/}" = agy ]; return; fi
   roost_close_harness "" "${2##*/}" ""
   [ "$ROOST_CLOSE_HARNESS" = "$1" ]
 }
@@ -31,7 +33,7 @@ roost_agent_process_birth() {
 # A detached hook cannot borrow an unrelated foreground process's identity.
 roost_agent_process_stamp() {
   local pane_pid="$1" harness="$2" process="$3" group row parent pgid tpgid command started n
-  case "$harness" in claude|codex|opencode|copilot|pi) ;; *) return 1 ;; esac
+  case "$harness" in claude|codex|opencode|copilot|pi|agy) ;; *) return 1 ;; esac
   group="$(roost_agent_process_foreground "$pane_pid")" || return 1
   for ((n=0; n<32; n++)); do
     case "$process" in ''|0|1|*[!0123456789]*) break ;; esac

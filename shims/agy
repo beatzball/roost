@@ -1,0 +1,75 @@
+#!/bin/sh
+# Only the last --settings file wins. Put ours first so a caller can
+# always opt out with their own file, even one without a title command.
+
+# --- the real agy --------------------------------------------------------
+# The first `agy` on PATH that is not in a directory marked as a roost shim
+# directory. Skipping by MARKER rather than by comparing against this script's
+# own directory means two checkouts' shim directories on one PATH still find
+# the real binary rather than each other, and costs no fork per entry.
+#
+# `set -f` because an unquoted $PATH is split on IFS and then globbed; a PATH
+# entry containing `*` would otherwise expand. Both are restored before exec,
+# though exec does not care: they are shell state, not environment.
+real=""
+set -f
+_ifs=$IFS
+IFS=:
+for d in $PATH; do
+  # An empty entry means the current directory to a POSIX shell. Following it
+  # would make the real agy whatever file named agy sits in the cwd,
+  # which is not a lookup a human expects from typing `agy`.
+  case "$d" in '' | .) continue ;; esac
+  [ -f "$d/.roost-shim" ] && continue
+  if [ -f "$d/agy" ] && [ -x "$d/agy" ]; then
+    real="$d/agy"
+    break
+  fi
+done
+IFS=$_ifs
+set +f
+
+if [ -z "$real" ]; then
+  echo "roost: no agy found on PATH after roost's shim" >&2
+  exit 127
+fi
+
+# --- is this roost? ---------------------------------------------------------
+# The same rule scripts/lib/roost-socket.sh applies for the hooks: the socket
+# path in $TMUX ends in /roost. Anything else — no tmux, the user's ordinary
+# tmux, a test server under another name — gets the real agy untouched,
+# because roost's title script would do nothing there anyway.
+sock=${TMUX%%,*}
+case "$sock" in
+  */roost) : ;;
+  *) exec "$real" "$@" ;;
+esac
+
+# Non-EMPTY, not merely set, the same distinction ROOST_NO_EXT draws: an
+# `export ROOST_NO_SHIM=` in a profile, or a launcher that exports every name
+# it knows whether or not it has a value, is not a request to turn anything
+# off. No fork: this is the per-run route and it should cost nothing.
+[ -z "${ROOST_NO_SHIM:-}" ] || exec "$real" "$@"
+
+# The server switch, asked live so it covers panes that already exist. Read
+# through ROOST_TMUX, the absolute path `roost wiring apply` exported into the
+# server's global environment, because a pane's PATH need not contain tmux at
+# all (design M3, last row). If the switch cannot be read, wiring stays on —
+# `roost doctor` reports that state, and a silent loss of every badge would be
+# the worse surprise.
+if [ "$("${ROOST_TMUX:-tmux}" -S "$sock" show-options -gqv @roost-wiring-enabled 2>/dev/null)" = off ]; then
+  exec "$real" "$@"
+fi
+
+# The directory the server exported. It is one per roost checkout
+# (scripts/roost-wiring), so it cannot be worked out from here: guessing a
+# shared path is exactly what let one server's panes pick up another
+# checkout's hooks. No variable means no roost settings.
+[ -n "${ROOST_WIRING_DIR:-}" ] || exec "$real" "$@"
+settings="$ROOST_WIRING_DIR/agy/settings.json"
+[ -f "$settings" ] || exec "$real" "$@"
+
+# The title script starts afresh on each update. A client that resumes
+# a conversation must ignore its initial idle, even on the same pane.
+export ROOST_AGY_PID=$$
+exec "$real" --settings "$settings" "$@"
