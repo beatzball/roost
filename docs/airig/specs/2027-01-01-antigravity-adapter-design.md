@@ -67,6 +67,7 @@ entries after the last `USER_INPUT`:
 | `PLANNER_RESPONSE`, `DONE`, with `content` and no `tool_calls` | reply, then `done` or `asking` |
 | `CANCELED` (Esc) | `idle`, and the old reply is cleared |
 | a tool entry with `ERROR` and "user denied permission" | `idle`, as above |
+| `ERROR`, or an `ERROR_MESSAGE` after the last model entry | `error` |
 | none, or no transcript | `error` (an inference from one failed start) |
 
 The reply is published before the state. It is the last `PLANNER_RESPONSE`
@@ -88,10 +89,17 @@ ends. The background row above keeps that from reading as `done`.
 - `roost answer` for agy dialogs. Until then it refuses them.
 - `agy agentview`, `--hub`, `--remote-agent`, `-p`.
 
-## Not proven
+## Provider errors, measured
 
-- A provider error in the middle of a turn. It must be induced before the
-  `error` rows are called measured. A wrong `done` is the worst wrong badge.
+The network was cut in the middle of a turn, through a local proxy. `agy`
+stayed `working` through its retries (about 80 s), then went `idle`. The
+transcript held a `PLANNER_RESPONSE` with `ERROR`, then one `SYSTEM`
+`ERROR_MESSAGE` for each failed attempt. Roost showed `error`.
+
+An `ERROR_MESSAGE` newer than the last model entry also means `error`. Without
+that rule, a wake-up after background work that never connects would publish
+the answer from before it as `done`. That case is built from the recording,
+not seen live. The payload's own `agent_state: error` is still not measured.
 
 ## Recordings
 

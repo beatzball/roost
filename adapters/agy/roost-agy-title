@@ -65,7 +65,9 @@ sub transcript {
         my @lines = <$log>;
         for (reverse @lines) {
             my $entry = eval { decode_json($_) } or return {};
-            return {} if $entry->{type} eq 'USER_INPUT';
+            # An API failure after the last model entry ends the turn with no
+            # answer. A retry that works writes a newer model entry.
+            return {} if $entry->{type} =~ /^(USER_INPUT|ERROR_MESSAGE)$/;
             return $entry if $entry->{source} eq 'MODEL';
         }
         return {} unless $offset;

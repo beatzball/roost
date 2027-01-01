@@ -160,6 +160,28 @@ send("working")
 send("idle")
 check(badge() == "error", "new prompt invalidates the old planner answer")
 log.write_text(log.read_text().splitlines()[0] + "\n")
+# Background work wakes the agent with no new prompt. If every attempt then
+# fails to connect, the answer from before the wake is still the last model
+# entry. A retry that works writes a newer one.
+answer = log.read_text()
+failures = [line for line in recording("network-error", "transcript")
+            if line["type"] == "ERROR_MESSAGE"]
+log.write_text(answer + "".join(json.dumps(line) + "\n" for line in failures))
+send("working")
+send("idle")
+check(badge() == "error", "a failed wake does not reuse the answer before it")
+with log.open("a") as out:
+    out.write(json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE",
+                          "status": "DONE", "content": "Recovered."}) + "\n")
+send("working")
+send("idle")
+check(badge() == "done", "a retry that works is a finished turn")
+log.write_text("".join(json.dumps(line) + "\n"
+                       for line in recording("network-error", "transcript")))
+send("working")
+send("idle")
+check(badge() == "error", "a network error in the middle of a turn")
+log.write_text(answer)
 send("working")
 reader, writer = os.pipe()
 os.write(writer, b"{")
