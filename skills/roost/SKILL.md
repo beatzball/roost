@@ -262,6 +262,9 @@ Exit codes tell you WHAT to do next, so branch on `$?`:
   just burns its timeout. `roost doctor` lists panes that have read blocked
   for a long time with no dialog on screen.
 
+  For Antigravity CLI (`agy`), ask the human to answer in the pane.
+  `roost dialog` and `roost answer` refuse agy prompts (#442).
+
   **Never answer the dialog yourself.** `roost answer` is a person's command:
   it sends a key into another agent's dialog. You never run `roost answer`,
   and never pass `--force` to it, unless your human told you, in this

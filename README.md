@@ -45,7 +45,7 @@ and each is badged with what its agent is doing:
 > 💥 error · 🛑 blocked · ❓ asking · ⏳ working · ✅ done · 💤 idle. The first three are the ones waiting on a person.
 
 State comes from **each agent's own lifecycle events** — Claude Code hooks, the
-opencode plugin, the GitHub Copilot CLI extension, or one `roost state` call
+opencode plugin, the GitHub Copilot CLI extension, the agy title script, or one `roost state` call
 from anything else — not from scraping process names or terminal output, so it's
 accurate rather than guessed. No compiled binary, nothing that reaches into
 `~/.tmux.conf`.
@@ -64,9 +64,10 @@ need to hack on roost itself.
 - A powerline/Nerd Font for the tab separators — or run `roost init` and pick
   the plain-separator fallback
 - An agent that can report its state, for the badges — Claude Code, opencode
-  (1.x and 2), GitHub Copilot CLI, pi and OpenAI Codex CLI all have adapters in
-  this repo,
-  and the installer wires whichever of them you have; anything else calls
+  (1.x and 2), GitHub Copilot CLI, pi, OpenAI Codex CLI and Antigravity CLI (`agy`) have
+  adapters here. agy needs no install step. Its shim supplies title settings
+  inside roost. Passing your own `--settings` disables badges for that run.
+  The installer wires the other agents you have; anything else calls
   `roost state`. The view itself works without any of them
 - Optional: `fzf` (for the `prefix a` agent switcher)
 - Optional: [`preen`](https://github.com/beatzball/preen) (renders an agent's
@@ -293,6 +294,7 @@ bin/roost                   # launcher / CLI (up, session, new, spawn, split, vi
                             #   update, init, settings, status, kill). Its `*)` fallback
                             #   is the extension dispatcher — see "The extension seam"
 tmux/roost.conf             # the isolated agent-view config
+shims/agy                   # supplies title settings inside roost panes
 shims/claude                # roost's claude shim: inside a roost pane it adds
                             #   `--settings` with roost's hooks, anywhere else it
                             #   execs the real claude untouched. shims/.roost-shim
@@ -374,6 +376,7 @@ scripts/roost-targets.py    # the `--neru` filter: cells to screen points, put
 scripts/lib/roost-opencode.sh # which opencode is on PATH, 1.x or 2.x -- asked by
                             #   doctor and by wiring, which must not set
                             #   OPENCODE_CONFIG_DIR for 2.x (#154)
+adapters/agy/roost-agy-title # per-pane state and transcript replies for Antigravity CLI
 adapters/opencode/roost.js  # opencode plugin that reports state and the reply
 adapters/copilot/extension.mjs  # GitHub Copilot CLI extension, same two jobs
 adapters/pi/roost.ts        # pi extension, same two jobs (.ts: pi loads it

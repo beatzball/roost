@@ -482,6 +482,7 @@ unchanged. The opencode 2 row was added later, with #150; its design is
 | **opencode 1.x** | **2, shipped** | live | 2 retries / `session.error` | `message.part.updated` | symlink into `~/.config/opencode/plugin/` |
 | **opencode 2** | **2, shipped** | asked of the server — `permission.list` across the front chat's family, every pass while it can change | `session.retry.scheduled` attempt 3 / `session.execution.failed` | `session.text.ended` | a directory symlink into `~/.config/opencode/plugins/` |
 | **Codex** | 2 reachable | live-verified, and does **not** over-fire on auto-approved calls | **no event at all** | `last_assistant_message`, live-verified | frozen `hooks.json` + a shim; needs a doctor trust check |
+| **Antigravity CLI (agy)** | **2, shipped** | title confirmation or open question | transcript error after retries | final planner response | per-run title settings through the shim |
 | **Copilot CLI** | **2, shipped** | live, via a gated handler | `session.error` (not `onErrorOccurred` — it fires per failed attempt) | `assistant.message.content` | symlink into `~/.copilot/extensions/roost/extension.mjs` |
 | **pi** | 2 reachable | implementable and live-verified, but **never fires on a stock install** | `stopReason === "error"`, live-verified | `message_end` flushed at `agent_settled`, live-verified | symlink into `~/.pi/agent/extensions/` |
 

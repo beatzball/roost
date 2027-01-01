@@ -175,7 +175,7 @@ const TYPISTS = [
 /**
  * Which harnesses drive the badges today, and how.
  *
- * Claude Code, opencode, GitHub Copilot CLI, pi and Codex have code in this
+ * Claude Code, opencode, GitHub Copilot CLI, pi, agy and Codex have code in this
  * repo; everything else reports through `roost state`, which any harness can
  * call. Kept in step with content/docs/state-badges.md.
  */
@@ -184,6 +184,7 @@ const AGENTS = [
   { name: 'opencode', how: 'Plugin adapter', cmd: 'roost doctor' },
   { name: 'GitHub Copilot CLI', how: 'Extension adapter', cmd: 'roost doctor' },
   { name: 'pi', how: 'Extension adapter', cmd: 'roost doctor' },
+  { name: 'Antigravity CLI (agy)', how: 'Title script', cmd: 'roost doctor' },
   { name: 'Codex', how: 'Hooks, plus one trust prompt', cmd: 'roost hooks codex' },
   {
     name: 'Anything else',

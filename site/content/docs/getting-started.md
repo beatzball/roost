@@ -13,7 +13,7 @@ It runs on its **own isolated tmux server** with its own config, so your everyda
 
 > 💥 error · 🛑 blocked · ❓ asking · ⏳ working · ✅ done · 💤 idle. The first three are the ones waiting on a person.
 
-State comes from **each agent's own lifecycle events** — Claude Code hooks, the opencode plugin, the GitHub Copilot CLI extension, or one `roost state` call from anything else — not from scraping process names or terminal output, so it is accurate rather than guessed. No compiled binary, nothing that reaches into `~/.tmux.conf`.
+State comes from **each agent's own lifecycle events** — Claude Code hooks, the opencode plugin, the GitHub Copilot CLI extension, the agy title script, or one `roost state` call from anything else — not from scraping process names or terminal output, so it is accurate rather than guessed. No compiled binary, nothing that reaches into `~/.tmux.conf`.
 
 This is what a session looks like:
 
@@ -55,7 +55,7 @@ This is what a session looks like:
 - `tmux` ≥ 3.2 (needs pane options, `#{P:}` pane loops, and `display-popup`)
 - `git`
 - A powerline/Nerd Font for the tab separators — or run `roost init` and pick the plain-separator fallback
-- An agent that can report its state, for the badges — Claude Code, opencode (1.x and 2), GitHub Copilot CLI, pi and OpenAI Codex CLI all have adapters in this repo, and the installer wires whichever of them you have; anything else calls `roost state`. The view itself works without any of them
+- An agent that can report its state, for the badges — Claude Code, opencode (1.x and 2), GitHub Copilot CLI, pi, OpenAI Codex CLI and Antigravity CLI all have adapters here. [agy needs no install step](/docs/state-badges#antigravity-cli). The installer wires the other agents you have; anything else calls `roost state`. The view itself works without any of them
 - Optional: `fzf` (for the `prefix a` agent switcher)
 - Optional: [`preen`](https://github.com/beatzball/preen) (renders an agent's markdown for `roost read --render`; without it that flag prints the raw text)
 

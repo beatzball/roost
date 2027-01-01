@@ -35,7 +35,7 @@ set -g @roost-notify-delay 0    # ping codex dialogs at once, as before
 Set it on one pane with `set -p` to change only that pane. A value that is not
 a whole number counts as 5, and the longest wait is 600.
 
-Every other harness (Claude Code, opencode, copilot, pi) still pings at once,
+Every other harness (Claude Code, opencode, copilot, pi, agy) still pings at once,
 and an `error` always pings at once, for codex too.
 
 ## The delivery chain
