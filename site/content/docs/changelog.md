@@ -18,6 +18,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Antigravity CLI (`agy`) panes now show state badges and publish replies for
+  `roost read`. Run `roost wiring apply` on an existing server.
+
 - Every pane gets a name such as `swift-otter`. Use it wherever you can use
   its stable ID. `roost whoami --nick` prints the name. `roost status --json`,
   `roost spawn --json` and `roost whoami --json` include it as `nick`.
