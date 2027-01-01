@@ -20,8 +20,8 @@
 # /bin/bash.
 
 # roost_have (scripts/lib/roost-have.sh): "is the harness installed?" must not
-# be answered by roost's own shims/claude, shims/opencode or shims/codex, which
-# are first on
+# be answered by roost's own shims/claude, shims/opencode, shims/agy or
+# shims/codex, which are first on
 # PATH in a roost pane and have no harness behind them on a machine without
 # one. Sourced relative to THIS file, guarded like roost-adapters.sh's sibling.
 if ! declare -f roost_have >/dev/null 2>&1; then
@@ -51,6 +51,9 @@ roost_resume__pi_home()     { printf '%s' "${PI_CODING_AGENT_DIR:-$HOME/.pi/agen
 roost_resume_env_argv() {
   local v
   case "$1" in
+    agy)
+      printf '%s\n' env "HOME=$HOME"
+      return 0 ;;
     claude) v=CLAUDE_CONFIG_DIR ;;
     codex) v=CODEX_HOME ;;
     copilot) v=COPILOT_HOME ;;
@@ -90,6 +93,8 @@ roost_resume__uuid() {
 # ever printed (§2.8: its store check is not measured).
 roost_resume__id_ok() {
   case "$1" in
+    # agy names its conversation directory with a lowercase UUID.
+    agy) [[ "$2" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ;;
     claude|codex|copilot|pi) roost_resume__uuid "$2" ;;
     opencode)
       [ -n "$2" ] && [ "${#2}" -le 128 ] || return 1
@@ -130,12 +135,13 @@ roost_resume_command() {
   ROOST_RESUME_WHY=""
   if ! roost_resume__id_ok "$h" "$id"; then
     case "$h" in
-      claude|codex|copilot|pi|opencode) ROOST_RESUME_WHY="'$id' is not a $h session id" ;;
+      agy|claude|codex|copilot|pi|opencode) ROOST_RESUME_WHY="'$id' is not a $h session id" ;;
       *) ROOST_RESUME_WHY="no resume command for harness '$h'" ;;
     esac
     return 1
   fi
   case "$h" in
+    agy)      printf '%s\n' agy --conversation "$id" ;;
     claude)   printf '%s\n' claude --resume "$id" ;;
     codex)    printf '%s\n' codex resume "$id" ;;
     copilot)  printf '%s\n' copilot "--resume=$id" ;;
@@ -194,7 +200,7 @@ roost_resume_first_cwd() {
 #   pi       SESSION_CWD, else CWD: `pi --session PATH` returns to the
 #            session's own directory from anywhere (§2.4), so this is only
 #            where the process starts.
-#   codex, copilot, opencode
+#   agy, codex, copilot, opencode
 #            SESSION_CWD, else CWD.
 roost_resume_dir() {
   local h="$1" tr="${2:-}" scwd="${3:-}" cwd="${4:-}" d
@@ -208,7 +214,7 @@ roost_resume_dir() {
         ROOST_RESUME_WHY="the transcript $tr names no usable directory"; return 1
       fi
       ROOST_RESUME_DIR="$d"; printf '%s\n' "$d" ;;
-    pi|codex|copilot|opencode)
+    agy|pi|codex|copilot|opencode)
       d="$scwd"; [ -n "$d" ] || d="$cwd"
       if [ -z "$d" ] || ! roost_resume__path_ok "$d"; then
         ROOST_RESUME_WHY="no directory recorded"; return 1
@@ -281,8 +287,14 @@ roost_resume_store_check() {
   local h="$1" id="$2" tr="${3:-}" d n
   ROOST_RESUME_FILE=""
   if [ "$h" = opencode ]; then return 3; fi
-  roost_resume__uuid "$id" || return 1
+  roost_resume__id_ok "$h" "$id" || return 1
   case "$h" in
+    agy)
+      # --conversation looks in this home's brain even if an old pane
+      # recorded a readable transcript under a different home.
+      d="$HOME/.gemini/antigravity-cli/brain/$id/.system_generated/logs/transcript.jsonl"
+      roost_resume__path_ok "$d" && [ -f "$d" ] || return 1
+      ROOST_RESUME_FILE="$d" ;;
     claude|pi)
       if [ -n "$tr" ] && roost_resume__path_ok "$tr" && [ -f "$tr" ]; then
         ROOST_RESUME_FILE="$tr"; return 0
@@ -1413,7 +1425,7 @@ roost_revive() {
     fi
   fi
   # Step 6: the argv, never a string for a shell; through roost-pane-shell on
-  # a wired server, so roost's claude shim is first on PATH (#58).
+  # a wired server, so roost's shim directory is first on PATH (#58).
   # The harness's home goes with it (roost_resume_env_argv): the store just
   # checked is the store it is launched with.
   argv=(); while IFS= read -r o; do argv+=("$o"); done < <(roost_resume_env_argv "$h"; roost_resume_command "$h" "$sid" "$tr")

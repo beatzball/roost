@@ -15,7 +15,7 @@
 #
 #   @roost-session          the harness's session id
 #   @roost-cwd              the agent's working directory, absolute
-#   @roost-harness          claude | codex | opencode | copilot | pi | <other>
+#   @roost-harness          claude | codex | opencode | copilot | pi | agy | <other>
 #   @roost-transcript-path  the transcript, absolute; unset when unknown
 #   @roost-agent-process   the reporting foreground process, when verified
 #

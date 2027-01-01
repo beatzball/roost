@@ -144,7 +144,7 @@ roost_answer_dialog_json() {
 #
 # M3 measured the keys but held them back because of the shared
 # app-server (#145). M11 adds a positive shim check and a full box reader.
-# opencode, copilot and pi still have no measured rows.
+# agy, opencode, copilot and pi still have no measured rows.
 roost_answer_keys() {
   local h="$1" k="$2" a="$3" n="${4:-}" opts="${5:-0}"
   ROOST_ANSWER_KEY="" ROOST_ANSWER_MARK1="" ROOST_ANSWER_MARK2="" ROOST_ANSWER_REFUSAL=""

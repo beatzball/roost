@@ -291,6 +291,26 @@ def composer_input(harness, raw_lines, x, y, width):
         return codex_input(raw_lines, x, y)
     raw_rows = [line.decode("utf-8", "replace") for line in raw_lines]
     rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
+    if harness == "agy":
+        # A rule in the conversation alone cannot identify the editor.
+        # Require the prompt inside the pair surrounding the cursor. The
+        # mode hint can also be typed literally, so it never proves empty.
+        rules = [i for i, row in enumerate(rows)
+                 if len(row.strip()) >= max(8, width - 6)
+                 and re.fullmatch(r"\s*[─━-]+\s*", row)]
+        top = max((i for i in rules if i < y), default=-1)
+        bottom = min((i for i in rules if i > y), default=len(rows))
+        if top < 0 or bottom == len(rows):
+            return "unknown"
+        body = rows[top + 1:bottom]
+        prompt = body[0].lstrip()
+        if prompt != ">" and not prompt.startswith("> "):
+            return "unknown"
+        draft = prompt[1:].strip()
+        hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+        if any(line.strip() for line in body[1:]) or (draft and draft != hint):
+            return "occupied"
+        return "unknown"
     # Claude Code 2.1.322 draws a non-breaking space after its marker
     # (measured in an isolated home). It separates the marker from text
     # just like an ordinary space; it is not itself a human draft.
@@ -349,11 +369,11 @@ def snapshot(tmux, pane, pasted=None, outside_draft=False):
             if foreground == pid and args and all(a.startswith("-") and a not in ("-c", "-s") for a in args[1:]):
                 harness = "shell"
         if not harness:
-            if command in ("claude", "codex", "opencode", "copilot", "pi"):
+            if command in ("claude", "codex", "opencode", "copilot", "pi", "agy"):
                 harness = command
             elif re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", command):
                 harness = "claude"
-            elif name in ("claude", "codex", "opencode", "copilot", "pi"):
+            elif name in ("claude", "codex", "opencode", "copilot", "pi", "agy"):
                 harness = name
         x, y, width = int(sx), int(sy), int(swidth)
         if harness == "codex":
