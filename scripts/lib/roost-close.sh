@@ -21,6 +21,7 @@
 # home redirected, the way `close` types it (the text, 0.3 s, Enter), and timed
 # from Enter to the pane closing:
 #
+#   agy       /exit   MEASURED on 1.6.7 at rest, prints its resume command.
 #   claude    /exit   MEASURED on Claude Code 2.1.285 against a local fake API:
 #                     gone 0.03 s after Enter at rest. Mid-reply it ALSO left at
 #                     once, 0.03 s, with no dialog — the reply was abandoned.
@@ -45,6 +46,7 @@
 roost_close_exit_command() {
   ROOST_CLOSE_EXIT=""
   case "$1" in
+    agy)      ROOST_CLOSE_EXIT=/exit ;;
     claude)   ROOST_CLOSE_EXIT=/exit ;;
     codex)    ROOST_CLOSE_EXIT=/quit ;;
     opencode) ROOST_CLOSE_EXIT=/exit ;;
@@ -62,7 +64,7 @@ roost_close_exit_command() {
 #            start (#141), which is the one party that knows. Until that lands,
 #            nothing writes it and the two below are all there is.
 #   COMMAND  #{pane_current_command}. A process NAME, so it is a hint and not a
-#            fact — but for three harnesses it is a distinctive one. Claude Code
+#            fact — but for four harnesses it is a distinctive one. Claude Code
 #            renames its process to its own version (measured: "2.1.283" on a
 #            live pane), which no shell or tool is called.
 #   NAME     the pane's @roost-name. Every adapter's sink call labels an
@@ -83,13 +85,13 @@ roost_close_harness() {
   ROOST_CLOSE_HARNESS=""
   if [ -n "$1" ]; then ROOST_CLOSE_HARNESS="$1"; return 0; fi
   case "$2" in
-    claude|codex|opencode|copilot|pi) ROOST_CLOSE_HARNESS="$2"; return 0 ;;
+    claude|codex|opencode|copilot|pi|agy) ROOST_CLOSE_HARNESS="$2"; return 0 ;;
     # Claude Code's own version string: digits, a dot, digits, a dot, digits.
     [0-9]*.[0-9]*.[0-9]*)
       case "$2" in *[!0-9.]*) ;; *) ROOST_CLOSE_HARNESS=claude; return 0 ;; esac ;;
   esac
   case "$3" in
-    claude|codex|opencode|copilot|pi) ROOST_CLOSE_HARNESS="$3" ;;
+    claude|codex|opencode|copilot|pi|agy) ROOST_CLOSE_HARNESS="$3" ;;
   esac
   return 0
 }

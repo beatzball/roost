@@ -45,6 +45,7 @@ scripts/lib/roost-config.sh # shared config helpers
                             #   (surgical writer, glyph/sep maps, live-apply)
 scripts/lib/roost-reply.sh  # how a reply is truncated to fit tmux's command cap
 scripts/lib/roost-socket.sh # the one place that answers "which tmux server am I in?"
+adapters/agy/roost-agy-title # title events and transcript replies
 adapters/opencode/roost.js  # opencode plugin: state + the turn's reply
 adapters/copilot/extension.mjs  # GitHub Copilot CLI extension, same two jobs
 ```

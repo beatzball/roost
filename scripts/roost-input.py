@@ -79,9 +79,11 @@ def sgr_style(sgr, dim, inverse, fg):
                 if not 0 <= value <= 255:
                     raise ValueError("invalid SGR color payload")
             if attr == 38:
-                fg = value if mode == 5 else None
-        elif attr in (0, 39) or 30 <= attr <= 37 or 90 <= attr <= 97:
+                fg = value if mode == 5 else "rgb"
+        elif attr in (0, 39):
             fg = None
+        elif 30 <= attr <= 37 or 90 <= attr <= 97:
+            fg = attr
         elif attr == 2:
             dim = True
         if attr in (0, 22):
@@ -188,6 +190,53 @@ def classify(harness, rows, x, y, borders, draft_rows=None):
     return "unknown"
 
 
+def agy_editor(raw_rows, rows, x, y, width):
+    """Return the focused box's state and all visible draft lines, if any."""
+    # capture-pane -pe can omit the first grey escape if the row above
+    # already used that colour. The two full-width rules are still visible.
+    rule = "─" * width
+    if width < 8 or not 0 <= y < len(rows):
+        return "unknown", []
+    top = next((i for i in range(y - 1, -1, -1) if rows[i] == rule), None)
+    bottom = next((i for i in range(y + 1, len(rows)) if rows[i] == rule), None)
+    if top is None or bottom is None:
+        return "unknown", []
+    first = top + 1
+    # The marker changes foreground and resets it immediately. A
+    # greater-than sign in a transcript or a choice is not an editor.
+    marker = re.fullmatch(r"\x1b\[([0-9;]*)m>\x1b\[(?:0|39)?m(?: (.*))?", raw_rows[first])
+    if not marker:
+        return "unknown", []
+    _, _, marker_fg = sgr_style(marker[1], False, False, None)
+    if marker_fg is None:
+        return "unknown", []
+
+    # A person can type the hint verbatim and move to Home. Follow the
+    # foreground through every run, including a reset partway through the
+    # line. A background, dim or underline alone cannot establish a hint.
+    parts = SGR.split(marker[2] or "")
+    fg = None
+    colours = set()
+    for chunk, sgr in zip(parts[::2], parts[1::2] + [None]):
+        if "\x1b" in chunk:
+            return "unknown", []
+        if chunk:
+            colours.add(fg)
+        if sgr is not None:
+            _, _, fg = sgr_style(sgr, False, False, fg)
+
+    continuation = rows[first + 1:bottom]
+    if not continuation and x == 2 and None not in colours:
+        return "empty", []
+    if None not in colours and not any(row.strip() for row in continuation):
+        return "unknown", []
+    # Mixed styling proves the presence of a draft, but cannot establish
+    # that every visible character belongs to a session-pinned paste.
+    if colours - {None} or y != bottom - 1 or any(not row.startswith("  ") for row in continuation):
+        return "occupied", []
+    return "occupied", [rows[first][2:]] + [row[2:] for row in continuation]
+
+
 def own_draft(harness, raw_rows, x, y, width, text):
     """The active editor must end at the cursor with our text.
 
@@ -199,6 +248,21 @@ def own_draft(harness, raw_rows, x, y, width, text):
     rows = [ANSI.sub("", row).rstrip() for row in raw_rows]
     if not 0 <= y < len(rows) or not 0 <= x < width:
         return False
+    if harness == "agy":
+        # A modal can leave the entire editor painted behind it. Require
+        # the cursor at the visible end, and account for every wrapped row.
+        _, body = agy_editor(raw_rows, rows, x, y, width)
+        if not body or x != len(body[-1]) + 2:
+            return False
+        # agy wraps at a word boundary and can consume one separator.
+        remaining = text
+        for i, line in enumerate(body):
+            if i and remaining.startswith((" ", "\\n")):
+                remaining = remaining[1:]
+            if not line or not remaining.startswith(line):
+                return False
+            remaining = remaining[len(line):]
+        return not remaining
     if harness == "codex":
         if y + 1 >= len(rows) or rows[y + 1]:
             return False
@@ -291,6 +355,8 @@ def composer_input(harness, raw_lines, x, y, width):
         return codex_input(raw_lines, x, y)
     raw_rows = [line.decode("utf-8", "replace") for line in raw_lines]
     rows = [ANSI.sub("", s).rstrip() for s in raw_rows]
+    if harness == "agy":
+        return agy_editor(raw_rows, rows, x, y, width)[0]
     # Claude Code 2.1.322 draws a non-breaking space after its marker
     # (measured in an isolated home). It separates the marker from text
     # just like an ordinary space; it is not itself a human draft.
@@ -349,11 +415,11 @@ def snapshot(tmux, pane, pasted=None, outside_draft=False):
             if foreground == pid and args and all(a.startswith("-") and a not in ("-c", "-s") for a in args[1:]):
                 harness = "shell"
         if not harness:
-            if command in ("claude", "codex", "opencode", "copilot", "pi"):
+            if command in ("claude", "codex", "opencode", "copilot", "pi", "agy"):
                 harness = command
             elif re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", command):
                 harness = "claude"
-            elif name in ("claude", "codex", "opencode", "copilot", "pi"):
+            elif name in ("claude", "codex", "opencode", "copilot", "pi", "agy"):
                 harness = name
         x, y, width = int(sx), int(sy), int(swidth)
         if harness == "codex":

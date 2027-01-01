@@ -469,6 +469,7 @@ roost_events__fire() {
   roost_events__turn "$boot" "$ROOST_EVENTS__PANE" "$to"
   turn="$ROOST_EVENTS_TURN"
   local ended="" pointer
+  # agy files through the same done payload as the Stop hooks.
   # Claude and Codex file inside the Stop hook. Pi, OpenCode and Copilot
   # await roost reply before state done, so their legacy turn is already
   # N+1. Only take the pointer if it changed since working and is the newest

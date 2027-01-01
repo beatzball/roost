@@ -549,8 +549,13 @@ harness's own resume command in the pane:
 | Claude Code | `claude --resume ID` |
 | codex | `codex resume ID` |
 | GitHub Copilot CLI | `copilot --resume=ID` |
+| Antigravity CLI | `agy --conversation ID` through the roost shim on a wired server |
 | pi | `pi --session FILE` (the session file), or `pi --session ID` |
 | opencode | nothing: the command is **printed** for you to run (see below) |
+
+For agy, roost checks the lowercase conversation UUID and looks for
+`~/.gemini/antigravity-cli/brain/ID/.system_generated/logs/transcript.jsonl`
+before launching the client.
 
 It runs in the conversation's **own** directory, never another one. For
 Claude Code that is the directory written inside the conversation's own

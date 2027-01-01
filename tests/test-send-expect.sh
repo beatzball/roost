@@ -8,6 +8,7 @@ if ! command -v cc >/dev/null 2>&1; then
   exit 0
 fi
 work="$(mktemp -d /tmp/rs.XXXXXX)"
+unset ZDOTDIR CLAUDE_CONFIG_DIR CLAUDE_SETTINGS CODEX_HOME COPILOT_HOME PI_CODING_AGENT_DIR
 export HOME="$work" XDG_CONFIG_HOME="$work/config" ROOST_RECORD_DIR="$work/records"
 unset TMUX TMUX_PANE
 roost_test_server || exit 1
@@ -45,6 +46,7 @@ int main(int argc, char **argv) {
 C
 cc -o "$work/codex" "$work/editor.c" || exit 1
 cp "$work/codex" "$work/claude" || exit 1
+cp "$work/codex" "$work/agy" || exit 1
 cp "$work/codex" "$work/pi" || exit 1
 cp "$work/codex" "$work/copilot" || exit 1
 cat > "$work/job" <<'SH'
@@ -75,6 +77,7 @@ launch() {
   p="$(T new-window -dP -F '#{pane_id}' "exec /bin/bash '$work/job' '$work' '$root' '$address-$1' '${3:-1}' '${4:-codex}'")"
   local ready="${2:-Ask Codex}"
   if [ "${4:-codex}" != codex ] && [ -z "${2:-}" ]; then ready=❯; fi
+  if [ "${4:-}" = agy ]; then ready=Auto; fi
   wait_for visible "${ready%%$'\n'*}"
   target="$p"
   if [ "$address" = stable ]; then
@@ -129,6 +132,25 @@ exec "$REAL_TMUX" "$@"
 SH
 chmod +x "$work/shim/tmux"
 address=number
+# The agy title can still report the same session and working badge
+# after a question takes focus. Verify delivery at the PTY as well as JSON.
+paste_hex=1b5b3230307e4e4f54451b5b3230317e
+for mode in focus obscured swallow clear; do
+  launch "agy-$mode" '' 1 agy
+  : > "$file.$mode"
+  send --input-wait 0 "$target" NOTE
+  rc=$?
+  if [ "$mode" = clear ]; then
+    check "$rc" 0 sent "agy empty after Enter"
+    assert_eq "$(cat "$file")" '"NOTE"' "agy submitted once"
+  elif [ "$mode" = swallow ]; then
+    check "$rc" 8 maybe "agy never cleared after Enter"
+    assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" "${paste_hex}0d" "agy no retry"
+  else
+    check "$rc" 8 maybe "agy lost editor focus ($mode)"
+    assert_eq "$(od -An -tx1 -v "$file.keys" | tr -d ' \n')" "$paste_hex" "agy paste only ($mode)"
+  fi
+done
 launch ack
 PATH="$work/shim:$PATH" "$root/bin/roost" send "$target" lost >"$work/out" 2>"$work/err"
 assert_eq $? 1 'lost ordinary paste acknowledgement'

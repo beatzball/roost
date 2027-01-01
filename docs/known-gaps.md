@@ -1161,7 +1161,7 @@ still has its badge. `--force` is the honest answer there.
 | no such target, a dead pane, a window with more than one blocked pane | 2 |
 | a pane that is not blocked, one in copy mode, one whose screen does not show the dialog, a dialog already answered | 6 |
 | `--expect` that is not the pane's dialog, or a dialog that changed before the send; a blocked pane with no dialog record and `--expect` given | 7 |
-| `--text`; a dialog of kind `other` (a Claude `WebFetch`, an MCP tool, `NotebookEdit`, plan approval, a multi-select, two or more questions, an option with a preview, a subagent's dialog, a payload no reader could parse); every codex dialog (#145); every opencode, copilot and pi dialog; `--approve` on a question; `--option` on a permission prompt; an option number the agent did not give; a deny with no `--expect` on a pane with no dialog record | 8 |
+| `--text`; a dialog of kind `other` (a Claude `WebFetch`, an MCP tool, `NotebookEdit`, plan approval, a multi-select, two or more questions, an option with a preview, a subagent's dialog, a payload no reader could parse); every codex dialog (#145); every agy (#442), opencode, copilot and pi dialog; `--approve` on a question; `--option` on a permission prompt; an option number the agent did not give; a deny with no `--expect` on a pane with no dialog record | 8 |
 | a caller in an agent's pane, without `--force` | 9 |
 
 Claude's `Edit` dialog was measured for this cut (2.1.309, once each: `1`

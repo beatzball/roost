@@ -5,12 +5,12 @@ sidebar:
   order: 5
 ---
 
-## Inside roost, claude and opencode need no setup
+## Inside roost, claude, agy and opencode need no setup
 
-A roost server wires the claude and opencode 1.x you start in its panes by itself,
+A roost server wires the claude, agy and opencode 1.x you start in its panes by itself,
 typed by hand or started by `roost spawn`, with files under
 `~/.config/roost/wiring/` and no edit to your own config. That covers the
-badges on this page for those two. [Setup](/docs/setup) explains how it works
+badges on this page for all three. [Setup](/docs/setup) explains how it works
 and every way to turn it off.
 
 `roost install` below is still what wires **codex, pi and copilot**, and what
@@ -135,7 +135,7 @@ A turn can end on a question to you: "Which port should it listen on?". The agen
 - **No notification.** A 🛑 or 💥 can send you a desktop notification; ❓ does not, as ✅ does not.
 - **The glyph follows your glyph set:** ❓ for emoji, 🟠 for orbs, `[?]` for ascii, and the Nerd Font question-circle icon for nerd. To pick your own, set `@roost-glyph-asking` in `~/.config/roost/roost.conf`. A config saved before this badge existed has no line for it, so it shows ❓ whatever set you picked; re-pick your set in `roost settings` to write the line.
 
-Every harness roost wires shows this badge: Claude Code and codex from their `Stop` hook, and opencode, copilot and pi from the reply they publish. An agent wired by hand shows it from the reply it publishes with `roost reply` before `roost state done` ([Agents with no adapter](/docs/driving-a-fleet#agents-with-no-adapter)).
+Every harness roost wires shows this badge: Claude Code and codex from their `Stop` hook, agy from its title command, and opencode, copilot and pi from the reply they publish. An agent wired by hand shows it from the reply it publishes with `roost reply` before `roost state done` ([Agents with no adapter](/docs/driving-a-fleet#agents-with-no-adapter)).
 
 ## Any other agent
 
@@ -253,6 +253,22 @@ the pane shows the one in front.
 
 `tests/live/opencode2-smoke.sh` drives a real opencode 2 to check this adapter
 end to end. Like the 1.x one, it is run by hand.
+
+## Antigravity CLI
+
+Start `agy` in a new roost pane. It needs no install step. On an existing
+server, run `roost wiring apply` first. Run `roost doctor` inside the pane
+to check the shim, its settings and Perl with JSON::PP.
+
+The shim adds a title command through `--settings`. **Passing your own
+`--settings` turns off the badge for that run** because agy uses the last
+file. Your enabled personal title command still receives the title data
+when roost handles it.
+
+A permission request or an open question turns the badge red. Answer in
+the pane. Background tasks keep the working badge up until they finish.
+`roost read` returns the final reply from the conversation transcript.
+Esc or a denied permission request clears the reply and returns the pane to idle.
 
 ## GitHub Copilot CLI
 

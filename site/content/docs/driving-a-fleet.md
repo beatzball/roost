@@ -522,7 +522,7 @@ A view is a handover, not a dashboard: most commands read their subject once, at
 
 ## `read` returns the reply, not the screen
 
-`roost read` is not a screenshot. Each agent records its last message onto its own pane as the turn ends — the Claude Code hook, the opencode plugin and the GitHub Copilot CLI extension all do this — and `read` returns that recording, whole. No line count is needed, and none is applied.
+`roost read` is not a screenshot. Each agent records its last message onto its own pane as the turn ends — the Claude Code hook, the agy title script, the opencode plugin and the GitHub Copilot CLI extension all do this — and `read` returns that recording, whole. No line count is needed, and none is applied.
 
 This matters because a full-screen agent draws furniture. The bottom of a Claude Code, opencode or copilot pane is an input box and status bars, so scraping the last few lines returns those, not the answer. A copilot pane is the starkest case: it draws on the alternate screen, so its last visible lines are a box outline and the footer `← open sidebar · / commands · ? help · tab next tab`, with the agent's answer scrolled out of reach above.
 
@@ -700,12 +700,18 @@ The sender blocks while it waits. Nothing is queued on disk, and nothing sends f
 
 ### Waiting for an occupied input box
 
-Before its first key, `send` checks the visible Claude Code, codex or pi
+Before its first key, `send` checks the visible Claude Code, codex, pi or agy
 editor. A readable box containing text holds the send: stderr says once that
 it is waiting and why. It polls about once a second until the box clears.
 The bound is `@roost-send-idle-timeout`, 300 seconds by default, at most 3600;
 `0` checks once without waiting. Timeout exits `6` and types nothing.
 `--force` skips this check. Bare Enter uses the same check.
+
+For agy, roost checks the box between the two rules around the `>` prompt.
+With the cursor just after the prompt, a cleared line or a hint drawn
+entirely in a different foreground colour indicates an empty editor. The
+hint can change with the mode or end in `...` on narrow panes. Typing the
+same words in the normal text colour holds the send.
 
 By default, unreadable editors pass through immediately, including shells, opencode,
 copilot, unknown renderers, and systems without the Python 3 reader.
@@ -785,7 +791,7 @@ before both paste and Enter. If synchronization starts after the paste,
 the text may stay in the editor. Look at the pane before trying again.
 
 With `--expect-session`, roost waits for a **confirmed empty editor** in
-Claude Code, Codex and Pi. A cursor on a continuation row, an unfamiliar
+Claude Code, Codex, Pi and agy. A cursor on a continuation row, an unfamiliar
 theme or a missing Python reader can hold the send just like a draft.
 OpenCode and Copilot have no editor reader, so this check passes through
 on them. A trust prompt on an unbadged pane still stops a session send.
@@ -810,21 +816,26 @@ menu. A different build could keep the same editor while turning brackets
 off. On those servers a multiline or tabbed message to any other harness
 exits `10` before typing.
 
-Session sends use at most one paste and one Enter. In Claude Code, Codex
-and Pi, roost checks the end of the pasted text at the cursor. A long draft
-can scroll off the top. Roost can still match its visible end or the
-agent’s folded paste marker. In Codex it reads the visible label of a
-terminal hyperlink, including when the link wraps across rows.
+Session sends use at most one paste and one Enter. In Claude Code, Codex,
+Pi and agy, roost checks the pasted text at the cursor before Enter. In agy
+the whole draft must be visible inside the focused box, including wrapped
+lines. If a chooser takes the cursor or the editor disappears after paste,
+roost withholds Enter and exits `8` with `delivery: maybe`.
 
-Tmux checks the cursor row, column and pane size again as it dispatches
-Enter. A question can take focus while the badge still says `working`.
+In Claude Code, Codex and Pi a long draft can scroll off the top. Roost can
+still match its visible end or the agent’s folded paste marker. In Codex it reads
+the visible label of a terminal hyperlink, including when the link wraps
+across rows.
+
+For those four editors, tmux checks the cursor position and pane size again
+as it dispatches Enter. A question can take focus while the badge still says `working`.
 If the cursor moves during a redraw, roost takes a few more looks and
 requires a fresh match before it can send the key. A resize stops Enter.
 Roost cannot see a question the agent has opened internally but has yet
 to draw, or a change that leaves the cursor and pane size identical
 between the snapshot and the key.
 
-After Enter, roost needs to see an empty editor to confirm submission.
+For those four editors, roost confirms submission when the box clears after Enter.
 Claude Code’s queued message hint counts as empty. If either check is
 inconclusive, roost exits `8` with `delivery: maybe`. The text may still
 be in the editor or the agent may already have it, for example if a question
@@ -1043,7 +1054,7 @@ roost close --force %12  # a working or blocked agent: close it without asking
 
 It does three things, in order:
 
-1. **It asks the agent to exit its own way.** roost types the harness's exit command into the pane. This is `/exit` for Claude Code, opencode and copilot, and `/quit` for codex and pi. The harness then does whatever it does on a clean exit. A pane with no badge (a shell, a log tail) is not an agent, so nothing is typed into it. Nothing is typed into a pane where only a shell is left, either, even if an old badge is still on it.
+1. **It asks the agent to exit its own way.** roost types the harness's exit command into the pane. This is `/exit` for agy, Claude Code, opencode and copilot, and `/quit` for codex and pi. The harness then does whatever it does on a clean exit. A pane with no badge (a shell, a log tail) is not an agent, so nothing is typed into it. Nothing is typed into a pane where only a shell is left, either, even if an old badge is still on it.
 2. **It waits for the agent to leave.** The wait is 10 seconds unless you give another number. The agent can leave its pane in two ways. Its pane can close, when the agent was the pane's own command. Or a shell can take the pane back, when the agent was typed at a prompt.
 3. **It closes that pane.** It closes only that one pane: never the window's other panes, never a session and never the server.
 
@@ -1077,7 +1088,7 @@ roost revive --force %12    # %12 is busy, or a shell running something: replace
 ```
 
 `revive` runs the harness's own resume command (`claude --resume ID`, `codex
-resume ID`, `copilot --resume=ID`, `pi --session FILE`) in the conversation's
+resume ID`, `copilot --resume=ID`, `pi --session FILE`, `agy --conversation ID`) in the conversation's
 own directory, in the same pane, which keeps its `%N`. A pane that is gone
 comes back in a new window. Before it touches anything it checks that the
 harness still holds the conversation. Exit `0` means **launched**: a dialog
@@ -1185,7 +1196,9 @@ If the command, reason or choices are clipped or wrapped beyond recognition,
 enlarge the pane or answer there. Escape interrupts the turn. Answer file edits,
 network access, MCP prompts and questions at the pane.
 
-Everything else is refused, and nothing is sent: any other Claude dialog (a `WebFetch`, an MCP tool, a plan, a multi-select, two questions, a subagent's dialog), an MCP form, every opencode, copilot and pi dialog, and `--text`. `--option N` takes only the options the agent gave. Claude's own "Type something." and "Chat about this" rows are refused.
+Answer agy prompts in the pane. Both `roost dialog` and `roost answer` refuse them (#442).
+
+Roost also refuses any other Claude dialog (a `WebFetch`, an MCP tool, a plan, a multi-select, two questions, a subagent's dialog), an MCP form, every opencode, copilot and pi dialog, and `--text`. `--option N` takes only the options the agent gave. Claude's own "Type something." and "Chat about this" rows are refused.
 
 **An MCP form is refused by name.** When an MCP server asks you to fill in a form or confirm something, Claude's `Elicitation` hook records it: `dialog.kind` is `elicitation`, and `roost answer` exits `8` with *this is an MCP form (an MCP server asked for input). roost has no keys for it; answer it at the pane*. A form's buttons have no numbers, and Enter submits whichever one is selected, which is **Accept** when the form opens. So answer it at the pane. On a Claude whose settings lack the `Elicitation` hook, the form is badged only by its `Notification`: `dialog` is `null`, and `roost answer` refuses it as a dialog it cannot name.
 
@@ -1298,10 +1311,10 @@ Without `--json`, every one of them prints exactly what it printed before, byte 
 | `panes[].since` | integer or `null` | epoch seconds when that state was set |
 | `panes[].session_id` | string or `null` | the agent's own session id — the one its harness resumes by. Not the same as `session`, which is the tmux session |
 | `panes[].cwd` | string or `null` | the directory the agent's session started in, absolute |
-| `panes[].harness` | string or `null` | which agent it is: `claude`, `codex`, `opencode`, `copilot`, `pi`, or the name an adapter passed to `roost identify` |
-| `panes[].transcript` | string or `null` | the path of the agent's transcript, when its harness keeps one file per session (Claude Code, codex, pi) |
+| `panes[].harness` | string or `null` | which agent it is: `claude`, `codex`, `opencode`, `copilot`, `pi`, `agy`, or the name an adapter passed to `roost identify` |
+| `panes[].transcript` | string or `null` | the path of the agent's transcript, when its harness keeps one file per session (Claude Code, codex, pi, agy) |
 | `panes[].subagents` | integer or `null` | how many subagents the agent has running right now. `0` once they have all finished; `null` for a pane that has never run one, and for every harness but Claude Code, which is the only one that reports it. A count, not a state: `state` still says whether the agent itself is busy |
-| `panes[].background` | integer or `null` | how many background tasks of its own hold a Claude Code pane at `working` (a `run_in_background` command, a background agent, a `Monitor`). `null` for every pane that is not held, for a hold roost could not count, and for every harness but Claude Code — never `0` for "could not see" |
+| `panes[].background` | integer or `null` | The count of background tasks holding a pane at `working`. Claude Code reports background commands, agents and monitors. agy reports its task count, including active subagents. The field is `null` when there is no hold or the count is unknown, including on other harnesses. |
 | `panes[].verified` | bool or `null` | whether the report that set this badge came from inside the pane's own process tree. `true` when roost checked it; `false` when the check could not run (no working `ps`, or the pane's process is not visible, as in a container), so the report was accepted unchecked; `null` before any report, and for a badge set by a roost older than this check |
 | `panes[].refused` | integer or `null` | epoch seconds of the last state report the pane turned away because it came from a process outside the pane's tree (a detached app or a shell that copied the pane's `TMUX_PANE`); `null` when there has been none. `roost doctor` names such a pane, with the process id |
 | `panes[].was` | string or `null` | the `%N` the pane had before a restore, or `null` for a pane no restore placed. Address it as `was:%930` ([Persistent Sessions](/docs/persistent-sessions)); a bare old `%N` is never redirected |

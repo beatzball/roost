@@ -17,9 +17,10 @@ roost init     # pick theme, glyph set, separator style; print the Claude hooks
 ## Roost's own wiring, and backing out of it
 
 When a roost server starts, roost wires the agents you start **inside** its
-panes: a `claude` you type by hand, one `roost spawn` starts, and one another
+panes: an `agy` or `claude` you type by hand, one `roost spawn` starts, and one another
 agent starts. It does this without editing your own config files.
 
+- **agy** needs no install step. Its shim supplies [title settings](/docs/state-badges#antigravity-cli) for this run. Your own `--settings` disables the badge.
 - **claude** runs through a small roost shim that adds one flag, `--settings`,
   naming a file under `~/.config/roost/wiring/`. That file holds only roost's
   hooks. Your own settings — model, permissions, env, plugins, your own hooks —

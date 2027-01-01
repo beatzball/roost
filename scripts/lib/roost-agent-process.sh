@@ -14,8 +14,7 @@ roost_agent_process_foreground() {
 # ps comm can include a path on macOS. Use roost's distinctive command names,
 # with no fallback to labels or to a generic runtime such as node.
 roost_agent_process_command() {
-  # Recognise the title client for identity without enabling close.
-  if [ "$1" = agy ]; then [ "${2##*/}" = agy ]; return; fi
+  # Use the same foreground names as close, including the agy title client.
   roost_close_harness "" "${2##*/}" ""
   [ "$ROOST_CLOSE_HARNESS" = "$1" ]
 }
