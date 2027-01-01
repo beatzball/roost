@@ -708,9 +708,10 @@ The bound is `@roost-send-idle-timeout`, 300 seconds by default, at most 3600;
 `--force` skips this check. Bare Enter uses the same check.
 
 For agy, roost checks the box between the two rules around the `>` prompt.
-The cursor just after the prompt and either a cleared line or the grey Auto
-mode hint indicate an empty editor. The hint can end in `...` on narrow panes.
-Typing the same words in the normal text colour holds the send.
+With the cursor just after the prompt, a cleared line or a hint drawn
+entirely in a different foreground colour indicates an empty editor. The
+hint can change with the mode or end in `...` on narrow panes. Typing the
+same words in the normal text colour holds the send.
 
 By default, unreadable editors pass through immediately, including shells, opencode,
 copilot, unknown renderers, and systems without the Python 3 reader.

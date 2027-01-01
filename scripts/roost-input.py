@@ -79,9 +79,11 @@ def sgr_style(sgr, dim, inverse, fg):
                 if not 0 <= value <= 255:
                     raise ValueError("invalid SGR color payload")
             if attr == 38:
-                fg = value if mode == 5 else None
-        elif attr in (0, 39) or 30 <= attr <= 37 or 90 <= attr <= 97:
+                fg = value if mode == 5 else "rgb"
+        elif attr in (0, 39):
             fg = None
+        elif 30 <= attr <= 37 or 90 <= attr <= 97:
+            fg = attr
         elif attr == 2:
             dim = True
         if attr in (0, 22):
@@ -200,26 +202,39 @@ def agy_editor(raw_rows, rows, x, y, width):
     if top is None or bottom is None:
         return "unknown", []
     first = top + 1
-    prompt = rows[first].lstrip()
-    if prompt != ">" and not prompt.startswith("> "):
+    # The marker changes foreground and resets it immediately. A
+    # greater-than sign in a transcript or a choice is not an editor.
+    marker = re.fullmatch(r"\x1b\[([0-9;]*)m>\x1b\[(?:0|39)?m(?: (.*))?", raw_rows[first])
+    if not marker:
         return "unknown", []
-    body = [prompt[2:]] + [row[2:] for row in rows[first + 1:bottom]]
-    marker = "\x1b[94m>\x1b[39m"
-    focused = raw_rows[first].startswith(marker) and y == bottom - 1
-    if len(body) == 1 and x == 2 and focused:
-        # A draft can start with the hint's exact words and the cursor
-        # can be at Home. Only the styled hint is evidence of emptiness.
-        hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
-        # Two cells for the marker, three dots and one spare column.
-        clipped = hint[:width - 6] + "..."
-        if not body[0] or (body[0] in (hint, clipped) and
-                           raw_rows[first].startswith(marker + " \x1b[90m")):
-            return "empty", []
-    if any(row.strip() for row in rows[first + 1:bottom]) or body[0]:
-        if not focused or any(not row.startswith("  ") for row in rows[first + 1:bottom]):
-            return "occupied", []
-        return "occupied", body
-    return "unknown", []
+    _, _, marker_fg = sgr_style(marker[1], False, False, None)
+    if marker_fg is None:
+        return "unknown", []
+
+    # A person can type the hint verbatim and move to Home. Follow the
+    # foreground through every run, including a reset partway through the
+    # line. A background, dim or underline alone cannot establish a hint.
+    parts = SGR.split(marker[2] or "")
+    fg = None
+    colours = set()
+    for chunk, sgr in zip(parts[::2], parts[1::2] + [None]):
+        if "\x1b" in chunk:
+            return "unknown", []
+        if chunk:
+            colours.add(fg)
+        if sgr is not None:
+            _, _, fg = sgr_style(sgr, False, False, fg)
+
+    continuation = rows[first + 1:bottom]
+    if not continuation and x == 2 and None not in colours:
+        return "empty", []
+    if None not in colours and not any(row.strip() for row in continuation):
+        return "unknown", []
+    # Mixed styling proves the presence of a draft, but cannot establish
+    # that every visible character belongs to a session-pinned paste.
+    if colours - {None} or y != bottom - 1 or any(not row.startswith("  ") for row in continuation):
+        return "occupied", []
+    return "occupied", [rows[first][2:]] + [row[2:] for row in continuation]
 
 
 def own_draft(harness, raw_rows, x, y, width, text):

@@ -67,18 +67,41 @@ for width in (30, 45, 60, 120):
             assert classify() == "occupied", width
             rows[1] += " my draft"
             assert classify() == "occupied", width
+# Only the two rules and the prompt remain. All themes use 50 columns.
+with open("tests/fixtures/agy/themes.json") as captures:
+    themes = json.load(captures)
+for theme in range(1, 9):
+    for state in ("fresh", "cleared", "draft"):
+        name = f"{theme}-{state}"
+        frame = themes[name]
+        rows, x = frame["rows"], frame["x"]
+        result = read("agy", [s.encode() for s in rows], x, 1, 50)
+        expected = "occupied" if state == "draft" else "empty"
+        assert result == expected, (name, result)
+        if state == "draft":
+            assert reader["own_draft"]("agy", rows, x, 1, 50, "human draft"), name
+
 rule = "─" * 80
-def editor(*rows):
-    return read("agy", [s.encode() for s in rows], 3, 1, 80)
-assert editor(rule, "> my draft", rule) == "occupied"
-assert editor(rule, " > ", "second line", rule) == "occupied"
-assert editor(rule, "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", rule) == "occupied"
+def editor(*rows, x=2):
+    return read("agy", [s.encode() for s in rows], x, 1, 80)
+marker = "\x1b[38;2;39;0;90m>\x1b[39m "
+assert editor(rule, marker + "\x1b[33mChoose a workflow", rule) == "empty"
+assert editor(rule, marker + "\x1b[33mChoose\x1b[31m a workflow", rule) == "empty"
+assert editor(rule, marker + "\x1b[33mChoose\x1b[0m a workflow", rule) == "occupied"
+assert editor(rule, marker + "\x1b[48;5;90mChoose a workflow", rule) == "occupied"
+assert editor(rule, marker + "\x1b[38;2;0;39;0mOther mode", rule) == "empty"
+assert editor(rule, marker + "\x1b[32mHint\x1b[39m draft", rule) == "occupied"
+assert editor(rule, marker + "\x1b[32mHint", rule, x=3) == "unknown"
+assert editor(rule, marker + "\x1b[4mmy draft", rule) == "occupied"
+assert editor(rule, marker + "text", "  continuation", rule) == "occupied"
+assert editor(rule, "> my draft", rule) == "unknown"
+assert editor(rule, "\x1b[90m> my draft", rule) == "unknown"
 assert editor(rule, "> ", rule) == "unknown"
-assert editor("────────", "> my draft", "────────") == "unknown"
-assert editor(rule, "> my draft") == "unknown"
+assert editor("────────", marker + "my draft", "────────") == "unknown"
+assert editor(rule, marker + "my draft") == "unknown"
 # Before the title script publishes identity, the foreground command alone
 # must be enough to hold a draft, even with terminal colour escapes.
-frame = f"%1|0|0|3|1|agy|||123|80|3|idle\n{rule}\n> \x1b[32mtext\x1b[0m\n{rule}\n"
+frame = f"%1|0|0|3|1|agy|||123|80|3|idle\n{rule}\n{marker}text\n{rule}\n"
 with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=frame.encode())):
     assert reader["snapshot"](["tmux"], "%1") == "occupied"
 PY
