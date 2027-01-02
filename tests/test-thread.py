@@ -4,6 +4,7 @@ Run it with `python3 -I tests/test-thread.py`. tests/test-thread.sh runs it
 in CI. Nearly every case reads the JSON that the command prints, because that
 is what other programs depend on.
 """
+import datetime
 import importlib.util
 import io
 import json
@@ -23,6 +24,9 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("roost_thread", HERE.parent / "scripts/roost-thread.py")
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
+spec = importlib.util.spec_from_file_location("roost_thread_old", HERE.parent / "scripts/roost_thread_old.py")
+old = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(old)
 
 T = 1798800000
 NOW = T + 30000
@@ -604,6 +608,132 @@ class Files(Case):
     def test_an_id_with_no_name_shows_no_nick(self):
         self.message(self.record(), 1, 0)
         self.assertEqual(self.entries()[0]["to"]["nick"], None)
+
+
+def utc(clock):
+    """Seconds of a time of day on the day of the transcript fixtures."""
+    return datetime.datetime.fromisoformat("2026-12-30T%s+00:00" % clock).timestamp()
+
+
+class Transcripts(unittest.TestCase):
+    """One prompt out of a transcript: both checks, one match for each."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.log = Path(scratch.name) / "log.jsonl"
+
+    def find(self, sent, replied, reply, name="claude.jsonl", harness="claude"):
+        path = name if isinstance(name, Path) else HERE / "fixtures/thread/old" / name
+        return old.find_prompts(str(path), harness, [old.Turn(utc(sent), utc(replied), reply)])[0]
+
+    def write(self, *rows):
+        """A Claude transcript of ("user" or "assistant", time, text) rows."""
+        self.log.write_text("".join(json.dumps({
+            "type": kind, "timestamp": "2026-12-30T%sZ" % at, "message": {"content": text}}) + "\n"
+            for kind, at, text in rows))
+        return self.log
+
+    def test_a_prompt_that_passes_both_checks(self):
+        self.assertEqual(self.find("10:00:00.600", "10:00:30.200", "All 12 tests pass."),
+                         "Run the tests.\nAll of them.")
+        for name in ("codex.jsonl", "codex-paginated.jsonl"):
+            self.assertEqual(self.find("11:00:00.700", "11:00:09.200", "No findings.", name, "codex"),
+                             "Review the diff.", name)
+
+    def test_the_window_of_the_prompt(self):
+        log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer"))
+        for sent, found in (("12:00:15.000", "ask"), ("12:00:15.001", None),
+                            ("12:00:09.500", "ask"), ("12:00:09.499", None)):
+            self.assertEqual(self.find(sent, "12:01:00.000", "answer", log), found, sent)
+
+    def test_the_window_of_the_reply(self):
+        log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer"))
+        for replied, found in (("12:01:02.000", "ask"), ("12:01:02.001", None),
+                               ("12:00:58.000", "ask"), ("12:00:57.999", None)):
+            self.assertEqual(self.find("12:00:10.000", replied, "answer", log), found, replied)
+
+    def test_the_reply_must_be_the_same_text(self):
+        log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer\n"))
+        # The hook's shell drops the last newline of a reply.
+        self.assertEqual(self.find("12:00:10.000", "12:01:00.000", "answer", log), "ask")
+        self.assertEqual(self.find("12:00:10.000", "12:01:00.000", "answer\n\n", log), "ask")
+        for reply in ("answer two", "answe", "", "\n"):
+            self.assertIsNone(self.find("12:00:10.000", "12:01:00.000", reply, log), reply)
+
+    def test_two_prompts_or_two_replies_are_no_match(self):
+        log = self.write(("user", "12:00:10.000", "ask"), ("user", "12:00:10.100", "private"),
+                         ("assistant", "12:01:00.000", "answer"))
+        self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", log))
+        log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer"),
+                         ("assistant", "12:01:01.000", "answer"))
+        self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", log))
+
+    def test_after_clear_a_private_prompt_with_the_same_reply(self):
+        # The record names the new transcript, and the turn was in the old one.
+        log = self.write(("user", "12:00:12.000", "private"), ("assistant", "12:00:13.000", "Done."))
+        self.assertIsNone(self.find("12:00:10.000", "12:00:11.500", "Done.", log))
+
+    def test_text_that_was_typed_during_the_turn(self):
+        self.assertIsNone(self.find("10:00:25.000", "10:00:30.200", "another answer"))
+        self.assertNotIn("private", self.find("10:00:00.600", "10:00:30.200", "All 12 tests pass."))
+
+    def test_rows_that_nobody_sent_are_no_prompts(self):
+        # Ten such rows are in the second before this prompt.
+        self.assertEqual(self.find("10:10:00.300", "10:10:05.100", "Seen."), "Look at this.")
+        # And with no prompt among them, none of them stands in for one.
+        rows = [line for line in (HERE / "fixtures/thread/old/claude.jsonl").read_text().splitlines()
+                if "Look at this." not in line]
+        self.log.write_text("\n".join(rows) + "\n")
+        self.assertIsNone(self.find("10:10:00.300", "10:10:05.100", "Seen.", self.log))
+
+    def test_codex_rows_that_nobody_sent(self):
+        for name in ("codex.jsonl", "codex-paginated.jsonl"):
+            rows = [line for line in (HERE / "fixtures/thread/old" / name).read_text().splitlines()
+                    if "user_message" not in line and "UserMessage" not in line]
+            self.log.write_text("\n".join(rows) + "\n")
+            self.assertIsNone(self.find("11:00:00.700", "11:00:09.200", "No findings.", self.log, "codex"), name)
+
+    def test_bad_lines_do_not_hide_the_good_ones(self):
+        self.assertEqual(self.find("10:20:00.100", "10:20:03.100", "Done."), "Say done.")
+        good = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer")).read_bytes()
+        bad = [b"\xff\xfe \"user\"", b'{"type":"user"}', b'{"type":"user","message":{"content":7}}',
+               b'{"type":"user","message":{"content":[1,{"type":"text","text":2}]},"timestamp":"2026-12-30T12:00:10.000Z"}',
+               b'{"type":"user","message":{"content":"no zone"},"timestamp":"2026-12-30T12:00:10.000"}',
+               b'{"type":"user","message":{"content":"no time"},"timestamp":"yesterZ"}',
+               b"[" * 100000 + b'"user"', b'{"type":"assistant","mess']
+        self.log.write_bytes(b"\n".join(bad[:-1]) + b"\n" + good + bad[-1])
+        self.assertEqual(self.find("12:00:10.000", "12:01:00.000", "answer", self.log), "ask")
+        self.log.write_bytes(b'{"type":"event_msg","payload":[]}\n{"type":"event_msg","payload":'
+                             b'{"type":"item_completed","item":[]}}\n{"type":"event_msg","payload":'
+                             b'{"type":"user_message","message":null}}\n')
+        self.assertIsNone(self.find("12:00:10.000", "12:01:00.000", "answer", self.log, "codex"))
+
+    def test_a_large_file_is_not_read(self):
+        log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer"))
+        os.truncate(str(log), old.LARGEST)
+        self.assertEqual(self.find("12:00:10.000", "12:01:00.000", "answer", log), "ask")
+        os.truncate(str(log), old.LARGEST + 1)
+        self.assertIsNone(self.find("12:00:10.000", "12:01:00.000", "answer", log))
+
+    def test_files_and_harnesses_that_cannot_be_read(self):
+        args = ("10:00:00.600", "10:00:30.200", "All 12 tests pass.")
+        self.assertIsNone(self.find(*args, name="no-such-file"))
+        self.assertIsNone(self.find(*args, name=self.log.parent))
+        fifo = self.log.parent / "fifo"
+        os.mkfifo(str(fifo))
+        self.assertIsNone(self.find(*args, name=fifo))
+        for harness in ("opencode", "agy", ""):
+            self.assertIsNone(self.find(*args, harness=harness))
+
+    def test_many_turns_in_one_reading(self):
+        turns = [old.Turn(utc("10:20:00.100"), utc("10:20:03.100"), "Done."),
+                 old.Turn(utc("10:15:00.000"), utc("10:15:03.000"), "Done."),
+                 old.Turn(utc("10:00:00.600"), utc("10:00:30.200"), "All 12 tests pass.")]
+        with mock.patch.object(old.os, "open", wraps=os.open) as opened:
+            found = old.find_prompts(str(HERE / "fixtures/thread/old/claude.jsonl"), "claude", turns)
+        self.assertEqual(found, ["Say done.", None, "Run the tests.\nAll of them."])
+        self.assertEqual(opened.call_count, 1)
 
 
 if __name__ == "__main__":
