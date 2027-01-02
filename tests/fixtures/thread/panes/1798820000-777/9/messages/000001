@@ -1,0 +1,11 @@
+schema 1
+at 1798822000
+from pane:p-7ha-81p-3
+from_session web
+to p-c0d-e5f-g
+to_session web
+state done
+after_turn 0
+bytes 11
+
+Start over.

@@ -696,8 +696,8 @@ string to disable recording.
 Roost keeps the newest 100 messages per pane (`ROOST_RECORD_KEEP`) for up to
 90 days, even while the pane is live. Setting `ROOST_RECORD_DAYS` below 90
 shortens that period. The default 30 days for closed replies leaves the prompt
-limit at 90. Once an hour has passed, the next send or fan-out cleans up expired
-text across all panes. Files can stay on disk while roost is unused.
+limit at 90. Once an hour has passed, the next `send`, `fanout add` or `thread`
+cleans up expired text across all panes. Files can stay on disk while roost is unused.
 
 To keep secrets out of new prompts on disk, run either command on the roost server:
 
@@ -715,6 +715,63 @@ records, including those from before a restore. Use its name or stable ID even
 after it closes. The command reports how many records it removed. Prompts the
 pane sent to others stay with those receivers. Use `roost forget --gone` for
 closed records or `roost forget --all` for every record, event log and fan-out.
+
+### Read what panes sent each other: `roost thread`
+
+A thread is every prompt that two panes sent each other, with the replies.
+
+```sh
+roost thread                           # one line per thread, newest first
+roost thread swift-otter               # every thread of one pane
+roost thread swift-otter brave-heron   # the thread between two panes
+roost thread --session api             # only messages to or from that session
+```
+
+```
+swift-otter → brave-heron   14:02
+  Read .claude/briefs/part-2.md and follow it.
+brave-heron   14:31   turn 3
+  DONE. All 12 tests pass.
+```
+
+Name a pane by its name, its stable ID or `%N`. A closed pane works too. `human`
+is you, and a label that `roost send --from` gave is a name as well. If a pane
+and a label have the same name, you get the pane.
+
+`--limit N` shows the newest N messages, each with its reply. The default is 50.
+The list ignores it and counts every message. `--session NAME` goes by where
+each pane was when the message was sent, so a pane that moved keeps its old
+messages in the old session.
+
+Words after the time tell you what roost knows:
+
+| Words | Meaning |
+|---|---|
+| `next reply` | The first reply after this prompt. Roost did not see the prompt start that turn, and a person can have typed in between |
+| `answer not known` | The prompt went into a running turn or an open dialog. Roost cannot tell which reply answers it |
+| `prompt not kept` | `@roost-save-messages` was `off` for the receiver |
+| `interrupted`, `died` | The turn ended that way |
+
+Control characters are removed, so a message cannot drive your terminal.
+The command needs Python 3. Exit `2` means no such target. A pane with no
+messages is exit `0`, with a note on stderr.
+
+`--json` prints one document for a program, with the text unchanged. With a
+target it holds `entries`, oldest first:
+
+```json
+{"schema":1,"command":"thread","entries":[{"kind":"message","id":"1798837326-68579/163/m1","at":1798858925,"from":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":"api"},"to":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":"api"},"text":"Read the brief.","source":"saved","bytes":15,"truncated":false,"queued":false,"reply":"1798837326-68579/163/t3","link":"exact"},{"kind":"reply","id":"1798837326-68579/163/t3","at":1798860660,"from":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":null},"to":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":null},"text":"DONE.","turn":3,"outcome":null,"answers":"1798837326-68579/163/m1","link":"exact"}]}
+```
+
+- `link` is `exact`, `next` (the `next reply` above) or `none`.
+- `text` is `null` and `source` is `none` when the prompt was not kept. `bytes`
+  is always the full length.
+- `queued` is true for a prompt that went into a running turn or an open dialog.
+- A label or `human` is in `label`, and its `id` is `null`.
+- `outcome` is `interrupted`, `died` or `null`.
+
+With no target it holds `threads`, newest first, each with its two `ends`, the
+number of `messages`, `last_at` and `last_text`.
 
 ### Wait for a busy agent: `roost send --when-idle`
 

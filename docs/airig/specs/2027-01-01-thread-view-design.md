@@ -198,9 +198,11 @@ back with `roost send` is in the thread in any case.
 A reply and a later `roost send` from B to A are two entries. B said both.
 
 **The order** is by time. Inside one record directory, a message comes before
-every reply of a turn above its `after_turn`. This rule does not cross
-directories, because turn numbers start again there. Otherwise the order inside
-one second is not known, and messages come first.
+every reply of a turn above its `after_turn`, and after the reply of every turn
+up to it, because `send` saw that turn finished before it pasted. These rules win
+over the clock. They do not cross directories, because turn numbers start again
+there. Between two directories the order inside one second is not known, and
+messages come first where these rules allow it.
 
 ## 7. Turns from before this feature
 
@@ -369,7 +371,9 @@ On a private server with fixture agents that run the real `roost-agent-state`:
     message in any of its records.
 13. `@roost-save-messages off` on the receiver saves no text, whoever sends. Its
     message still counts in the rules for `next`.
-14. A thread continues across a restore, in the right order.
+14. A thread continues across a restore, in the right order. A prompt sent in the
+    same second as the reply it followed comes after that reply, and the order is
+    the same however the files are listed.
 15. Old turns: a match; `/clear`, then a new prompt with the same reply; text typed
     during the turn; older than 90 days; no `messages-since`; the option `off`;
     each row kind in section 7. Claude Code

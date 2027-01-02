@@ -22,6 +22,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
   receiving pane's record for up to 90 days. Set `@roost-save-messages off`
   on the pane or server to omit the text. (#451)
 
+- `roost thread` shows what your agents sent each other, prompts and replies,
+  in order: one line per thread, or one thread with `roost thread NAME NAME`.
+  `--session NAME` shows one session, and `--json` is for programs. It needs
+  Python 3. (#451)
+
 ### Changed
 
 - `roost forget` removes received messages and replies across restores,

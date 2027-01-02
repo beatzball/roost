@@ -1,0 +1,10 @@
+schema 1
+at 1798800300
+from human
+to p-q4n-rev-7
+to_session api
+state done
+after_turn 2
+bytes 25
+kept 0
+
