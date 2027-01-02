@@ -1,6 +1,7 @@
 # Thread view — Plan
 
-Design:     docs/airig/specs/2027-01-01-thread-view-design.md (agreed 2027-01-01)
+Design:     docs/airig/specs/2027-01-01-thread-view-design.md (agreed 2027-01-01;
+            the owner approved this plan the same day and set 90 days)
 Repository: the worktree that the brief names, under `<roost>/.claude/worktrees/`.
             The coordinator writes the absolute path into each brief, never here
 Branch:     part 1 `thread-save`, part 2 `thread-read`, part 3 `thread-old`,
@@ -83,15 +84,15 @@ Spec §3, §5 (limits and cleanup).
    the first writer wins. It returns 1 when the file is missing and cannot be
    written.
 6. `roost_message_clean`: when `<root>/messages-swept` is over one hour old or
-   missing, remove every message older than the smaller of 30 and
-   `ROOST_RECORD_DAYS` days, its `.turn` file, and every `messages/.tmp.*` older
+   missing, remove every message older than 90 days, or than `ROOST_RECORD_DAYS`
+   when the user set it below 90 (its default of 30 does not count), its `.turn` file, and every `messages/.tmp.*` older
    than one hour. Use `find -mmin`. The highest number in a directory is not
    removed: replace it with its header plus `expired 1`, written to a temp file and
    renamed.
 7. `roost_record_sweep` keeps a record that has a message which is not expired.
 
 **Check:** `bash tests/test-messages.sh` passes with spec tests 7, 8, 10 and 11, the
-limit of 100, the cut at 256 KB, `ROOST_RECORD_DAYS` of 1 and of 90, and a cleanup
+limit of 100, the cut at 256 KB, `ROOST_RECORD_DAYS` unset, 1 and 200, and a cleanup
 that does not run twice in one hour. `bash tests/test-reply-record.sh` still passes.
 **Commit:** `messages: a store for the prompts roost sends (#451)`
 
@@ -127,7 +128,7 @@ exists), `tests/test-messages.sh`.
 6, 13 and 17 (the sessions). `bash tests/test-send-input.sh`,
 `bash tests/test-send-expect.sh` and `bash tests/test-json-output.sh` still pass with
 no change to them.
-**Commit:** `send: keep the text of each prompt, for 30 days (#451)`
+**Commit:** `send: keep the text of each prompt, for 90 days (#451)`
 
 ### Task 3 — The fan-out, `forget`, and the docs
 
@@ -244,7 +245,7 @@ Spec §7 (the cutoff, the age and the option).
 
 **Do:**
 1. Look up a turn only when it has `sent_by`, has no message, ended before
-   `messages-since`, and is at most 30 days old. No `messages-since`: look up
+   `messages-since`, and is at most 90 days old. No `messages-since`: look up
    nothing.
 2. Look up nothing when `@roost-save-messages` is `off` for the server or for the
    receiver.

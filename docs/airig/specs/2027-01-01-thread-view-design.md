@@ -1,6 +1,6 @@
 # Thread view: read the messages between panes
 
-Status: draft for the owner, not built. Issue #451.
+Status: agreed by the owner 2027-01-01, not built. Issue #451.
 
 Agents in a fleet send each other prompts and replies. Today a person opens
 each pane to follow them. This design adds one place to read them, in order:
@@ -20,7 +20,7 @@ roost thread --session api                # a channel: every thread of a session
 2. **A thread is all messages between two panes**, like a direct message. A
    channel is all threads of one roost session.
 3. **Roost saves the prompt text at each send.** It is private to the user and
-   deleted after 30 days. Prompts from before this feature come from the agents'
+   deleted after 90 days (the owner chose 90 in place of 30). Prompts from before this feature come from the agents'
    transcripts.
 
 ## 1. Size and oracle
@@ -132,9 +132,10 @@ Text that a person types into a pane is not a message. Roost does not see it.
 ## 5. Keep, delete, turn off
 
 - At most the newest 100 messages per pane (`ROOST_RECORD_KEEP`).
-- **30 days, also for a live pane.** A prompt can hold a secret that somebody
-  pasted, so this is stricter than replies. A lower `ROOST_RECORD_DAYS` lowers it.
-  A higher one does not raise it.
+- **90 days, also for a live pane.** A prompt can hold a secret that somebody
+  pasted, so the age counts for a live pane too, which it does not for replies. A
+  `ROOST_RECORD_DAYS` that the user set below 90 lowers it. Its default (30) does
+  not, and a higher one does not raise it.
 - **What deletes them.** `send`, `fanout` and `thread` remove every expired
   message under `<root>`, for all panes. The first of them that runs more than one
   hour after the last cleanup (`<root>/messages-swept`) does it. If roost is not
@@ -142,7 +143,8 @@ Text that a person types into a pane is not a message. Roost does not see it.
 - The cleanup also removes `messages/.tmp.*` files older than one hour. A send
   that was killed can leave one, with the prompt in it.
 - The record sweep also looks at `messages/`, so a closed pane's record is not
-  removed while it holds a message that is not expired.
+  removed while it holds a message that is not expired. Its replies stay with it,
+  so a thread does not lose its answers first.
 - **`roost forget TGT`** removes every record of that stable ID: replies and
   messages, also from before a restore, also for a closed pane by ID or name.
   Today it takes one record and refuses a closed pane's name. A record with no
@@ -210,7 +212,7 @@ prompt from the receiver's transcript when all of these are true:
   or `thread` of the new version writes that file, also when saving is off. With
   no such file, nothing is looked up. If `send` cannot write it, that send writes
   no `sent_by` either, so its turn can never look like an old one.
-- The reply is at most 30 days old, and `@roost-save-messages` is not `off` for
+- The reply is at most 90 days old, and `@roost-save-messages` is not `off` for
   the server or for the receiver.
 - The harness is Claude Code or Codex, and the transcript is at most 40 MB.
 - **The prompt fits:** exactly one user entry with text was written from 5 seconds
@@ -369,7 +371,7 @@ On a private server with fixture agents that run the real `roost-agent-state`:
     message still counts in the rules for `next`.
 14. A thread continues across a restore, in the right order.
 15. Old turns: a match; `/clear`, then a new prompt with the same reply; text typed
-    during the turn; older than 30 days; no `messages-since`; the option `off`;
+    during the turn; older than 90 days; no `messages-since`; the option `off`;
     each row kind in section 7. Claude Code
     and Codex.
 16. A turn from a time when saving was off never shows a prompt.
@@ -383,7 +385,7 @@ On a private server with fixture agents that run the real `roost-agent-state`:
 
 ## 13. Build order
 
-One pull request each, all in one release. `messages-since` starts the 30 days of
+One pull request each, all in one release. `messages-since` starts the 90 days of
 section 7, so part 4 is worth little if it ships later.
 
 1. Save, delete and forget messages (sections 3 to 5), and write
