@@ -912,8 +912,11 @@ class Transcripts(unittest.TestCase):
         # The hook's shell drops the last newline of a reply.
         self.assertEqual(self.find("12:00:10.000", "12:01:00.000", "answer", log), "ask")
         self.assertEqual(self.find("12:00:10.000", "12:01:00.000", "answer\n\n", log), "ask")
-        for reply in ("answer two", "answe", "", "\n"):
+        for reply in ("answer two", "answe", "", "\n", "answer ", " answer", "\nanswer", "answer\t\n"):
             self.assertIsNone(self.find("12:00:10.000", "12:01:00.000", reply, log), reply)
+        for text in ("answer ", " answer", "\nanswer"):
+            log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", text))
+            self.assertIsNone(self.find("12:00:10.000", "12:01:00.000", "answer", log), text)
 
     def test_two_prompts_or_two_replies_are_no_match(self):
         log = self.write(("user", "12:00:10.000", "ask"), ("user", "12:00:10.100", "private"),
@@ -922,6 +925,22 @@ class Transcripts(unittest.TestCase):
         log = self.write(("user", "12:00:10.000", "ask"), ("assistant", "12:01:00.000", "answer"),
                          ("assistant", "12:01:01.000", "answer"))
         self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", log))
+
+    def test_a_second_prompt_just_after_the_send_is_no_match(self):
+        # A person submits as `send` does. The sent text is the later row.
+        for second, found in (("12:00:10.700", None), ("12:00:20.200", None), ("12:00:20.201", "private")):
+            log = self.write(("user", "12:00:10.100", "private"), ("user", second, "sent"),
+                             ("assistant", "12:01:00.000", "answer"))
+            self.assertEqual(self.find("12:00:10.200", "12:01:00.000", "answer", log), found, second)
+        # The only one, and too late to be the one that was sent.
+        log = self.write(("user", "12:00:10.701", "private"), ("assistant", "12:01:00.000", "answer"))
+        self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", log))
+
+    def test_a_reply_above_the_prompt_is_no_match(self):
+        # A short turn: the answer to the prompt before this one is near too.
+        ask, answer = ("user", "12:00:10.000", "ask"), ("assistant", "12:00:10.000", "Done.")
+        self.assertIsNone(self.find("12:00:10.200", "12:00:10.500", "Done.", self.write(answer, ask)))
+        self.assertEqual(self.find("12:00:10.200", "12:00:10.500", "Done.", self.write(ask, answer)), "ask")
 
     def test_after_clear_a_private_prompt_with_the_same_reply(self):
         # The record names the new transcript, and the turn was in the old one.

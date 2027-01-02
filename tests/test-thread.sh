@@ -270,12 +270,15 @@ mv "$ROOST_RECORD_ROOT/$boot/${last#%}" "$ROOST_RECORD_ROOT/$boot/99999"
 cat > "$work/count/tmux" <<SH
 #!/bin/sh
 "$real_tmux" "\$@"; rc=\$?
-case "\$*" in *list-panes*start_time*) echo "$boot/%99998"; echo "$boot/%99999" ;; esac
+case "\$*" in *list-panes*start_time*) echo "$boot/%99998/"; echo "$boot/%99999/\$CLOSING_ID" ;; esac
 exit \$rc
 SH
-PATH="$work/count:$PATH" hidden "a pane that did not answer"
+CLOSING_ID="" PATH="$work/count:$PATH" hidden "a pane that did not answer"
 T kill-session -t crowd
+# The same for a restored pane: only its ID leads to its old turn.
 mv "$ROOST_RECORD_ROOT/$boot/99999" "$ROOST_RECORD_ROOT/1700000000-9/3"
+CLOSING_ID="" PATH="$work/count:$PATH" seen "a turn of no pane that failed to answer"
+CLOSING_ID="$wi" PATH="$work/count:$PATH" hidden "a restored pane that did not answer"
 
 # --- names that are wrong, closed, or have nothing ---------------------------
 rt 2 "a mistyped name" "${bn}x"

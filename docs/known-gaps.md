@@ -24,13 +24,15 @@ same request twice.
 
 For a turn from before roost kept prompts, `roost thread` shows a prompt only
 when the time of the send and the reply each match one row of the transcript.
-On 961 of 985 such turns both did (measured 2027-01-01). The others say
+On 903 of 926 such turns both did (measured 2027-01-02). The others say
 `prompt not kept`, because a wrong one could be a private prompt. It cannot find:
 
 - a turn from before `/clear`, or from any conversation but the pane's last
   one. A record names only the newest transcript.
-- a turn with no reply, or a prompt with a second one within 5 seconds before
-  the send or half a second after it
+- a turn with no reply, or a prompt with a second one from 5 seconds before the
+  send to 10 seconds after it. One of them can be a person's.
+- a turn whose reply is not the same text in the transcript, apart from newlines
+  at its end, or is there above the prompt
 - any harness but Claude Code and Codex, and a transcript of more than 40 MB
 - a turn of more than 90 days ago, or one whose transcript the harness deleted
 - anything while no roost server is running, because roost then cannot read

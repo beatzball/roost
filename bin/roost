@@ -7091,15 +7091,19 @@ EOF
     # is asked as `send` asks it, a hundred of them in one call, because tmux
     # refuses a command of more than 16 KB.
     thread_transcripts() {
-      local opt=@roost-save-messages value panes pane id boot="" asked=" " out="" chain=() n=0
+      local opt=@roost-save-messages value last panes pane id boot="" kept=" " out="" chain=() n=0
       value="$(t show-options -sqv "$opt" 2>/dev/null)" || return 0
       if [ -z "$value" ]; then value="$(t show-options -gqv "$opt" 2>/dev/null)" || return 0; fi
       [ "$value" != off ] || return 0
-      panes="$(t list-panes -a -F '#{start_time}-#{pid}/#{pane_id}' 2>/dev/null)" || return 0
+      # BOOT/%N/ID, one word for each pane. The ID comes from here, and not with
+      # the option, because a pane that never answers must be refused by it too.
+      panes="$(t list-panes -a -F '#{start_time}-#{pid}/#{pane_id}/#{@roost-id}' 2>/dev/null)" || return 0
       for pane in $panes; do
-        boot="${pane%%/*}" pane="${pane#*/}"
+        pane="${pane#*/}" pane="${pane%%/*}"
         [ "$n" = 0 ] || chain+=(';')
-        chain+=(display-message -pt "$pane" '#{pane_id} #{@roost-id}' ';' show-options -pqv -t "$pane" "$opt")
+        # The name after the value: a pane that closes between the two has then
+        # not answered.
+        chain+=(show-options -pqv -t "$pane" "$opt" ';' display-message -pt "$pane" '#{pane_id}')
         n=$((n + 1))
         if [ "$n" = 100 ]; then
           out="$out$(t "${chain[@]}" 2>/dev/null || true)"$'\n'
@@ -7108,21 +7112,21 @@ EOF
       done
       if [ "$n" -gt 0 ]; then out="$out$(t "${chain[@]}" 2>/dev/null || true)"$'\n'; fi
       thread_args+=(--transcripts)
-      pane="" id=""
-      while read -r value n; do
+      last=""
+      while read -r value; do
         case "$value" in
-          %*) pane="$value" id="$n" asked="$asked$pane " ;;
-          off)
-            thread_args+=(--no-transcript "$boot/${pane#%}")
-            # A restored pane has its old turns under the number it had then.
-            if [ -n "$id" ]; then thread_args+=(--no-transcript "$id"); fi ;;
+          off) last=off ;;
+          %*) [ "$last" = off ] || kept="$kept$value "; last="" ;;
         esac
       done <<< "$out"
-      # A pane that closes in the middle ends the call, and the panes after it
-      # have said nothing.
+      # Refuse every pane that is not known to keep its prompts. A pane that
+      # closes in the middle ends the call, and those after it say nothing.
       for pane in $panes; do
-        pane="${pane#*/}"
-        case "$asked" in *" $pane "*) ;; *) thread_args+=(--no-transcript "$boot/${pane#%}") ;; esac
+        boot="${pane%%/*}" id="${pane##*/}" pane="${pane#*/}" pane="${pane%%/*}"
+        case "$kept" in *" $pane "*) continue ;; esac
+        thread_args+=(--no-transcript "$boot/${pane#%}")
+        # A restored pane has its old turns under the number it had then.
+        if [ -n "$id" ]; then thread_args+=(--no-transcript "$id"); fi
       done
     }
 

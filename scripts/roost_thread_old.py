@@ -20,6 +20,10 @@ LARGEST = 40 * 1024 * 1024
 # A harness writes the prompt first, and `send` writes `sent_by` when it has
 # seen the turn start. The half second is for two writers and one clock.
 BEFORE, AFTER = 5.0, 0.5
+# But no second prompt may come this soon after the send. A person can submit
+# at the same moment, and then the sent text gets into the transcript a little
+# later: the one prompt close to the send is the person's.
+ALONE = 10.0
 # The Stop hook saves the reply just after the harness wrote it.
 NEAR = 2.0
 
@@ -135,23 +139,34 @@ def entries(path, harness):
 
 def find_prompts(path, harness, turns):
     """The prompt of each turn, or None, in one reading of the file."""
-    prompts = [[] for _ in turns]
-    replies = [0 for _ in turns]
-    # The hook's shell drops the newlines at the end of a reply, and a harness
-    # can trim one. No other difference is the same reply.
-    wanted = [turn.reply.strip() for turn in turns]
     if harness not in HARNESSES:
         return [None for _ in turns]
+    # For each turn, (place in the file, time, text) of the prompts near the
+    # send, and the places of the replies that fit.
+    prompts = [[] for _ in turns]
+    replies = [[] for _ in turns]
+    # The hook's shell drops the newlines at the end of a reply. Any other
+    # difference, a space as well, makes it another reply.
+    wanted = [turn.reply.rstrip("\n") for turn in turns]
     try:
-        for kind, at, text in entries(path, harness):
-            trimmed = text.strip() if kind == "assistant" else None
+        for place, (kind, at, text) in enumerate(entries(path, harness)):
+            trimmed = text.rstrip("\n") if kind == "assistant" else None
             for i, turn in enumerate(turns):
                 if kind == "user":
-                    if turn.sent - BEFORE <= at <= turn.sent + AFTER:
-                        prompts[i].append(text)
+                    if turn.sent - BEFORE <= at <= turn.sent + ALONE:
+                        prompts[i].append((place, at, text))
                 elif trimmed == wanted[i] and abs(at - turn.replied) <= NEAR:
-                    replies[i] += 1
+                    replies[i].append(place)
     except OSError:
         # Half a file cannot say that there was only one.
         return [None for _ in turns]
-    return [found[0] if len(found) == 1 and count == 1 else None for found, count in zip(prompts, replies)]
+    found = []
+    for turn, near, answers in zip(turns, prompts, replies):
+        text = None
+        if len(near) == len(answers) == 1:
+            place, at, prompt = near[0]
+            # A reply above the prompt answers the prompt before it.
+            if at <= turn.sent + AFTER and place < answers[0]:
+                text = prompt
+        found.append(text)
+    return found
