@@ -112,15 +112,17 @@ code and text still report it.
 A bare Enter (`roost send TGT ""`) writes nothing.
 
 When `send` learns the turn number, it writes `replies/NNNNNN.message`, which
-holds the message's number, beside `sent_by`.
+holds the message's number, beside `sent_by`. It also writes an empty
+`messages/NNNNNN.turn`: this message had a turn number once.
 
 **The fan-out** writes the worker's first prompt with `state none` and
 `after_turn 0`, and no side file: the first `working` hook would delete it. With
 `--no-prompt` it writes nothing.
 
-**Only for agents.** A message is saved only when the receiver has a badge, or
-its terminal runs a known agent (`scripts/lib/roost-agent-process.sh`). Text sent
-to a plain shell, a log tail or a pager is never saved.
+**Only for agents.** A message is saved only when a known agent process holds the
+receiver's terminal at the send (`scripts/lib/roost-agent-process.sh`). A badge
+alone is not enough: an agent that exits can leave its badge on a plain shell.
+Text sent to a shell, a log tail or a pager is never saved.
 
 **All of it fails soft.** A message that cannot be saved never fails a send.
 
@@ -132,11 +134,10 @@ Text that a person types into a pane is not a message. Roost does not see it.
 - **30 days, also for a live pane.** A prompt can hold a secret that somebody
   pasted, so this is stricter than replies. A lower `ROOST_RECORD_DAYS` lowers it.
   A higher one does not raise it.
-- **What deletes them.** `send`, `fanout` and `thread` each remove every expired
-  message under `<root>`, for all panes, when the last cleanup is more than one
-  hour old (`<root>/messages-swept`). So a message is gone at most one hour after
-  it expires if roost is in use, or else at the next of those commands. `thread`
-  never shows an expired one.
+- **What deletes them.** `send`, `fanout` and `thread` remove every expired
+  message under `<root>`, for all panes. The first of them that runs more than one
+  hour after the last cleanup (`<root>/messages-swept`) does it. If roost is not
+  used, an expired file stays until then. `thread` never shows one.
 - The cleanup also removes `messages/.tmp.*` files older than one hour. A send
   that was killed can leave one, with the prompt in it.
 - The record sweep also looks at `messages/`, so a closed pane's record is not
@@ -166,12 +167,21 @@ message at most one reply:
 |---|---|---|
 | has a `.message` side file | that turn's | `exact` |
 | `state` is `working` or `blocked` | none: `answer not known` | `none` |
-| any other, and turn `after_turn + 1` belongs to no other message | that turn's | `next` |
+| any other, when every rule for `next` below holds | turn `after_turn + 1` | `next` |
 | any other | none | `none` |
 
 `next` covers the first send to a new pane, a fan-out worker, and a turn that
-started late. It is shown as `next reply`, because a person can have typed
-something in between.
+started late. The rules, all inside one record directory:
+
+- The message has no `.turn` file. With one, its turn ended without a reply, and
+  that number now belongs to a later turn.
+- It is the only message with that `after_turn`, apart from queued ones from the
+  same sender. With two, roost cannot tell which one the reply answers, so
+  neither gets it.
+- The turn has no `.message`. It has no `sent_by`, or its `sent_by` is this
+  message's `from`.
+
+It is shown as `next reply`, because a person can have typed something in between.
 
 **Why a queued message gets no reply.** Measured with Claude Code 2.1.358 on
 2027-01-01: a message sent during a command was answered by the running turn. A
@@ -190,31 +200,36 @@ one second is not known, and messages come first.
 
 ## 7. Turns from before this feature
 
-They have `sent_by` and no prompt text. Roost finds the prompt in the receiver's
-transcript when all of these are true:
+They have `sent_by` and no prompt text. `send` wrote `sent_by` when the turn
+started, so the time of that file says when the prompt was sent. Roost shows a
+prompt from the receiver's transcript when all of these are true:
 
 - The reply was saved before `<root>/messages-since`. The first `send`, `fanout`
   or `thread` of the new version writes that file, also when saving is off. With
-  no such file, or no permission to write it, nothing is looked up.
-- The reply is at most 30 days old.
+  no such file, nothing is looked up. If `send` cannot write it, that send writes
+  no `sent_by` either, so its turn can never look like an old one.
+- The reply is at most 30 days old, and `@roost-save-messages` is not `off` for
+  the server or for the receiver.
 - The harness is Claude Code or Codex, and the transcript is at most 40 MB.
-- Exactly one assistant text in it equals the saved reply AND was written at most
-  10 seconds from the time of the reply file.
+- **The prompt fits:** exactly one user entry with text was written from 5 seconds
+  before to 1 second after the `sent_by` file.
+- **The reply fits:** exactly one assistant text in the same transcript equals the
+  saved reply and was written at most 2 seconds from the reply file.
 
-The time rule matters. A record names only the pane's newest transcript. After
-`/clear`, a short reply such as `Done.` can be in the new transcript too, with
-somebody's private prompt before it. The time rule refuses that match.
+Both are needed. A record names only the pane's newest transcript. After `/clear`,
+a short reply such as `Done.` can be there too, after somebody's private prompt.
+That prompt is later than `sent_by`, so it does not fit. And the nearest prompt
+before a reply is often not the one that started the turn: a person can type
+while the agent works. That simple rule was wrong for 116 of 984 turns.
 
-The prompt is the nearest user entry with text before that reply. Tool results,
-meta entries, subagent entries, compaction summaries and the harness's own rows
-(`rowSource`, see `scripts/lib/roost-interrupt.py`) do not count.
+Tool results, meta entries, subagent entries, compaction summaries and the
+harness's own rows (`rowSource`, see `scripts/lib/roost-interrupt.py`) are not
+user entries here.
 
 It is marked `from transcript`. In every other case the entry says `prompt not
 kept`. Nothing found this way is saved.
 
-**Measured** on every such turn, 2027-01-01: 967 of 982 had exactly one match, 15
-had none, and no turn had two. The typical gap was 0.08 seconds. 118 of the 982
-are older than 30 days, so they are not looked up.
+**Measured** on every such turn, 2027-01-01: 962 of 984 passed both checks.
 
 ## 8. The command
 
@@ -333,8 +348,11 @@ On a private server with fixture agents that run the real `roost-agent-state`:
 3. A message to a working pane shows `answer not known`. The running turn's reply
    stays with the message that started it, and is in no other thread.
 4. Exits 1, 2, 3, 6 and 8 save nothing. Exit 4 saves one.
-5. A turn that ends with no reply does not give its `.message` to the next turn.
-6. Text sent to a plain shell is not saved.
+5. A turn that ends with no reply does not give its `.message` to the next turn,
+   and its message does not take the next turn's reply as `next`. Two messages
+   with one `after_turn`, from two senders, get no reply.
+6. Text sent to a plain shell is not saved, also when the shell still has the
+   badge of an agent that exited.
 7. `messages/` is 0700 and files are 0600. 40 sends at once lose none.
 8. A full disk or a read-only directory does not fail the send.
 9. Message 101 removes message 1. An expired message is not shown. The next send
@@ -347,8 +365,9 @@ On a private server with fixture agents that run the real `roost-agent-state`:
     message in any of its records.
 13. `@roost-save-messages off` on the receiver saves nothing, whoever sends.
 14. A thread continues across a restore, in the right order.
-15. Old turns: a match; the same reply at another time; two in 10 seconds; older
-    than 30 days; no `messages-since`; each row kind in section 7. Claude Code
+15. Old turns: a match; `/clear` and the same reply 1 second later; text typed
+    during the turn; older than 30 days; no `messages-since`; the option `off`;
+    each row kind in section 7. Claude Code
     and Codex.
 16. A turn from a time when saving was off never shows a prompt.
 17. Two panes that move to another session: each channel has only its own
@@ -361,7 +380,8 @@ On a private server with fixture agents that run the real `roost-agent-state`:
 
 ## 13. Build order
 
-One pull request each:
+One pull request each, all in one release. `messages-since` starts the 30 days of
+section 7, so part 4 is worth little if it ships later.
 
 1. Save, delete and forget messages (sections 3 to 5), and write
    `messages-since` (section 7). History starts to collect.
