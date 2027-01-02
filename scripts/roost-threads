@@ -47,12 +47,12 @@ esac
 roost_record_root
 roost_message_minutes
 
-# say TEXT — on the status line, because the popup closes. Five seconds, since
-# tmux's own 750 ms is too short for a sentence. With no client to show it to
-# (a headless run) it is printed.
+# say TEXT — on the status line of TH_CLIENT, because the popup closes. Five
+# seconds, since tmux's own 750 ms is too short for a sentence. With no client
+# to show it to (a headless run) it is printed.
 say() {
-  if [ -n "$(tmx list-clients -F x 2>/dev/null)" ]; then tmx display-message -d 5000 "$1"
-  else printf '%s\n' "$1"; fi
+  [ -n "$TH_CLIENT" ] && tmx display-message -c "$TH_CLIENT" -d 5000 "$1" 2>/dev/null \
+    || printf '%s\n' "$1"
 }
 
 # reader ARGS... — the reader, on what was saved. Never with --transcripts.
@@ -95,6 +95,12 @@ case "${1:-}" in
   --preview) preview "${2:-}"; exit ;;
   --target)  target "${2:-}" || exit 1; printf '%s\n' "$TH_PANE"; exit 0 ;;
 esac
+
+# The client that pressed the key, asked once and before anything else, as in
+# scripts/roost-omnibar. With no name, tmux takes the client that had the last
+# input, and typing in a popup is no input to it: a key in another terminal
+# while the popup is open would make that one move.
+TH_CLIENT="$(tmx display-message -p '#{client_name}' 2>/dev/null || true)"
 
 if [ "$(fzf_tier)" = none ]; then
   say "roost: install fzf to use the thread popup"
@@ -139,7 +145,7 @@ if fzf_has --bind 'load:pos(1)'; then places=1; fi
 
 note="enter: go to the pane that spoke last"
 typed="" line=1
-# fzf ends at Enter. With no pane to go to it starts again as it was, which
+# fzf ends at Enter. When nobody was moved it starts again as it was, which
 # needs nothing of an old fzf and looks like a popup that stayed.
 while :; do
   place=()
@@ -153,13 +159,13 @@ while :; do
   typed="${picked%%$'\n'*}"
   key="${picked#*$'\n'}"
   key="${key%%$'\t'*}"
-  target "$key" && break
-  line="$(printf '%s\n' "$rows" | awk -F'\t' -v key="$key" '$1 == key { print NR; exit }')"
   note="No live pane in that thread. Pick another, or Esc."
+  if target "$key"; then
+    # One command for the session, the window and the pane, as in
+    # scripts/roost-do. A pane that closed since is an error then. With three,
+    # the first would have gone to some other session.
+    tmx switch-client -c "$TH_CLIENT" -t "$TH_PANE" 2>/dev/null && exit 0
+    note="That pane just closed. Press Enter again, or Esc."
+  fi
+  line="$(printf '%s\n' "$rows" | awk -F'\t' -v key="$key" '$1 == key { print NR; exit }')"
 done
-
-ids="$(tmx display-message -p -t "$TH_PANE" '#{session_id} #{window_id}' 2>/dev/null)"
-tmx switch-client -t "${ids%% *}"
-tmx select-window -t "${ids##* }"
-tmx select-pane -t "$TH_PANE"
-exit 0

@@ -313,7 +313,10 @@ screen() { OT capture-pane -p -t outer:0; }
 shows() { screen | grep -qF -e "$1"; }
 shut() { ! shows "thread >"; }
 wait_for() { local end=$((SECONDS + 15)); until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.1; done; }
-at() { [ "$(T display-message -c "$ROOST_TEST_CLIENT" -p '#{pane_id}')" = "$1" ]; }
+# The pane that a client shows. NOT `display-message -c CLIENT -p`: with two
+# clients that prints the pane of the session tmux likes best.
+on() { T list-clients -F '#{client_name} #{pane_id}' | awk -v c="$1" '$1 == c { print $2 }'; }
+at() { [ "$(on "$ROOST_TEST_CLIENT")" = "$1" ]; }
 open() { OT send-keys -t outer:0 C-b t; wait_for shows "thread >"; }
 
 open; assert_true $? "prefix t opens the popup"
@@ -326,7 +329,7 @@ OT send-keys -t outer:0 C-c; wait_for shut
 open; OT send-keys -t outer:0 -l PWNED; wait_for shows "{q}"; assert_true $? "the hostile thread is drawn"
 OT send-keys -t outer:0 C-c; wait_for shut; assert_true $? "and the popup closes"
 test ! -e "$work/PWNED"; assert_true $? "no shell ran a word of it"
-assert_eq "$(T display-message -c "$ROOST_TEST_CLIENT" -p '#{pane_id}')" "$(T list-panes -t api:0 -F '#{pane_id}')" "nobody was moved"
+assert_eq "$(on "$ROOST_TEST_CLIENT")" "$(T list-panes -t api:0 -F '#{pane_id}')" "nobody was moved"
 open; OT send-keys -t outer:0 -l "w1 w2"; wait_for shows "thread > w1 w2"; sleep 0.3
 OT send-keys -t outer:0 Enter; wait_for at "$b"; assert_true $? "Enter goes to the pane that spoke last"
 open; OT send-keys -t outer:0 -l "both are gone"; wait_for shows "thread > both are gone"; sleep 0.3
@@ -334,11 +337,64 @@ OT send-keys -t outer:0 Enter; wait_for shows "No live pane in that thread"; ass
 shows "$cn ↔ boss"; assert_true $? "a match far to the right leaves the names in sight"
 at "$b"; assert_true $? "and nobody was moved"
 OT send-keys -t outer:0 C-c; wait_for shut; assert_true $? "Esc or ctrl-c closes it then"
+
+# --- two clients ---------------------------------------------------------------
+# tmux guesses the client that had the last input, and typing in a popup does
+# not count as input. So a key in another client, while the popup is open, must
+# not make that client the one that moves, or the one that gets the message.
+one="$ROOST_TEST_CLIENT"
+OT new-window -d -t outer:1 "env -u TMUX -u TMUX_PANE TERM=xterm-256color tmux -S '$sock' attach -t '=api'"
+other() { T list-clients -F '#{client_name}' | grep -vxF -e "$one"; }
+wait_for other >/dev/null; two="$(other)"
+[ -n "$two" ]; assert_true $? "a second client is there"
+# In a session of its own, because two clients of one session show one window.
+away="$(T new-session -dP -F '#{pane_id}' -s away -x 160 -y 40 'exec cat')"
+T switch-client -c "$one" -t "$a"; T switch-client -c "$two" -t "$away"
+busy() { OT send-keys -t outer:1 x; sleep 0.3; }
+# The control below compares whole seconds, so the last input has one of its own.
+busy; open; sleep 1; busy
+assert_eq "$(T list-clients -F '#{client_activity} #{client_name}' | sort -n | tail -1 | cut -d' ' -f2)" "$two" \
+  "control: the other client had the last input"
+OT send-keys -t outer:0 -l "w1 w2"; wait_for shows "thread > w1 w2"; busy
+OT send-keys -t outer:0 Enter; wait_for shut
+wait_for at "$b"; assert_true $? "the client that pressed the key goes to the pane"
+assert_eq "$(on "$two")" "$away" "and the other one stays"
+
+# A pane that closes after it was found: this tmux closes it just before the
+# command that would use it.
+mkdir "$work/late"
+cat > "$work/late/tmux" <<SH
+#!/bin/sh
+case "\$*" in *"display-message -p -t"*|*switch-client*)
+  [ ! -s "$work/closing" ] || { "$(command -v tmux)" -S "$sock" kill-pane -t "\$(cat "$work/closing")"; rm "$work/closing"; } ;;
+esac
+exec "$(command -v tmux)" "\$@"
+SH
+chmod +x "$work/late/tmux"
+T set-environment -g PATH "$work/late:$PATH"
+T switch-client -c "$one" -t "$a"
+f="$(pane)"; name "$f"
+printf 'closes at once' | put "$R/${f#%}" 1 1 "pane:$ROOST_PANE_ID" "$ROOST_PANE_ID" 0
+open; OT send-keys -t outer:0 -l "closes at once"; wait_for shows "thread > closes at once"; sleep 0.3
+echo "$f" > "$work/closing"
+OT send-keys -t outer:0 Enter
+wait_for shows "That pane just closed"; assert_true $? "a pane that closed in between: the popup says so"
+OT send-keys -t outer:0 Escape; wait_for shut
+at "$a" && [ "$(on "$two")" = "$away" ]; assert_true $? "and nobody was moved"
+
+# The message of a popup that closes. A slow Python leaves time for a key in
+# the other client.
+mkdir "$work/slow"
+printf '#!/bin/sh\nwhile [ -e "%s" ]; do sleep 0.05; done\nexec "%s" "$@"\n' "$work/wait" "$real_python" > "$work/slow/python3"
+chmod +x "$work/slow/python3"
+T set-environment -g PATH "$work/slow:$PATH"
 # With nothing to show the popup closes, so a message on the status line has to
 # stay long enough to read.
 T set-environment -g ROOST_RECORD_DIR "$work/empty"
-OT send-keys -t outer:0 C-b t
+touch "$work/wait"
+OT send-keys -t outer:0 C-b t; sleep 0.5; busy; rm "$work/wait"
 wait_for shows "no messages between panes yet"; assert_true $? "no messages: the status line says so"
+OT capture-pane -p -t outer:1 | grep -q "no messages between"; assert_eq $? 1 "and not in the other client"
 sleep 1.5
 shows "no messages between panes yet"; assert_true $? "for longer than tmux's own 750 ms"
 exit "$ROOST_TESTS_FAIL"
