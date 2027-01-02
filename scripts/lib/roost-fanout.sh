@@ -856,6 +856,25 @@ roost_fo_cmd_new() {
   printf '%s\n' "$fid"
 }
 
+# Spawn hands the measured brief straight to the harness. Its process
+# may still be starting, so the launch itself is the evidence here. No
+# predicted turn link: the first working hook would immediately drop it.
+roost_fo_message() {
+  local pane="$1" id="$2" label="$3" prompt="$4" dir="$5" sock="$6"
+  local source="" origin="" session save
+  [ -n "$id" ] || return 1
+  case "$label" in
+    pane:p-*) if roost_pane_id_find t "${label#pane:}"; then source="$ROOST_PANE_ID_PANE"; fi ;;
+    pane:%*) if [[ "${label#pane:}" =~ ^%[0-9]+$ ]]; then source="${label#pane:}"; fi ;;
+  esac
+  if [ -n "$source" ]; then origin="$(t display-message -pt "$source" '#{session_name}' || true)"; fi
+  session="$(t display-message -pt "$pane" '#{session_name}')" || return 1
+  save="$(t show-options -pqv -t "$pane" @roost-save-messages)" || return 1
+  if [ -z "$save" ]; then save="$(t show-options -sqv @roost-save-messages)" || return 1; fi
+  if [ -z "$save" ]; then save="$(t show-options -gqv @roost-save-messages)" || return 1; fi
+  roost_message_put "$dir" "$sock" "$label" "$origin" "$id" "$session" none 0 "$prompt" "$save"
+}
+
 # roost_fo_cmd_add [--json] [--no-prompt] ID WORKER TASKFILE CMD... (§5.3).
 #
 # Exits: 3 no such fan-out; 4 it is sealed; 5 the worker name is taken; 8 a
@@ -977,6 +996,13 @@ roost_fo_cmd_add() {
   # Spawn through Part 1, as its own process: its EXIT trap, which undoes a
   # worktree whose pane could not be made, is then its own and not this
   # one's. ROOST_SOCKET pins the server this call resolved, whichever way.
+  # The worker may submit before spawn returns. Establish the cutoff
+  # before launching it, also when this worker opts out of keeping text.
+  local since_ok=1
+  . "$ROOST_HOME/scripts/lib/roost-record.sh"
+  . "$ROOST_HOME/scripts/lib/roost-message.sh"
+  roost_record_root
+  if [ -n "$ROOST_RECORD_ROOT" ]; then roost_message_since 2>/dev/null || since_ok=0; fi
   rc=0
   out="$(ROOST_SOCKET="$SOCKET" "$ROOST_HOME/bin/roost" spawn --cwd "$dir" "$@")" || rc=$?
   if [ "$rc" != 0 ]; then
@@ -1007,9 +1033,15 @@ roost_fo_cmd_add() {
     case "$RF_STATE" in
       0|1)
         info="$(t display-message -p '#{socket_path}' 2>/dev/null || true)"
-        roost_record_put_turn_field "$RF_DIR" 1 sent_by "$label" "$info" || true ;;
+        if [ "$since_ok" = 1 ]; then
+          roost_record_put_turn_field "$RF_DIR" 1 sent_by "$label" "$info" || true
+        fi
+        if [ "$noprompt" = 0 ]; then
+          roost_fo_message "$pane" "$rid" "$label" "$prompt" "$RF_DIR" "$info" 2>/dev/null || true
+        fi ;;
     esac
   fi
+  roost_message_clean 2>/dev/null || true
   if [ -n "$rid" ]; then roost_fo_put "$w/roost_id" "$rid
 " || true; fi
   roost_fo_put "$w/tmux_pane" "$pane

@@ -7,6 +7,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `roost send` and `roost fanout add` keep submitted agent prompts in the
+  receiving pane's record for up to 90 days. Set `@roost-save-messages off`
+  on the pane or server to omit the text. (#451)
+
+### Changed
+
+- `roost forget` removes received messages and replies across restores,
+  including by name or stable ID after a pane closes. (#451)
+
 ## [0.21.0]
 
 Roost runs Antigravity CLI panes, every pane has a name you can say, and a

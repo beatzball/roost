@@ -51,7 +51,8 @@
 #   roost read [--turn N] [-r|--render|--json] TGT [N]
 #                            print an agent's recorded reply; with none, falls back to its screen (last N non-blank lines, default 40) and says so on stderr. --render pipes the REPLY through preen to render its markdown; a screen fallback is never rendered (it is not markdown). --json prints one JSON document instead, for a program. Each turn is also kept whole on disk, so a reply past the 12 KB pane cap reads back in full, and a closed %N pane still reads its last reply. --turn N reads turn N (from 1), or with -N counts back from the newest (-1 is the newest); the newest 100 turns per pane are kept (ROOST_RECORD_KEEP)
 #   roost forget TGT | --gone | --all
-#                            delete kept replies: one pane's, every pane's that is closed or on a server that has stopped, or all of them. They live in ${XDG_STATE_HOME:-~/.local/state}/roost/panes (ROOST_RECORD_DIR overrides; set it to "" to keep none), and a closed pane's are deleted on their own 30 days after its last reply (ROOST_RECORD_DAYS). --all also clears the event log
+#                            delete received messages and replies across restores. A name or stable ID also works after close. Messages sent to others stay in their records
+#                            --gone deletes records for closed panes and stopped servers. --all clears every record, the event log and fan-outs. Records live in ${XDG_STATE_HOME:-~/.local/state}/roost/panes (ROOST_RECORD_DIR overrides; set it to "" to keep none), and a closed pane's replies expire after 30 days (ROOST_RECORD_DAYS) once its messages expire too
 #   roost events [--since CURSOR] [--follow] [--pane ID]
 #                            print this server's state changes, one JSON line each with a cursor; --since resumes after one, --follow keeps printing until the server stops. Exit 3: the cursor was rotated away — re-read `status --json` and start again. ROOST_EVENTS="" turns the log off; see the Driving a Fleet docs page
 #   roost screen [--json] TGT [N]  print what is ON that pane's screen — its last N non-blank lines (default 40), chrome included
@@ -640,7 +641,15 @@ resolve_was() {
          else
            echo "roost $verb: pane id '$raw' is ambiguous" >&2
          fi ;;
-      *) RW_STABLE_MISSING=1
+      *) # Only forget can act on an issued ID with no live address.
+         # Parsing already checked both directions of a registered name.
+         # A correct check digit alone is no proof an ID ever existed.
+         if [ "$verb" = forget ] && roost_pane_id__state_root &&
+            [ -f "$ROOST_PANE_ID_STATE_ROOT/roost/pane-ids/${ROOST_PANE_ID:2:2}/$ROOST_PANE_ID" ]; then
+           RW_STABLE_INPUT="$raw" RW_STABLE_ID="$ROOST_PANE_ID" RW_STABLE_MISSING=1
+           return 0
+         fi
+         RW_STABLE_MISSING=1
          if [ -n "$ROOST_PANE_NAME_INPUT" ]; then
            echo "roost $verb: $ROOST_PANE_NAME_INPUT ($ROOST_PANE_ID) has closed" >&2
          else
@@ -3886,7 +3895,7 @@ JSON
       # be written — a number a caller would then hand to `wait-done --turn`,
       # which can only time out on it. A pane whose record is simply EMPTY is the
       # opposite case and does have a base: its first reply will be turn 1.
-      if [ "$turn_watch" = 1 ] && record_for "$raw" "$tgt" && [ "$RF_LIVE" = 1 ]; then
+      if record_for "$raw" "$tgt" && [ "$RF_LIVE" = 1 ]; then
         case "$RF_STATE" in
           # 0 is a record this roost understands; 1 is no record yet, which is a
           # base of 0 and an honest prediction of turn 1 rather than a reason to
@@ -3920,6 +3929,41 @@ JSON
       send_turn_baseline
     }
 
+    . "$ROOST_HOME/scripts/lib/roost-message.sh"
+    . "$ROOST_HOME/scripts/lib/roost-agent-process.sh"
+
+    # A badge and even the harness option can outlive the agent. Ask the
+    # foreground group itself before the paste, while it still owns the tty.
+    send_message_prepare() {
+      local pid harness stamp evidence source_pane="" boot="${turn_dir%/*}"
+      [ -n "$turn_dir" ] || return 1
+      evidence="$(roost_target_tmux display-message -pt "$tgt" '#{pane_pid}|#{@roost-harness}|#{@roost-agent-process}')" || return 1
+      IFS='|' read -r pid harness stamp <<< "$evidence"
+      roost_agent_process_receiver "$pid" "$harness" "$stamp" roost_target_tmux "$tgt" || return 1
+      # Even a numeric address belongs to one server boot. Do not stamp
+      # the same pane number on a replacement server after a restart.
+      roost_pane_id_ensure t "$tgt" "" "${boot##*/}" || return 1
+      message_to="$ROOST_PANE_ID"
+      message_session="$(roost_target_tmux display-message -pt "$tgt" '#{session_name}')" || return 1
+      # A claimed sender may be a different pane, or a label that has
+      # no session at all. Never infer it from the process running send.
+      case "$from" in
+        pane:%[0-9]*) if send_guard_pane "${from#pane:}"; then source_pane="${from#pane:}"; fi ;;
+        pane:p-*) if roost_pane_id_find t "${from#pane:}"; then source_pane="$ROOST_PANE_ID_PANE"; fi ;;
+      esac
+      if [ -n "$source_pane" ]; then
+        message_origin="$(t display-message -pt "$source_pane" '#{session_name}' || true)"
+      fi
+      message_save="$(roost_target_tmux show-options -pqv -t "$tgt" @roost-save-messages)" || return 1
+      if [ -z "$message_save" ]; then
+        message_save="$(roost_target_tmux show-options -sqv @roost-save-messages)" || return 1
+      fi
+      if [ -z "$message_save" ]; then
+        message_save="$(roost_target_tmux show-options -gqv @roost-save-messages)" || return 1
+      fi
+      roost_target_matches
+    }
+
     # This one's status is NOT discarded: unlike the Enters below (where
     # aborting mid-loop is the worse outcome), a failure HERE means the text
     # never reached the pane at all — there is nothing to retry or verify, so
@@ -3934,6 +3978,13 @@ JSON
       exit 1
     fi
     send_input_gate send_refresh_baselines
+    # Establish the cutoff even for an opted-out receiver. Without it a
+    # later transcript lookup could recover a prompt deliberately withheld.
+    message_ready=0 message_origin="" message_n="" message_since=1
+    if [ -n "${ROOST_RECORD_ROOT:-}" ]; then
+      roost_message_since 2>/dev/null || message_since=0
+      if send_message_prepare 2>/dev/null; then message_ready=1; fi
+    fi
     send_recheck paste
     # For an unguarded numeric or named address, set BEFORE the paste, not
     # after: a paste that tmux accepted and then
@@ -4159,6 +4210,13 @@ JSON
       exit 1
     fi
 
+    # Delivery is confirmed here. A timeout below still means submitted,
+    # and a queued prompt deserves a number even without a watched turn.
+    if [ "$message_ready" = 1 ] && roost_message_put "$turn_dir" "$lock_sock" "$from" "$message_origin" \
+      "$message_to" "$message_session" "${turn_state:-none}" "$turn_base" "$msg" "$message_save" 2>/dev/null; then
+      message_n="$ROOST_MESSAGE_N"
+    fi
+
     # PROVE A NEW TURN BEGAN (#92). Everything above proves the text arrived and
     # the submit left the input line. This proves the target ACTED on it.
     #
@@ -4340,6 +4398,7 @@ JSON
           echo "roost send: '$raw' took the prompt but never started a turn within ${turn_timeout}s — the text WAS submitted, so do NOT send it again" >&2
           echo "roost send: \`roost screen $raw\` to look, and \`roost doctor\` if its badge never moves" >&2
         fi
+        roost_message_clean 2>/dev/null || true
         exit 4
       fi
     fi
@@ -4369,7 +4428,7 @@ JSON
     # send, and the sidecar is no exception. sent_by in the document names the
     # label only when the file holds it.
     sent_by=""
-    if [ -n "$turn_num" ] && [ -n "$turn_dir" ]; then
+    if [ "$message_since" = 1 ] && [ -n "$turn_num" ] && [ -n "$turn_dir" ]; then
       # A record that does not exist yet (this is the pane's first turn) is
       # created by the writer, and it files the socket path so that `forget
       # --gone` can later ask the right server about it. Asked only in that
@@ -4382,6 +4441,18 @@ JSON
         sent_by="$from"
       fi
     fi
+
+    # The mark survives drop_pending: an empty or failed turn must never
+    # let this prompt borrow the next reply under the same turn number.
+    if [ -n "$message_n" ]; then
+      if [ -n "$turn_num" ]; then
+        roost_message_mark_turn "$turn_dir" "$message_n" 2>/dev/null || true
+        roost_record_put_turn_field "$turn_dir" "$turn_num" message "$message_n" "$lock_sock" 2>/dev/null || true
+      elif [ "$turn_errored" = 1 ]; then
+        roost_message_mark_turn "$turn_dir" "$message_n" 2>/dev/null || true
+      fi
+    fi
+    roost_message_clean 2>/dev/null || true
 
     # One line on stdout, "%N TURN": the pane this prompt went into, and the
     # turn it started. Both fields or neither.
@@ -6776,8 +6847,9 @@ EOF
     # forms. It never touches a pane option: the pane stays the truth, and a
     # live pane's current reply still reads after its record is gone.
     #
-    #   forget TGT     one pane's record — a live pane, or a closed %N on this
-    #                  server's boot (see record_for)
+    #   forget TGT     one pane's records — a live pane, or a closed %N on this
+    #                  server's boot (see record_for), plus every boot of
+    #                  that identity, also by issued name or ID after close
     #   forget --gone  every record whose pane is closed, or whose server has
     #                  stopped or restarted: the liveness check asks the server
     #                  at each record's socket, never a pid. A record it cannot
@@ -6842,8 +6914,12 @@ EOF
           rmdir "${_p%/*}" 2>/dev/null || true
           n=$((n + 1))
         done
+        # Replace the old cutoff immediately. Otherwise a transcript could
+        # supply a prompt from a turn the user has just forgotten.
+        . "$ROOST_HOME/scripts/lib/roost-message.sh"
+        rm -f "$ROOST_RECORD_ROOT/messages-since" "$ROOST_RECORD_ROOT/messages-swept"
+        roost_message_since || { echo "roost forget: could not reset messages-since" >&2; exit 1; }
         roost_events_clear
-        rmdir "$ROOST_RECORD_ROOT" 2>/dev/null || true
         echo "roost forget: removed $(plural "$n" record) under $ROOST_RECORD_ROOT"
         if [ "$ROOST_EVENTS_CLEARED" = 1 ]; then
           echo "roost forget: cleared the event log in $ROOST_EVENTS_DIR"
@@ -6879,18 +6955,63 @@ EOF
         exit 1
         ;;
       *)
-        tgt="$RT_TARGET"
-        if ! record_for "$2" "$tgt" || ! roost_record_is_record "$RF_DIR"; then
+        # Prefer the identity hook. Before it runs the only certified
+        # destination is the header. A body can itself say "to p-...".
+        forget_received() {
+          local dir="$1" id="$2" file line
+          [ -n "$id" ] || return 1
+          if [ -e "$dir/roost_id" ]; then
+            [ -f "$dir/roost_id" ] && [ ! -L "$dir/roost_id" ] || return 1
+            IFS= read -r line < "$dir/roost_id" || [ -n "$line" ] || return 1
+            [ "$line" = "$id" ]
+            return
+          fi
+          [ -d "$dir/messages" ] && [ ! -L "$dir/messages" ] || return 1
+          for file in "$dir"/messages/[0-9]*; do
+            case "${file##*/}" in *[!0-9]*) continue ;; esac
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            while IFS= read -r line && [ -n "$line" ]; do
+              [ "$line" != "to $id" ] || return 0
+            done < "$file"
+          done
+          return 1
+        }
+
+        # Resolve the current boot once, including for a numeric address
+        # predating IDs. A closed stable address has no such current key.
+        forget_id="$RW_STABLE_ID" current_dir="" removed=0
+        if [ "$RW_STABLE_MISSING" = 0 ]; then
+          if record_for "$2" "$RT_TARGET"; then
+            current_dir="$RF_DIR"
+            if [ -z "$forget_id" ] && [ "$RF_LIVE" = 1 ]; then
+              forget_id="$(t show-options -pqv -t "$RF_PANE" @roost-id 2>/dev/null || true)"
+            fi
+            if [ -z "$forget_id" ] && [ -f "$RF_DIR/roost_id" ] && [ ! -L "$RF_DIR/roost_id" ]; then
+              IFS= read -r forget_id < "$RF_DIR/roost_id" || true
+            fi
+          fi
           roost_target_require forget
+        fi
+        if [ -n "$forget_id" ]; then
+          if ! roost_pane_id_parse "$forget_id" || [ "$ROOST_PANE_ID" != "$forget_id" ]; then
+            forget_id=""
+          fi
+        fi
+        for _p in "$ROOST_RECORD_ROOT"/*/*; do
+          [ ! -L "${_p%/*}" ] && roost_record_is_record "$_p" || continue
+          [ "$_p" = "$current_dir" ] || forget_received "$_p" "$forget_id" || continue
+          roost_record_scan "$_p/replies"
+          kb="$(du -sk "$_p" 2>/dev/null | awk '{print $1}')"
+          rm -rf "$_p"
+          rmdir "${_p%/*}" 2>/dev/null || true
+          echo "roost forget: removed the record for '$2' ($(plural "$ROOST_RECORD_COUNT" turn), ${kb:-0} KB)"
+          removed=$((removed + 1))
+        done
+        if [ "$removed" = 0 ]; then
           echo "roost forget: no record for '$2'." >&2
           exit 1
         fi
-        roost_record_scan "$RF_DIR/replies"
-        kb="$(du -sk "$RF_DIR" 2>/dev/null | awk '{print $1}')"
-        roost_target_require forget
-        rm -rf "$RF_DIR"
-        rmdir "${RF_DIR%/*}" 2>/dev/null || true
-        echo "roost forget: removed the record for '$2' ($(plural "$ROOST_RECORD_COUNT" turn), ${kb:-0} KB)"
+        echo "roost forget: removed $(plural "$removed" record). Outgoing messages stay in the other panes' records."
         ;;
     esac
     ;;

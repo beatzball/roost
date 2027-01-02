@@ -2,6 +2,10 @@
 # shell can survive the agent, and a resumed conversation can reuse its session
 # id. Bind the report to the process that made it and to its foreground group.
 
+# These captures also sit inside the guard token. Keep the four fields
+# in one order for both consumers of the hook's stamp.
+ROOST_AGENT_PROCESS_FIELDS='([0-9]+)-([0-9]+)-([0-9]+)-([a-zA-Z0-9]+)'
+
 roost_agent_process_foreground() {
   local group
   case "$1" in ''|0|1|*[!0123456789]*) return 1 ;; esac
@@ -59,6 +63,52 @@ roost_agent_process_matches() {
   [ "$pgid" = "$group" ] && [ "$tpgid" = "$group" ] && roost_agent_process_command "$harness" "$command" \
     && [ "$(roost_agent_process_birth "$process")" = "$started" ] \
     && [ "$(roost_agent_process_foreground "$pane_pid")" = "$group" ]
+}
+
+# A complete process table distinguishes an unavailable ps from a process
+# that has exited. A PID-specific query fails in both cases.
+roost_agent_process_table() {
+  LC_ALL=C /bin/ps -axww -o pid= -o pgid= -o tpgid= -o stat= -o comm= 2>/dev/null
+}
+
+# PANE_PID HARNESS STAMP TMUX_CALL PANE. A hook can identify a child of
+# a launcher. Require the same pane process, birth and foreground ownership
+# before trusting the stamp, since a shell can keep all the old options.
+roost_agent_process_receiver() {
+  local LC_ALL=C pid="$1" harness="$2" stamp="$3" tmux_call="$4" pane="$5"
+  local pattern="^$ROOST_AGENT_PROCESS_FIELDS$" snapshot command
+  case "$pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
+  if [ -n "$harness" ] && [[ "$stamp" =~ $pattern ]] && [ "${BASH_REMATCH[1]}" = "$pid" ] &&
+     roost_agent_process_matches "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
+       "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "$harness"; then
+    return 0
+  fi
+
+  # Before the first hook the foreground leader can still be a generic
+  # launcher. Read the tty owner and its whole group in the same snapshot.
+  # A missing or stopped agent is a definite no, even with a stale title.
+  if snapshot="$(roost_agent_process_table)"; then
+    while IFS= read -r command; do
+      roost_close_harness "" "${command##*/}" ""
+      [ -z "$ROOST_CLOSE_HARNESS" ] || return 0
+    done < <(LC_ALL=C awk -v pane="$pid" '
+      $1 == pane { foreground = $3 }
+      $2 == $3 && $2 > 1 && $4 !~ /^[ZTX]/ {
+        group = $2
+        # Preserve spaces in an executable path after the four ps fields.
+        for (i = 1; i <= 4; i++) sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "")
+        names[group] = names[group] $0 "\n"
+      }
+      END { printf "%s", names[foreground] }
+    ' <<< "$snapshot")
+    return 1
+  fi
+
+  # Sandboxed senders can lack ps while the server can still inspect the
+  # terminal. Only a failed probe permits this weaker command-only check.
+  command="$("$tmux_call" display-message -pt "$pane" '#{pane_current_command}')" || return 1
+  roost_close_harness "" "${command##*/}" ""
+  [ -n "$ROOST_CLOSE_HARNESS" ]
 }
 
 # roost_agent_process_alive STAMP... -> JSON literals in the same order.

@@ -1,11 +1,11 @@
 # Guard tokens are opaque to callers. Pin both the tmux pane and the process
 # that reported this harness session, including a resume with the same id.
 ROOST_SEND_GUARD_FORMAT='v1/#{start_time}-#{pid}/#{pane_id}/#{pane_pid}/#{@roost-harness}/#{@roost-session}/#{@roost-agent-process}/#{pane_current_command}'
-. "${BASH_SOURCE[0]%/*}/roost-close.sh"
+. "${BASH_SOURCE[0]%/*}/roost-agent-process.sh"
 
 roost_send_guard_args() {
   local LC_ALL=C pattern
-  pattern='^v1/[0-9]+-[0-9]+/(%[0-9]+)/([0-9]+)/(claude|codex|opencode|copilot|pi|agy)/[a-zA-Z0-9._:][a-zA-Z0-9._:-]{0,127}/([0-9]+)-([0-9]+)-([0-9]+)-([a-zA-Z0-9]+)/([a-zA-Z0-9._-]+)$'
+  pattern='^v1/[0-9]+-[0-9]+/(%[0-9]+)/([0-9]+)/(claude|codex|opencode|copilot|pi|agy)/[a-zA-Z0-9._:][a-zA-Z0-9._:-]{0,127}/'"$ROOST_AGENT_PROCESS_FIELDS"'/([a-zA-Z0-9._-]+)$'
   [[ "$1" =~ $pattern ]] || return 1
   GUARD_PANE="${BASH_REMATCH[1]}" GUARD_HARNESS="${BASH_REMATCH[3]}"
   GUARD_PANE_PID="${BASH_REMATCH[4]}" GUARD_GROUP="${BASH_REMATCH[5]}"

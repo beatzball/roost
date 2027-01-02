@@ -13,6 +13,13 @@ Keep it short. When an entry is fixed, delete it.
 
 ## Live risks
 
+### A send with an unknown outcome can be missing (#453)
+
+A guarded `roost send` that exits 8 may have delivered the prompt. Roost
+saves no message for that attempt because it cannot confirm submission.
+Check the receiving pane before retrying. A second send can submit the
+same request twice.
+
 ### One Escape at the end of a turn (#388)
 
 A turn can end or a prompt can enter the queue after the last editor sample,
