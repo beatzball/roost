@@ -54,7 +54,7 @@
 #                            delete received messages and replies across restores. A name or stable ID also works after close. Messages sent to others stay in their records
 #                            --gone deletes records for closed panes and stopped servers. --all clears every record, the event log and fan-outs. Records live in ${XDG_STATE_HOME:-~/.local/state}/roost/panes (ROOST_RECORD_DIR overrides; set it to "" to keep none), and a closed pane's replies expire after 30 days (ROOST_RECORD_DAYS) once its messages expire too
 #   roost thread [--session NAME] [--limit N] [--json] [TGT [TGT2]]
-#                            read what panes sent each other, prompts and replies, in order. With no TGT, one line per thread, newest first. With one, every thread of that pane. With two, the thread between them. TGT is a pane's name or ID, %N, `human`, or a label that `send --from` gave. --session NAME keeps the messages with either end in that session when they were sent. --limit N shows the newest N messages (default 50), each with its reply; the list always counts all. `next reply` marks a reply that roost cannot prove, and `answer not known` a prompt sent into a running turn. --json prints one JSON document and keeps control characters, which the other form removes. Needs Python 3. Exit 2 no such target, 1 no Python or no records
+#                            read what panes sent each other, prompts and replies, in order. With no TGT, one line per thread, newest first. With one, every thread of that pane. With two, the thread between them. TGT is a pane's name or ID, %N, `human`, or a label that `send --from` gave. --session NAME keeps the messages with either end in that session when they were sent. --limit N shows the newest N messages (default 50), each with its reply; the list always counts all. `next reply` marks a reply that roost cannot prove, and `answer not known` a prompt sent into a running turn. A turn from before roost kept prompts shows `from transcript` when its prompt is still in the agent's transcript (Claude Code and Codex, 90 days), else `prompt not kept`; `@roost-save-messages off` turns that off too. --json prints one JSON document and keeps control characters, which the other form removes. Needs Python 3. Exit 2 no such target, 1 no Python or no records
 #   roost events [--since CURSOR] [--follow] [--pane ID]
 #                            print this server's state changes, one JSON line each with a cursor; --since resumes after one, --follow keeps printing until the server stops. Exit 3: the cursor was rotated away — re-read `status --json` and start again. ROOST_EVENTS="" turns the log off; see the Driving a Fleet docs page
 #   roost screen [--json] TGT [N]  print what is ON that pane's screen — its last N non-blank lines (default 40), chrome included
@@ -7074,10 +7074,56 @@ EOF
         return 0
       fi
       id="$(t show-options -pqv -t "$RF_PANE" @roost-id 2>/dev/null || true)"
+      THREAD_END=(known id "$id" "$raw")
       # A live pane with no ID never got a message: `send` gives it one first.
-      # It must not fall back to the label `%N`, which an earlier server's
-      # pane of that number can have.
-      THREAD_END=(known id "${id:-none}" "$raw")
+      # But it can have turns from before roost gave IDs, in its record.
+      [ -n "$id" ] || THREAD_END=(known pane "${RF_DIR#"$ROOST_RECORD_ROOT"/}" "$raw")
+    }
+
+    # thread_transcripts — let the reader look for prompts from before roost
+    # kept them, in the agents' transcripts (§7), and name each receiver that
+    # opted out. Whatever cannot be asked is a no: with no server nobody knows
+    # if @roost-save-messages is off, and the text can be a private one.
+    #
+    # NOT `list-panes -F '#{@roost-save-messages}'`, which is one call as well:
+    # a value set with `set -s` hides the pane's own there (measured on tmux
+    # 3.6), so a pane's `off` is lost when the server says `on`. So each pane
+    # is asked as `send` asks it, a hundred of them in one call, because tmux
+    # refuses a command of more than 16 KB.
+    thread_transcripts() {
+      local opt=@roost-save-messages value panes pane id boot="" asked=" " out="" chain=() n=0
+      value="$(t show-options -sqv "$opt" 2>/dev/null)" || return 0
+      if [ -z "$value" ]; then value="$(t show-options -gqv "$opt" 2>/dev/null)" || return 0; fi
+      [ "$value" != off ] || return 0
+      panes="$(t list-panes -a -F '#{start_time}-#{pid}/#{pane_id}' 2>/dev/null)" || return 0
+      for pane in $panes; do
+        boot="${pane%%/*}" pane="${pane#*/}"
+        [ "$n" = 0 ] || chain+=(';')
+        chain+=(display-message -pt "$pane" '#{pane_id} #{@roost-id}' ';' show-options -pqv -t "$pane" "$opt")
+        n=$((n + 1))
+        if [ "$n" = 100 ]; then
+          out="$out$(t "${chain[@]}" 2>/dev/null || true)"$'\n'
+          chain=() n=0
+        fi
+      done
+      if [ "$n" -gt 0 ]; then out="$out$(t "${chain[@]}" 2>/dev/null || true)"$'\n'; fi
+      thread_args+=(--transcripts)
+      pane="" id=""
+      while read -r value n; do
+        case "$value" in
+          %*) pane="$value" id="$n" asked="$asked$pane " ;;
+          off)
+            thread_args+=(--no-transcript "$boot/${pane#%}")
+            # A restored pane has its old turns under the number it had then.
+            if [ -n "$id" ]; then thread_args+=(--no-transcript "$id"); fi ;;
+        esac
+      done <<< "$out"
+      # A pane that closes in the middle ends the call, and the panes after it
+      # have said nothing.
+      for pane in $panes; do
+        pane="${pane#*/}"
+        case "$asked" in *" $pane "*) ;; *) thread_args+=(--no-transcript "$boot/${pane#%}") ;; esac
+      done
     }
 
     while [ "$#" -gt 0 ]; do
@@ -7120,6 +7166,8 @@ EOF
       thread_args+=(--end "${THREAD_END[@]}")
       thread_i=$((thread_i + 1))
     done
+    # The list reads no transcript.
+    if [ "$thread_targets" -gt 0 ]; then thread_transcripts; fi
     thread_rc=0
     python3 -I "$ROOST_HOME/scripts/roost-thread.py" "$ROOST_RECORD_ROOT" "${thread_args[@]}" || thread_rc=$?
     # After the answer, which hides what is too old by itself, so that a

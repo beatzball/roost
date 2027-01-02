@@ -190,6 +190,93 @@ rt 0 "the same, for a thread it is not in" --session web coordinator
 case "$err" in *"from before"*) ok=1 ;; *) ok=0 ;; esac
 assert_true "$ok" "only turns between the ends asked for are counted"
 
+# --- turns from before roost kept prompts ------------------------------------
+# A record with one such turn, and a made-up transcript with its two rows.
+cat > "$work/old.py" <<'PY'
+import datetime, json, os, pathlib, sys, time
+d, rid, log = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+sent = int(time.time()) - 3600
+(d / "replies").mkdir(parents=True, exist_ok=True)
+for name, text in (("schema", "1"), ("roost_id", rid), ("harness", "claude"), ("transcript", str(log))):
+    (d / name).write_text(text + "\n")
+for name, text, at in (("000001.sent_by", "boss", sent), ("000001", "old answer", sent + 60)):
+    (d / "replies" / name).write_text(text)
+    os.utime(str(d / "replies" / name), (at, at))
+log.write_text("".join(json.dumps({"type": kind, "message": {"content": text}, "timestamp":
+    datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}) + "\n"
+    for kind, text, at in (("user", "old ask", sent), ("assistant", "old answer", sent + 60))))
+PY
+worker="$("$ROOST" spawn worker "exec cat")"
+roost_pane_id_ensure T "$worker" "" "$boot"
+wi="$ROOST_PANE_ID" wd="$ROOST_RECORD_ROOT/$boot/${worker#%}"
+python3 -I "$work/old.py" "$wd" "$wi" "$work/old.jsonl"
+# seen WHAT / hidden WHAT — the old prompt is shown, or only its entry is.
+seen() {
+  rt 0 "$1" boss
+  assert_contains "$out" "   from transcript
+  old ask" "the prompt: $1"
+}
+hidden() {
+  rt 0 "$1" boss
+  assert_contains "$out" "   prompt not kept" "the entry stays: $1"
+  case "$out" in *"old ask"*) ok=1 ;; *) ok=0 ;; esac
+  assert_true "$ok" "no old prompt: $1"
+  assert_contains "$out" "  old answer" "the reply stays: $1"
+}
+seen "an old turn"
+rt 0 "an old turn as JSON" --json "$worker"
+assert_eq "$(j '[(e["id"].split("/")[-1], e.get("source"), e["link"]) for e in d["entries"]]')" \
+  "[('p1', 'transcript', 'exact'), ('t1', None, 'exact')]" "its ID and its source"
+rt 0 "the list with an old turn"
+assert_contains "$(printf '%s\n' "$out" | grep boss)" "1 message " "the list counts it"
+assert_contains "$(printf '%s\n' "$out" | grep boss)" "old answer" "and shows its saved reply"
+T set -pt "$worker" @roost-save-messages off
+hidden "off for the receiver"
+T set -s @roost-save-messages on
+hidden "off for the receiver, on for the server"
+# A restored pane: the same ID, and the old turn is under another server.
+mkdir "$ROOST_RECORD_ROOT/1700000000-9"
+mv "$wd" "$ROOST_RECORD_ROOT/1700000000-9/3"
+hidden "off for a restored pane"
+T set -pu -t "$worker" @roost-save-messages
+seen "on for the server"
+T set -s @roost-save-messages off
+hidden "off for the server"
+T set -su @roost-save-messages
+T set -g @roost-save-messages off
+hidden "off for every session"
+T set -gu @roost-save-messages
+T kill-pane -t "$worker"
+seen "a closed pane, which has only the server's value"
+# More panes are not more tmux calls: one for each hundred of them.
+real_tmux="$(command -v tmux)"
+mkdir "$work/count"
+printf '#!/bin/sh\necho call >> "%s"\nexec "%s" "$@"\n' "$work/calls" "$real_tmux" > "$work/count/tmux"
+chmod +x "$work/count/tmux"
+PATH="$work/count:$PATH" seen "counting tmux calls"
+few="$(wc -l < "$work/calls" | tr -d ' ')"
+T new-session -d -s crowd -x 80 -y 24 'exec cat'
+for i in {1..105}; do printf 'new-window -d -t crowd: "exec cat"\n'; done > "$work/crowd"
+T source-file "$work/crowd"
+last="$(T list-panes -s -t crowd -F '#{pane_id}' | tail -1)"
+T set -pt "$last" @roost-save-messages off
+mv "$ROOST_RECORD_ROOT/1700000000-9/3" "$ROOST_RECORD_ROOT/$boot/${last#%}"
+: > "$work/calls"
+PATH="$work/count:$PATH" hidden "off for the last of many panes"
+assert_eq "$(wc -l < "$work/calls" | tr -d ' ')" "$((few + 1))" "a hundred more panes cost one more tmux call"
+# A pane that closes after the list and before its turn to answer. Nobody
+# knows what the panes after it would have said.
+mv "$ROOST_RECORD_ROOT/$boot/${last#%}" "$ROOST_RECORD_ROOT/$boot/99999"
+cat > "$work/count/tmux" <<SH
+#!/bin/sh
+"$real_tmux" "\$@"; rc=\$?
+case "\$*" in *list-panes*start_time*) echo "$boot/%99998"; echo "$boot/%99999" ;; esac
+exit \$rc
+SH
+PATH="$work/count:$PATH" hidden "a pane that did not answer"
+T kill-session -t crowd
+mv "$ROOST_RECORD_ROOT/$boot/99999" "$ROOST_RECORD_ROOT/1700000000-9/3"
+
 # --- names that are wrong, closed, or have nothing ---------------------------
 rt 2 "a mistyped name" "${bn}x"
 rt 2 "a mistyped second name" "$an" "${bn}x"
@@ -263,6 +350,8 @@ assert_eq "$(j '"\x1b]0;title\x07" in d["entries"][0]["text"] and "\u202e" in d[
 T kill-server
 rt 0 "names need no server" "$bn" "$an"
 assert_contains "$out" "all done" "read after the server stopped"
+# Nobody can say now if the option was off.
+hidden "no server to ask"
 
 # --- cleanup, and no Python ---------------------------------------------------
 touch -t 202001010000 "$evil"/messages/[0-9]*
@@ -288,6 +377,7 @@ for n in range(6000):
     (d / "replies").mkdir(parents=True)
     (d / "schema").write_text("1\n")
     (d / "transcript").write_text(transcript + "\n")
+    (d / "harness").write_text("claude\n")
     (d / "replies/000001").write_text("done")
     (d / "replies/000001.sent_by").write_text("human")
     if n % 4 == 0:
@@ -317,4 +407,12 @@ opened="$(grep -c "^$work/many/" "$work/opened")"
 [ "$opened" -ge 1500 ] && [ "$opened" -le 6001 ]
 assert_true $? "at most four files for each message, none for a pane without one (opened $opened)"
 assert_eq "$(grep -c 'transcript' "$work/opened")" 0 "the list opens no transcript"
+# The same panes, when every turn without a message is from before.
+echo 99999999999 > "$work/many/messages-since"
+python3 -I "$work/count.py" "$work/opened" "$HERE/scripts/roost-thread.py" "$work/many" --transcripts > "$work/list"
+assert_eq "$(wc -l < "$work/list" | tr -d ' ')" 6000 "a list with 4,500 old turns"
+assert_eq "$(grep -c 'transcript' "$work/opened")" 0 "the list opens no transcript for an old turn"
+python3 -I "$work/count.py" "$work/opened" "$HERE/scripts/roost-thread.py" "$work/many" --transcripts \
+  --limit 6000 --end known label human human > "$work/list"
+assert_eq "$(grep -c "^$work/transcript.jsonl$" "$work/opened")" 1 "a thread opens each transcript once"
 exit "$ROOST_TESTS_FAIL"

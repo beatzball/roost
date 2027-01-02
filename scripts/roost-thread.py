@@ -2,7 +2,9 @@
 """roost-thread.py ROOT [options]: the reader behind `roost thread` (#451).
 
 Joins the prompts that `roost send` and `roost fanout` saved with the replies
-that the Stop hook saved, into threads. bin/roost runs it, after it has turned
+that the Stop hook saved, into threads. A turn from before roost saved prompts
+has only its sender, and scripts/roost_thread_old.py looks for its prompt in
+the receiver's transcript (section 7). bin/roost runs it, after it has turned
 each target into an end. docs/airig/specs/2027-01-01-thread-view-design.md is
 the contract: section 6 for which reply belongs to which message, section 9
 for the JSON. Section 8 has the form for a person.
@@ -15,6 +17,7 @@ passed by: one bad file must not hide every other message.
 import argparse
 import codecs
 import collections
+import importlib.util
 import json
 import os
 import re
@@ -39,9 +42,10 @@ HEAD = 4096
 # The prompt went in while a turn was running or a dialog was open.
 QUEUED = ("working", "blocked")
 
-# One end of a thread: kind "id" (a stable pane ID) or "label" (`human`, or
-# whatever --from said). The kind is part of it, because a label can be spelled
-# like anything.
+# One end of a thread: kind "id" (a stable pane ID), "label" (`human`, or
+# whatever --from said), or "pane" for a pane whose record is from before stable
+# IDs, where the value is the ID of that record. The kind is part of it, because
+# a label can be spelled like anything.
 End = collections.namedtuple("End", "kind value")
 
 
@@ -73,6 +77,15 @@ def read(path, size=-1):
         return None
     finally:
         os.close(fd)
+
+
+def saved_at(path):
+    """When a plain file was last written, to a part of a second, or None."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info.st_mtime if stat.S_ISREG(info.st_mode) else None
 
 
 def first_line(path):
@@ -108,6 +121,8 @@ def slot(name):
 
 class Message:
     """One file of messages/. Only its header is in memory."""
+
+    source = "saved"
 
     def __init__(self, record, n, fields, offset):
         self.record = record
@@ -145,6 +160,39 @@ class Message:
     @property
     def path(self):
         return "%s/messages/%06d" % (self.record.path, self.n)
+
+
+class OldPrompt(Message):
+    """The prompt of a turn from before roost kept prompts (spec, section 7).
+
+    All that roost saved of it is who sent it and when. look_up() can find the
+    text, and until then it is not known. That is how the list stays away from
+    the transcripts: it never asks for the text.
+    """
+
+    source = "transcript"
+
+    def __init__(self, record, turn, sender, at, replied):
+        self.record = record
+        self.turn = turn
+        self.sender = sender
+        self.at = at
+        self.replied = replied
+        # put_in_order says why.
+        self.after_turn = turn - 1
+        self.n = 0
+        # Roost saved no session, and it filed a sender only for a prompt that
+        # started a turn.
+        self.sessions = (None, None)
+        self.queued = self.truncated = False
+        self.size = self.found = None
+
+    @property
+    def id(self):
+        return "%s/p%d" % (self.record.id, self.turn)
+
+    def text(self):
+        return self.found
 
 
 def read_message(record, n, now, minutes):
@@ -189,14 +237,21 @@ class Record:
         self.boot = boot
         self.messages = []
         self.replies = frozenset()
+        # {turn: when its reply was saved}, for the turns from before roost
+        # kept prompts.
+        self.old = {}
 
-    def load(self, now, minutes):
+    def load(self, now, minutes, since):
         names = frozenset(listing(self.path + "/messages"))
         slots = sorted(n for n in map(slot, names) if n is not None)
-        # Most panes never got a message. They cost one failed listing each.
-        if not slots or first_line(self.path + "/schema") != "1":
+        # Most panes never got a message. They cost a listing or two each.
+        if not slots and since is None:
             return
-        self.replies = frozenset(listing(self.path + "/replies"))
+        replies = frozenset(listing(self.path + "/replies"))
+        sent = [name for name in replies if name.endswith(".sent_by")] if since is not None else []
+        if not (slots or sent) or first_line(self.path + "/schema") != "1":
+            return
+        self.replies = replies
         for n in slots:
             message = read_message(self, n, now, minutes)
             if message:
@@ -209,6 +264,16 @@ class Record:
             if field == "message" and slot(base) is not None:
                 n = number(first_line("%s/replies/%s" % (self.path, name)))
                 self.exact.setdefault(n, slot(base))
+        # A turn with a sender and no message is from before roost kept
+        # prompts. Since then that means a message that could not be written,
+        # perhaps when the person had turned saving off, so the time decides.
+        for name in sent:
+            base = name.partition(".")[0]
+            if slot(base) is None or base not in replies or base + ".message" in replies:
+                continue
+            at = saved_at("%s/replies/%s" % (self.path, base))
+            if at is not None and at < since:
+                self.old[slot(base)] = at
 
     def has(self, turn, field=""):
         return "%06d%s" % (turn, field) in self.replies
@@ -245,7 +310,8 @@ def shares_its_baseline(message):
 def belongs_to_another(message, turn):
     """The turn says itself that a different prompt started it."""
     record = message.record
-    if record.has(turn, ".message"):
+    # A reply from before roost kept any message cannot answer one.
+    if record.has(turn, ".message") or turn in record.old:
         return True
     return record.has(turn, ".sent_by") and record.side(turn, "sent_by") != message.sender
 
@@ -292,12 +358,26 @@ def find_reply(message):
     turn, link = find_turn(message)
     if turn is None:
         return None
-    try:
-        at = int(os.stat("%s/replies/%06d" % (message.record.path, turn)).st_mtime)
-    except OSError:
-        # The turn is still running, or its file was pruned.
-        return None
-    return Reply(message, turn, link, at)
+    at = saved_at("%s/replies/%06d" % (message.record.path, turn))
+    # None: the turn is still running, or its file was pruned.
+    return None if at is None else Reply(message, turn, link, int(at))
+
+
+def old_prompts(record):
+    """The turns of a record from before roost kept prompts, with their replies.
+
+    The link is exact: `send` filed the sender under the number of the turn
+    that its prompt started.
+    """
+    found = []
+    for turn, replied in record.old.items():
+        got = read("%s/replies/%06d.sent_by" % (record.path, turn), HEAD)
+        sender = got[0].split(b"\n")[0].decode("utf-8", "replace") if got else ""
+        if sender:
+            prompt = OldPrompt(record, turn, sender, got[1], replied)
+            prompt.reply = Reply(prompt, turn, "exact", int(replied))
+            found.append(prompt)
+    return found
 
 
 class Store:
@@ -309,20 +389,27 @@ class Store:
         self.nicks = {}
         self.ids = {}
         self.records = {}
+        # When this root first saw a roost that keeps prompts. Without it no
+        # turn can be told to be from before.
+        since = number(first_line(root + "/messages-since"))
         for boot in listing(root):
             if not BOOT.match(boot):
                 continue
             for pane in listing(os.path.join(root, boot)):
                 if pane.isascii() and pane.isdigit():
                     record = Record("%s/%s/%s" % (root, boot, pane), boot, pane)
-                    record.load(now, minutes)
+                    record.load(now, minutes, since)
                     self.records[record.id] = record
         self.messages = []
         for record in self.records.values():
             shown = [m for m in record.messages if not m.expired]
             for message in shown:
-                message.ends = (self.sender(message.sender, message.record), End("id", message.to))
+                message.ends = (self.sender(message.sender, record), End("id", message.to))
                 message.reply = find_reply(message)
+            old = old_prompts(record)
+            for prompt in old:
+                prompt.ends = (self.sender(prompt.sender, record), self.end(record))
+            shown += old
             self.messages += shown
             put_in_order(shown)
         self.messages.sort(key=lambda m: m.key)
@@ -340,6 +427,12 @@ class Store:
             self.ids[record.id] = known
         return self.ids[record.id]
 
+    def end(self, record):
+        """A record as an end. Without an ID it is that one pane and no other:
+        a label `%5` would join the panes 5 of every server there ever was."""
+        known = self.pane_id(record)
+        return End("id", known) if known else End("pane", record.id)
+
     def sender(self, claim, receiver):
         """The end that a `from` line or a `sent_by` file names."""
         if claim.startswith("pane:"):
@@ -349,9 +442,9 @@ class Store:
             if PANE_NUMBER.match(pane):
                 # tmux counts panes from %0 again on every server, so this
                 # number means a pane of the receiver's own server only.
-                record = self.records.get("%s/%d" % (receiver.boot, int(pane[1:])))
-                known = self.pane_id(record) if record else None
-                return End("id", known) if known else End("label", pane)
+                n = number(pane[1:])
+                record = None if n is None else self.records.get("%s/%d" % (receiver.boot, n))
+                return self.end(record) if record else End("label", pane)
         return End("label", claim)
 
     def nick(self, end):
@@ -372,6 +465,11 @@ def put_in_order(messages):
     because `send` saw that turn finished before it pasted, and before the
     reply of every later turn. Turn numbers start again in the next directory,
     so between two of them there is only the time.
+
+    The prompt of an old turn has the number of the turn it started, and no
+    after_turn. `send` files the sender only when it sees that turn begin, and
+    by then the turn before it has ended. So its after_turn is its turn less
+    one: after the reply of the turn before it, and just before its own.
 
     The times can disagree with that sequence: `send` saves a message after it
     has seen the submit, and a fast agent can have answered by then. So an
@@ -402,6 +500,44 @@ def put_in_order(messages):
         entry.key = (times[i], step, record.id, i)
 
 
+def look_up(messages, now, minutes, refused):
+    """Find the text of the old prompts among these messages.
+
+    Each transcript is read once, for all its turns together. Several records
+    can name the same one, because a restored pane goes on with it.
+    """
+    wanted = {}
+    for message in messages:
+        if not isinstance(message, OldPrompt) or now - message.replied > minutes * 60:
+            continue
+        record = message.record
+        if record.id in refused or message.ends[1].value in refused:
+            continue
+        sent = saved_at("%s/replies/%06d.sent_by" % (record.path, message.turn))
+        if sent is not None:
+            wanted.setdefault(record, []).append((message, sent))
+    files = {}
+    for record, turns in wanted.items():
+        path, harness = first_line(record.path + "/transcript"), first_line(record.path + "/harness")
+        if path and harness:
+            files.setdefault((path, harness), []).extend(turns)
+    if not files:
+        return
+    # By its path, because `python3 -I` does not look beside the script. And
+    # no cache file: roost can be installed where this user may not write.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(
+        "roost_thread_old", os.path.join(os.path.dirname(os.path.abspath(__file__)), "roost_thread_old.py"))
+    old = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(old)
+    for (path, harness), turns in files.items():
+        found = old.find_prompts(path, harness, [
+            old.Turn(sent, message.replied, message.reply.text()) for message, sent in turns])
+        for (message, _), text in zip(turns, found):
+            if text is not None:
+                message.found, message.size = text, len(text.encode("utf-8", "replace"))
+
+
 def in_order(messages):
     """The entries: these messages and their replies, oldest first."""
     return sorted(messages + [m.reply for m in messages if m.reply], key=lambda entry: entry.key)
@@ -409,9 +545,15 @@ def in_order(messages):
 
 # --- JSON (spec, section 9) ---------------------------------------------------
 
+def label(end):
+    """An end in words, when it has no name. A pane from before stable IDs has
+    only its number, which says little once its server is gone."""
+    return "%" + end.value.rpartition("/")[2] if end.kind == "pane" else end.value
+
+
 def end_json(store, end):
     return {"id": end.value if end.kind == "id" else None, "nick": store.nick(end),
-            "label": end.value if end.kind == "label" else None}
+            "label": None if end.kind == "id" else label(end)}
 
 
 def entry_json(store, entry):
@@ -422,7 +564,7 @@ def entry_json(store, entry):
             end["session"] = session
         text = message.text()
         return {"kind": "message", "id": message.id, "at": message.at, "from": ends[0], "to": ends[1],
-                "text": text, "source": "none" if text is None else "saved", "bytes": message.size,
+                "text": text, "source": "none" if text is None else message.source, "bytes": message.size,
                 "truncated": message.truncated, "queued": message.queued,
                 "reply": message.reply.id if message.reply else None,
                 "link": message.reply.link if message.reply else "none"}
@@ -473,7 +615,7 @@ def one_line(text):
 
 
 def called(store, end):
-    return one_line(store.nick(end) or end.value)
+    return one_line(store.nick(end) or label(end))
 
 
 def clock(at, now):
@@ -500,6 +642,8 @@ def entry_lines(store, entry, now):
         head = [" \u2192 ".join(called(store, end) for end in entry.ends), clock(entry.at, now)]
         if text is None:
             head.append("prompt not kept")
+        elif entry.source == "transcript":
+            head.append("from transcript")
         elif entry.truncated:
             head.append("cut: %d bytes were sent" % entry.size)
         if entry.queued and not entry.reply:
@@ -521,7 +665,10 @@ def list_lines(store, found, now):
     rows = []
     for ends, entries in found:
         thread = thread_json(store, ends, entries)
-        text = one_line(thread["last_text"] or "prompt not kept")
+        # The list did not look for the prompt of an old turn, so it cannot
+        # say that it is gone.
+        old = any(isinstance(entry, OldPrompt) for entry in entries)
+        text = one_line(thread["last_text"] or ("no saved text" if old else "prompt not kept"))
         rows.append((" \u2194 ".join(called(store, end) for end in ends),
                      "%d message%s" % (thread["messages"], "" if thread["messages"] == 1 else "s"),
                      age(int(now) - thread["last_at"]), text if len(text) <= 60 else text[:59] + "\u2026"))
@@ -536,37 +683,6 @@ def show(out, lines):
         out.write(line.encode("utf-8", "replace") + b"\n")
 
 
-def turns_before(store, wanted):
-    """How many turns are from before roost kept prompts.
-
-    They have a sender and no message, and nothing says which session they
-    were in. A turn saved since then can look the same, when its message could
-    not be written, so the time of its reply decides.
-    """
-    since = number(first_line(store.root + "/messages-since"))
-    if since is None:
-        return 0
-    count = 0
-    for record in store.records.values():
-        names = frozenset(listing(record.path + "/replies"))
-        for name in names:
-            turn, _, field = name.partition(".")
-            if field != "sent_by" or slot(turn) is None or turn not in names or turn + ".message" in names:
-                continue
-            reply = "%s/replies/%s" % (record.path, turn)
-            try:
-                if os.stat(reply).st_mtime >= since:
-                    continue
-            except OSError:
-                continue
-            if wanted:
-                ends = [store.sender(first_line(reply + ".sent_by"), record), End("id", store.pane_id(record) or "")]
-                if not among(wanted, ends):
-                    continue
-            count += 1
-    return count
-
-
 # --- the command --------------------------------------------------------------
 
 def parse(argv):
@@ -577,6 +693,11 @@ def parse(argv):
     parser.add_argument("--session")
     parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--json", action="store_true")
+    # Without the first, no transcript is opened: bin/roost has to ask tmux for
+    # @roost-save-messages, and only it knows that the answer was not `off`.
+    parser.add_argument("--transcripts", action="store_true", help="look for prompts from before roost kept them")
+    parser.add_argument("--no-transcript", action="append", default=[], metavar="BOOT/N|ID",
+                        help="but not for this receiver")
     # known: roost issued or runs this pane, so it can be there and have no
     # messages. maybe: it exists only when a saved message has it.
     parser.add_argument("--end", nargs=4, action="append", default=[], metavar=("known|maybe", "KIND", "VALUE", "TYPED"))
@@ -600,9 +721,14 @@ def main(argv, now=None, out=None, err=None):
     wanted = []
     for sure, kind, value, typed in args.end:
         if kind == "pane":
-            # A closed pane, by the directory of its record.
-            known = store.pane_id(store.records[value]) if value in store.records else None
-            kind, value, sure = ("id", known, "known") if known else ("label", typed, sure)
+            # A closed pane, or a live one with no ID, by the directory of its
+            # record. A live pane is never the label `%N`, which an earlier
+            # server's pane of that number can have.
+            if value in store.records:
+                kind, value = store.end(store.records[value])
+                sure = "known" if kind == "id" else sure
+            elif sure != "known":
+                kind, value = "label", typed
         end = End(kind, value)
         if sure != "known" and not any(end in message.ends for message in store.messages):
             print("roost thread: no such target '%s'" % one_line(typed), file=err)
@@ -611,8 +737,8 @@ def main(argv, now=None, out=None, err=None):
 
     messages = [m for m in store.messages if among(wanted, m.ends)]
     if args.session is not None:
+        before = sum(isinstance(m, OldPrompt) for m in messages)
         messages = [m for m in messages if args.session in m.sessions]
-        before = turns_before(store, wanted)
         if before:
             print("roost thread: %d turn%s from before roost kept prompts: no session is known, so not shown here"
                   % (before, "" if before == 1 else "s"), file=err)
@@ -623,7 +749,10 @@ def main(argv, now=None, out=None, err=None):
             " in session '%s'" % one_line(args.session) if args.session is not None else ""), file=err)
 
     if wanted:
-        entries = in_order(messages[-args.limit:])
+        messages = messages[-args.limit:]
+        if args.transcripts:
+            look_up(messages, now, args.minutes, args.no_transcript)
+        entries = in_order(messages)
         if args.json:
             dump(out, entries=[entry_json(store, entry) for entry in entries])
         else:
