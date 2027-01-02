@@ -749,8 +749,21 @@ Words after the time tell you what roost knows:
 |---|---|
 | `next reply` | The first reply after this prompt. Roost did not see the prompt start that turn, and a person can have typed in between |
 | `answer not known` | The prompt went into a running turn or an open dialog. Roost cannot tell which reply answers it |
-| `prompt not kept` | `@roost-save-messages` was `off` for the receiver |
+| `prompt not kept` | `@roost-save-messages` was `off` for the receiver, or the turn is from before roost kept prompts |
+| `from transcript` | The turn is from before roost kept prompts, and roost found this one in the agent's own transcript |
 | `interrupted`, `died` | The turn ended that way |
+
+Roost began to keep prompts when you first ran a version with `roost thread`. For
+an older turn it saved only the reply and who sent the prompt. When you open a
+thread, it looks for that prompt in the transcript of the Claude Code or Codex
+pane that got it, up to 90 days back. It shows a prompt only when the time of the
+send and the reply both match one place in the transcript. Nothing it finds is
+saved. It does not look when `@roost-save-messages` is `off` for the server or
+for that pane, or when no roost server is running to ask.
+
+The list counts these turns too, but never opens a transcript. It shows the last
+reply, or `no saved text`. `--session` leaves them out, because roost does not know
+which session they were in, and a note on stderr gives their number.
 
 Control characters are removed, so a message cannot drive your terminal.
 The command needs Python 3. Exit `2` means no such target. A pane with no
@@ -764,8 +777,10 @@ target it holds `entries`, oldest first:
 ```
 
 - `link` is `exact`, `next` (the `next reply` above) or `none`.
-- `text` is `null` and `source` is `none` when the prompt was not kept. `bytes`
-  is always the full length.
+- `source` is `saved`, `transcript` (the `from transcript` above) or `none`. With
+  `none`, `text` is `null`: the prompt was not kept.
+- `bytes` is the full length of the prompt. It is `null` for a turn from before
+  roost kept prompts whose text was not found.
 - `queued` is true for a prompt that went into a running turn or an open dialog.
 - A label or `human` is in `label`, and its `id` is `null`.
 - `outcome` is `interrupted`, `died` or `null`.

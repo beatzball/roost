@@ -25,7 +25,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - `roost thread` shows what your agents sent each other, prompts and replies,
   in order: one line per thread, or one thread with `roost thread NAME NAME`.
   `--session NAME` shows one session, and `--json` is for programs. It needs
-  Python 3. (#451)
+  Python 3. For turns from before this version, it looks for the prompt in the
+  Claude Code or Codex transcript, up to 90 days back, and marks it
+  `from transcript`. `@roost-save-messages off` turns that off. (#451)
 
 ### Changed
 

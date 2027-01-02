@@ -1,0 +1,9 @@
+{"timestamp":"2026-12-30T11:00:00.000Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-0000000000aa","cwd":"/tmp/example"}}
+{"timestamp":"2026-12-30T11:00:00.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-12-30T11:00:00.110Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>the harness wrote this</environment_context>"}]}}
+{"timestamp":"2026-12-30T11:00:00.200Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review the diff."}]}}
+{"timestamp":"2026-12-30T11:00:00.210Z","type":"event_msg","payload":{"type":"user_message","message":"Review the diff.","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-30T11:00:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"I read it now.","phase":"commentary"}}
+{"timestamp":"2026-12-30T11:00:09.000Z","type":"event_msg","payload":{"type":"agent_message","message":"No findings.","phase":"final_answer"}}
+{"timestamp":"2026-12-30T11:00:09.010Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"No findings."}]}}
+{"timestamp":"2026-12-30T11:00:09.020Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"No findings."}}

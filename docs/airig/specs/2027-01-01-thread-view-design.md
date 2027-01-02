@@ -213,14 +213,26 @@ prompt from the receiver's transcript when all of these are true:
 - The reply was saved before `<root>/messages-since`. The first `send`, `fanout`
   or `thread` of the new version writes that file, also when saving is off. With
   no such file, nothing is looked up. If `send` cannot write it, that send writes
-  no `sent_by` either, so its turn can never look like an old one.
+  no `sent_by` either, so its turn can never look like an old one. With no such
+  file, no turn can be told to be old, so none is shown.
 - The reply is at most 90 days old, and `@roost-save-messages` is not `off` for
-  the server or for the receiver.
+  the server or for the receiver. A closed pane has only the server's value. With
+  no server to ask, nothing is looked up.
 - The harness is Claude Code or Codex, and the transcript is at most 40 MB.
 - **The prompt fits:** exactly one user entry with text was written from 5 seconds
-  before to half a second after the `sent_by` file.
+  before to 10 seconds after the `sent_by` file, and it is at most half a second
+  after it. A person can submit at the same moment as a send, and the sent text
+  then comes into the transcript a little later. So a second prompt just after
+  the send means: not known. A prompt that waits for the running turn counts as
+  a second one, and is never the one shown. Claude Code writes no user entry for
+  it, but a `queue-operation` `enqueue` at the submit and a `queued_command`
+  attachment later. An attachment for a task notification does not count, and
+  every `enqueue` does. Codex says nothing at the submit: the prompt gets its user
+  entry when Codex uses it, which can be just after the reply. So for Codex the
+  10 seconds go on to 5 seconds after the reply file, when that is later.
 - **The reply fits:** exactly one assistant text in the same transcript equals the
-  saved reply and was written at most 2 seconds from the reply file.
+  saved reply and was written at most 2 seconds from the reply file. Only
+  newlines at the end do not count. It is below the prompt in the file.
 
 Both are needed. A record names only the pane's newest transcript. After `/clear`,
 a short reply such as `Done.` can be there too, after somebody's private prompt.
@@ -235,7 +247,17 @@ user entries here.
 It is marked `from transcript`. In every other case the entry says `prompt not
 kept`. Nothing found this way is saved.
 
-**Measured** on every such turn, 2027-01-01: 961 of 985 passed both checks.
+**Its place.** The prompt of turn N comes after the reply of turn N - 1 and just
+before its own, as a message with `after_turn` N - 1 does. Its `link` is `exact`:
+`sent_by` is filed under the turn that the prompt started.
+
+**The list** counts an old turn as a message and shows the last saved reply. With
+no saved text at all it says `no saved text`, because it did not look.
+
+**A pane from before stable IDs** is an end of its own. Its label is `%N`, and two
+servers' panes N are two ends.
+
+**Measured** on every such turn, 2027-01-02: 882 of 916 passed both checks.
 
 ## 8. The command
 
@@ -313,6 +335,7 @@ With no target:
   number. An ID never names two things, unless `roost forget` removed the record.
 - A reply answers one message, and a message has at most one reply.
 - `source` is `saved`, `transcript` or `none`. With `none`, `text` is null.
+- `bytes` is null for an old turn whose prompt was not found.
 - `link` is `exact`, `next` or `none`, as in section 6.
 - A label or `human` has `"id":null` and its text in `label`.
 

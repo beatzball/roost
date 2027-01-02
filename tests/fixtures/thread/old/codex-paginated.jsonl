@@ -1,0 +1,6 @@
+{"timestamp":"2026-12-30T11:00:00.000Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-0000000000aa","cwd":"/tmp/example","history_mode":"paginated"}}
+{"timestamp":"2026-12-30T11:00:00.110Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review the diff."}]}}
+{"timestamp":"2026-12-30T11:00:00.210Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"00000000-0000-4000-8000-0000000000aa","turn_id":"t1","item":{"type":"UserMessage","id":"i1","content":[{"type":"text","text":"Review the diff."}]}}}
+{"timestamp":"2026-12-30T11:00:00.300Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"00000000-0000-4000-8000-0000000000aa","turn_id":"t1","item":{"type":"HookPrompt","id":"i1","content":[{"type":"text","text":"a hook wrote this"}]}}}
+{"timestamp":"2026-12-30T11:00:09.000Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"00000000-0000-4000-8000-0000000000aa","turn_id":"t1","item":{"type":"AgentMessage","id":"i1","content":[{"type":"Text","text":"No findings."}]}}}
+{"timestamp":"2026-12-30T11:00:09.010Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"No findings."}]}}

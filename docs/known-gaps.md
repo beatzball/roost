@@ -20,6 +20,32 @@ saves no message for that attempt because it cannot confirm submission.
 Check the receiving pane before retrying. A second send can submit the
 same request twice.
 
+### Some old prompts stay `prompt not kept` (#451)
+
+For a turn from before roost kept prompts, `roost thread` shows a prompt only
+when the time of the send and the reply each match one row of the transcript.
+On 882 of 916 such turns both did (measured 2027-01-02). The others say
+`prompt not kept`, because a wrong one could be a private prompt. It cannot find:
+
+- a turn from before `/clear`, or from any conversation but the pane's last
+  one. A record names only the newest transcript.
+- a turn with no reply, or a prompt with a second one from 5 seconds before the
+  send to 10 seconds after it. One of them can be a person's. A prompt that
+  waited for the running turn counts as well. For Codex, a second prompt at any
+  time up to 5 seconds after the reply counts, because Codex does not say that
+  a prompt waits.
+- a turn whose reply is not the same text in the transcript, apart from newlines
+  at its end, or is there above the prompt
+- any harness but Claude Code and Codex, and a transcript of more than 40 MB
+- a turn of more than 90 days ago, or one whose transcript the harness deleted
+- anything while no roost server is running, because roost then cannot read
+  `@roost-save-messages`. For a pane that is closed, or on another server, only
+  the server's own value counts: that pane's `off` is gone with it.
+
+A pane that closed before roost gave panes stable IDs has only its number, such
+as `%5`. Each one has its own line in the list. After a server restart no target
+names it: open the thread by its other end, for example `roost thread human`.
+
 ### One Escape at the end of a turn (#388)
 
 A turn can end or a prompt can enter the queue after the last editor sample,
