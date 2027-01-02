@@ -3935,14 +3935,11 @@ JSON
     # A badge and even the harness option can outlive the agent. Ask the
     # foreground group itself before the paste, while it still owns the tty.
     send_message_prepare() {
-      local pid group command source_pane="" boot="${turn_dir%/*}"
+      local pid harness stamp evidence source_pane="" boot="${turn_dir%/*}"
       [ -n "$turn_dir" ] || return 1
-      pid="$(roost_target_tmux display-message -pt "$tgt" '#{pane_pid}')" || return 1
-      group="$(roost_agent_process_foreground "$pid")" || return 1
-      command="$(LC_ALL=C /bin/ps -o comm= -p "$group")" || return 1
-      roost_close_harness "" "${command##*/}" ""
-      [ -n "$ROOST_CLOSE_HARNESS" ] || return 1
-      roost_agent_process_stamp "$pid" "$ROOST_CLOSE_HARNESS" "$group" >/dev/null || return 1
+      evidence="$(roost_target_tmux display-message -pt "$tgt" '#{pane_pid}|#{@roost-harness}|#{@roost-agent-process}')" || return 1
+      IFS='|' read -r pid harness stamp <<< "$evidence"
+      roost_agent_process_receiver "$pid" "$harness" "$stamp" roost_target_tmux "$tgt" || return 1
       # Even a numeric address belongs to one server boot. Do not stamp
       # the same pane number on a replacement server after a restart.
       roost_pane_id_ensure t "$tgt" "" "${boot##*/}" || return 1

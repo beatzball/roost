@@ -86,6 +86,8 @@ roost_message_clean() {
   roost_message_minutes
   while IFS= read -r -d '' file; do
     m="${file%/*}"
+    # A root component named messages can also satisfy find's -path.
+    [ "${m##*/}" = messages ] || continue
     roost_record_is_record "${m%/*}" || continue
     name="${file##*/}"
     case "$name" in

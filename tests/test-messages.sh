@@ -22,7 +22,7 @@ dir="$ROOST_RECORD_ROOT/1-2/3"
 m="$dir/messages"
 # Use distinct bodies to catch two concurrent writers taking the same number.
 put() { roost_message_put "$dir" "$sock" human "" p-abc-def-1 api none 0 "$1" on; }
-mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 for i in {1..40}; do put "$i" & done
 wait
 python3 -I - "$m" <<'PYTEST'
@@ -42,6 +42,19 @@ big="$(printf '%0262145d' 1)"
 put "$big"
 assert_eq "$(sed '/^$/q' "$m/000102" | tail -3)" $'bytes 262145\ntruncated 1' "original byte count"
 assert_eq "$(tail -1 "$m/000102" | wc -c | tr -d ' ')" 262144 "byte cap"
+# A component of the configured root can have the same name as the
+# prompt directory. A reply in that tree must survive prompt cleanup.
+(
+  ROOST_RECORD_ROOT="$work/messages/records"
+  nested="$ROOST_RECORD_ROOT/3-4/5"
+  roost_message_put "$nested" "$sock" human "" p-abc-def-1 api none 0 old on || exit 1
+  printf 'still a reply' > "$nested/replies/000001"
+  touch -t 200001010000 "$nested/replies/000001" "$nested/messages/000001"
+  roost_message_clean
+  [ "$(cat "$nested/replies/000001")" = 'still a reply' ] &&
+    grep -q '^expired 1$' "$nested/messages/000001"
+)
+assert_true $? "messages in the root path leaves replies intact"
 roost_message_mark_turn "$dir" 102
 touch -t 200001010000 "$m"/[0-9]* "$m/.tmp.old" "$dir/replies"
 put fresh
@@ -61,7 +74,7 @@ roost_message_clean
 assert_eq "$(tail -1 "$m/000104")" next "hourly throttle"
 for days in unset 200 1; do
   if [ "$days" != unset ]; then export ROOST_RECORD_DAYS="$days"; fi
-  touch -t "$(date -v-35d +%Y%m%d%H%M 2>/dev/null || date -d "35 days ago" +%Y%m%d%H%M)" "$m/000104"
+  touch -t "$(date -d "35 days ago" +%Y%m%d%H%M 2>/dev/null || date -v-35d +%Y%m%d%H%M)" "$m/000104"
   rm -f "$ROOST_RECORD_ROOT/messages-swept"
   roost_message_clean
   expected=next
@@ -82,12 +95,21 @@ hook="$HERE/scripts/roost-agent-state"
 cat > "$work/agent.c" <<'C'
 #include <unistd.h>
 #include <sys/wait.h>
+#include <string.h>
 int main(int argc, char **argv) {
     if (fork() == 0) {
         execv(argv[1], argv + 1);
         _exit(1);
     }
-    return wait(NULL) < 0;
+    if (wait(NULL) < 0) return 1;
+    // The shim survives its child and still accepts input.
+    if (strstr(argv[0], "/node")) {
+        char byte;
+        write(1, "RETURNED\n", 9);
+        while (read(0, &byte, 1) == 1)
+            if (byte == '\n') write(1, "OK\n", 3);
+    }
+    return 0;
 }
 C
 cc -o "$work/claude" "$work/agent.c" || exit 1
@@ -141,6 +163,71 @@ T set -pt "$stuck" @roost-session test
 token="$(R send --agent-token "$stuck")" || exit 1
 send_rc 8 --agent-only "$token" "$stuck" uncertain
 count_messages "$ROOST_RECORD_ROOT/$boot/${stuck#%}" 0 "unknown delivery saves nothing"
+# The shim leads the group, while the harness runs as a child before
+# the first hook. Let that child exit without changing any pane options.
+cp "$work/claude" "$work/node"
+# Use an executable agent as the launcher's direct child. Its worker
+# writes the agent PID so the stamp comes from the same terminal group.
+cat > "$work/child.c" <<'C'
+#include <unistd.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+    FILE *pid = fopen(argv[1], "w");
+    if (!pid) return 1;
+    fprintf(pid, "%d\n", getpid());
+    fclose(pid);
+    char line[128];
+    while (fgets(line, sizeof line, stdin)) {
+        puts("accepted");
+        fflush(stdout);
+        if (line[0] == 'f') break;
+    }
+    return 0;
+}
+C
+mkdir "$work/child"
+cc -o "$work/child/claude" "$work/child.c" || exit 1
+launch="$(T new-window -dP -F '#{pane_id}' "exec $work/node $work/child/claude $work/agent-pid")"
+launch_dir="$ROOST_RECORD_ROOT/$boot/${launch#%}"
+for i in {1..100}; do [ ! -s "$work/agent-pid" ] || break; sleep 0.05; done
+owner="$(T display -pt "$launch" '#{pane_pid}')"
+agent="$(cat "$work/agent-pid")"
+stamp="$(roost_agent_process_stamp "$owner" claude "$agent")" || exit 1
+send_rc 0 "$launch" initial
+count_messages "$launch_dir" 1 "first send sees an agent under a launcher"
+T set -pt "$launch" @roost-agent-process "$stamp"
+T set -pt "$launch" @roost-harness claude
+T set -pt "$launch" @agent_state working
+send_rc 0 "$launch" finish
+count_messages "$launch_dir" 2 "later send sees the stamped child"
+for i in {1..100}; do
+  T capture-pane -pt "$launch" | grep -q RETURNED && break
+  sleep 0.05
+done
+T capture-pane -pt "$launch" | grep -q RETURNED
+assert_true $? "the agent has exited and its launcher remains"
+send_rc 0 "$launch" stale
+count_messages "$launch_dir" 2 "stale stamp and badge cannot authorize storage"
+
+# Stand in only for the process table and the server's format read. An
+# authoritative negative never asks tmux, even with a convincing title.
+(
+  server_title() { echo claude; }
+  roost_agent_process_receiver "$owner" claude "$stamp" server_title "$launch"
+)
+assert_eq "$?" 1 "successful ps rules out a stale title"
+(
+  roost_agent_process_table() { return 1; }
+  server_title() { echo claude; }
+  roost_agent_process_receiver "$owner" claude "$stamp" server_title "$launch"
+)
+assert_true $? "denied ps falls back to server command"
+(
+  roost_agent_process_table() { return 1; }
+  server_title() { echo sh; }
+  roost_agent_process_receiver "$owner" claude "$stamp" server_title "$launch"
+)
+assert_eq "$?" 1 "denied ps still refuses an ordinary shell"
 T set -pt "$a" @agent_state working
 T set -pt "$a" @roost-harness claude
 send_rc 0 "$a" plain
