@@ -22,7 +22,8 @@ LARGEST = 40 * 1024 * 1024
 BEFORE, AFTER = 5.0, 0.5
 # But no second prompt may come this soon after the send. A person can submit
 # at the same moment, and then the sent text gets into the transcript a little
-# later: the one prompt close to the send is the person's.
+# later, or waits behind the person's: the one user row close to the send is
+# the person's.
 ALONE = 10.0
 # The Stop hook saves the reply just after the harness wrote it.
 NEAR = 2.0
@@ -55,15 +56,38 @@ def joined(parts):
                      and part.get("type") in ("text", "Text") and isinstance(part.get("text"), str))
 
 
+def waits(row):
+    """Is this a Claude Code row of a prompt that waits for the running turn?
+
+    Such a prompt has no user row. It has an `enqueue` when it is submitted,
+    and an attachment when it gets into the turn, at the next tool boundary.
+    The end of a background task takes the same way, and is no prompt. An
+    `enqueue` that does not say what it is counts as one.
+    """
+    if row.get("type") == "queue-operation":
+        content = row.get("content")
+        return row.get("operation") == "enqueue" and not (
+            isinstance(content, str) and content.startswith("<task-notification"))
+    attached = row.get("attachment")
+    return (row.get("type") == "attachment" and isinstance(attached, dict)
+            and attached.get("type") == "queued_command" and attached.get("commandMode") != "task-notification")
+
+
 def claude(row):
     """("user" or "assistant", text) of a Claude Code row, or None.
 
+    ("waiting", "") is a prompt that waits. Its text is never an answer here,
+    because roost filed a sender only for a prompt that started a turn.
     scripts/lib/roost-interrupt.py has the same kinds of rows, and there it is
     about which of them end a turn.
     """
+    if row.get("isSidechain"):
+        return None
+    if waits(row):
+        return "waiting", ""
     kind = row.get("type")
     message = row.get("message")
-    if kind not in ("user", "assistant") or not isinstance(message, dict) or row.get("isSidechain"):
+    if kind not in ("user", "assistant") or not isinstance(message, dict):
         return None
     content = message.get("content")
     text = content if isinstance(content, str) else joined(content)
@@ -105,7 +129,7 @@ def codex(row):
 
 # For each harness: how to read a row, and words of which a useful line has at
 # least one. Most of a transcript is tool output, and parsing it costs the most.
-HARNESSES = {"claude": (claude, (b'"user"', b'"assistant"')),
+HARNESSES = {"claude": (claude, (b'"user"', b'"assistant"', b'"queue-operation"', b'"queued_command"')),
              "codex": (codex, (b'_message"', b'"item_completed"'))}
 
 
@@ -133,7 +157,7 @@ def entries(path, harness):
             if not isinstance(row, dict):
                 continue
             found, at = reads(row), seconds(row.get("timestamp"))
-            if found and at is not None and found[1].strip():
+            if found and at is not None and (found[1].strip() or found[0] == "waiting"):
                 yield found[0], at, found[1]
 
 
@@ -142,7 +166,8 @@ def find_prompts(path, harness, turns):
     if harness not in HARNESSES:
         return [None for _ in turns]
     # For each turn, (place in the file, time, text) of the prompts near the
-    # send, and the places of the replies that fit.
+    # send, with None as the text of one that waits, and the places of the
+    # replies that fit.
     prompts = [[] for _ in turns]
     replies = [[] for _ in turns]
     # The hook's shell drops the newlines at the end of a reply. Any other
@@ -152,9 +177,9 @@ def find_prompts(path, harness, turns):
         for place, (kind, at, text) in enumerate(entries(path, harness)):
             trimmed = text.rstrip("\n") if kind == "assistant" else None
             for i, turn in enumerate(turns):
-                if kind == "user":
+                if kind != "assistant":
                     if turn.sent - BEFORE <= at <= turn.sent + ALONE:
-                        prompts[i].append((place, at, text))
+                        prompts[i].append((place, at, text if kind == "user" else None))
                 elif trimmed == wanted[i] and abs(at - turn.replied) <= NEAR:
                     replies[i].append(place)
     except OSError:

@@ -936,6 +936,57 @@ class Transcripts(unittest.TestCase):
         log = self.write(("user", "12:00:10.701", "private"), ("assistant", "12:01:00.000", "answer"))
         self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", log))
 
+    def waiting(self, sent, *rows):
+        """What is found for a send at 12:00:10.2, with these rows after the
+        prompt at 12:00:10.1 and before the reply at 12:01:00."""
+        row = {"type": "user", "timestamp": "2026-12-30T12:00:10.100Z", "message": {"content": sent}}
+        last = {"type": "assistant", "timestamp": "2026-12-30T12:01:00.000Z", "message": {"content": "answer"}}
+        self.log.write_text("".join(json.dumps(r) + "\n" for r in (row,) + rows + (last,)))
+        return self.find("12:00:10.200", "12:01:00.000", "answer", self.log)
+
+    @staticmethod
+    def enqueue(at, operation="enqueue", **content):
+        return dict({"type": "queue-operation", "operation": operation, "timestamp": "2026-12-30T%sZ" % at}, **content)
+
+    @staticmethod
+    def attached(at, mode="prompt", **more):
+        return dict({"type": "attachment", "timestamp": "2026-12-30T%sZ" % at, "attachment": {
+            "type": "queued_command", "prompt": "waited", "commandMode": mode}}, **more)
+
+    def test_a_prompt_that_waited_behind_a_persons_prompt(self):
+        # The person's prompt started the turn, and the sent one waited. It
+        # got into the turn at the next tool boundary, and never has a user row.
+        tool = {"type": "assistant", "timestamp": "2026-12-30T12:00:10.150Z", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "sleep 30"}}]}}
+        self.assertIsNone(self.waiting("private", tool, self.enqueue("12:00:10.180", content="sent"),
+                                       self.attached("12:00:40.000")))
+
+    def test_either_row_of_a_waiting_prompt_is_a_second_one(self):
+        for row in (self.enqueue("12:00:10.300", content="sent"), self.attached("12:00:15.000"),
+                    self.enqueue("12:00:20.200", content="sent"), self.attached("12:00:20.200"),
+                    # These cannot say what they are.
+                    self.enqueue("12:00:10.300"), self.enqueue("12:00:10.300", content=""),
+                    self.enqueue("12:00:10.300", content=None)):
+            self.assertIsNone(self.waiting("private", row), row)
+        # Alone near the send, it is not the prompt: that one is a user row.
+        for row in (self.enqueue("12:00:10.100", content="waited"), self.attached("12:00:10.100")):
+            self.log.write_text(json.dumps(row) + "\n" + json.dumps({"type": "assistant", "message": {
+                "content": "answer"}, "timestamp": "2026-12-30T12:01:00.000Z"}) + "\n")
+            self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", self.log), row)
+
+    def test_a_waiting_row_that_is_no_second_prompt(self):
+        note = "<task-notification>\n<task-id>x</task-id>\n</task-notification>"
+        for rows in ([self.enqueue("12:00:10.300", content=note), self.attached("12:00:10.400", "task-notification")],
+                     # The queue gives a prompt back, or drops it.
+                     [self.enqueue("12:00:10.300", operation=word) for word in ("dequeue", "remove", "popAll")],
+                     [self.attached("12:00:10.400", isSidechain=True)],
+                     # Another attachment, which has one of the words, and damage.
+                     [dict(self.attached("12:00:10.400"), attachment={"type": "reminder", "role": "user"}),
+                      dict(self.attached("12:00:10.400"), attachment=["queued_command"])],
+                     # It waited, but not near the send.
+                     [self.enqueue("12:00:20.201", content="later"), self.attached("12:00:40.000")]):
+            self.assertEqual(self.waiting("sent", *rows), "sent", rows)
+
     def test_a_reply_above_the_prompt_is_no_match(self):
         # A short turn: the answer to the prompt before this one is near too.
         ask, answer = ("user", "12:00:10.000", "ask"), ("assistant", "12:00:10.000", "Done.")
