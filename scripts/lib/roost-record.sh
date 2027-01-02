@@ -683,6 +683,8 @@ roost_record_sweep() {
   local f pane bootdir boot n
   [ -n "${ROOST_RECORD_ROOT:-}" ] && [ -d "$ROOST_RECORD_ROOT" ] || return 0
   roost_record_days
+  . "${BASH_SOURCE[0]%/*}/roost-message.sh"
+  roost_message_minutes
   while IFS= read -r f; do
     pane="${f%/replies}"
     bootdir="${pane%/*}"
@@ -690,6 +692,9 @@ roost_record_sweep() {
     n="${pane##*/}"
     case "$n" in ''|*[!0-9]*) continue ;; esac
     roost_record_is_record "$pane" || continue
+    # A queued prompt can be newer than the last reply. A tombstone's
+    # rename also changes its mtime, so check its header before keeping it.
+    if [ -d "$pane/messages" ] && roost_message_fresh "$pane/messages"; then continue; fi
     roost_record__socket "$pane" || true
     # Only a record known to be gone. A live one is kept however old; one that
     # cannot be checked is kept too, and `roost forget --gone` names it.
