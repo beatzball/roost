@@ -231,7 +231,7 @@ user entries here.
 It is marked `from transcript`. In every other case the entry says `prompt not
 kept`. Nothing found this way is saved.
 
-**Measured** on every such turn, 2027-01-01: 961 of 984 passed both checks.
+**Measured** on every such turn, 2027-01-01: 961 of 985 passed both checks.
 
 ## 8. The command
 
