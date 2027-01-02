@@ -53,6 +53,8 @@
 #   roost forget TGT | --gone | --all
 #                            delete received messages and replies across restores. A name or stable ID also works after close. Messages sent to others stay in their records
 #                            --gone deletes records for closed panes and stopped servers. --all clears every record, the event log and fan-outs. Records live in ${XDG_STATE_HOME:-~/.local/state}/roost/panes (ROOST_RECORD_DIR overrides; set it to "" to keep none), and a closed pane's replies expire after 30 days (ROOST_RECORD_DAYS) once its messages expire too
+#   roost thread [--session NAME] [--limit N] [--json] [TGT [TGT2]]
+#                            read what panes sent each other, prompts and replies, in order. With no TGT, one line per thread, newest first. With one, every thread of that pane. With two, the thread between them. TGT is a pane's name or ID, %N, `human`, or a label that `send --from` gave. --session NAME keeps the messages with either end in that session when they were sent. --limit N shows the newest N messages (default 50), each with its reply; the list always counts all. `next reply` marks a reply that roost cannot prove, and `answer not known` a prompt sent into a running turn. --json prints one JSON document and keeps control characters, which the other form removes. Needs Python 3. Exit 2 no such target, 1 no Python or no records
 #   roost events [--since CURSOR] [--follow] [--pane ID]
 #                            print this server's state changes, one JSON line each with a cursor; --since resumes after one, --follow keeps printing until the server stops. Exit 3: the cursor was rotated away — re-read `status --json` and start again. ROOST_EVENTS="" turns the log off; see the Driving a Fleet docs page
 #   roost screen [--json] TGT [N]  print what is ON that pane's screen — its last N non-blank lines (default 40), chrome included
@@ -7014,6 +7016,116 @@ EOF
         echo "roost forget: removed $(plural "$removed" record). Outgoing messages stay in the other panes' records."
         ;;
     esac
+    ;;
+  thread)
+    # `roost thread` (#451, docs/airig/specs/2027-01-01-thread-view-design.md
+    # §8): the prompts that `send` and `fanout` kept, and the replies to them.
+    # This arm turns each target into an end of a thread, and
+    # scripts/roost-thread.py does the reading: thousands of small files cost
+    # bash a fork or two each.
+    usage_thread="usage: roost thread [--session NAME] [--limit N] [--json] [TGT [TGT2]]"
+    shift
+    . "$ROOST_HOME/scripts/lib/roost-record.sh"
+    . "$ROOST_HOME/scripts/lib/roost-message.sh"
+    roost_record_root
+    roost_message_minutes
+    thread_args=(--minutes "$ROOST_MESSAGE_MINUTES") thread_raw=() thread_targets=0
+    thread_bad() { echo "$usage_thread" >&2; exit 2; }
+
+    # thread_end RAW -> THREAD_END, the four words the reader takes for one
+    # end: known or maybe, the kind, the value, and RAW for its messages. 1,
+    # with the reason printed, when RAW cannot be told from another pane.
+    #
+    # NOT resolve_was for a name or an ID: that answers "where do I type", so
+    # it refuses a closed pane. Here a closed pane is as good as a live one,
+    # because its messages are on disk and a name is never used again.
+    #
+    # `maybe` is the last resort. Only the saved messages know which labels
+    # exist, so the reader decides, and a typo of any kind ends there too.
+    thread_end() {
+      local raw="$1" id rc=0
+      THREAD_END=(maybe label "$raw" "$raw")
+      case "$raw" in
+        human) THREAD_END=(known label human human); return 0 ;;
+        was:%[0-9]*) ;;
+        %[0-9]*) case "${raw#%}" in *[!0-9]*) return 0 ;; esac ;;
+        *)
+          # A name wins over a label with the same text (§8).
+          if ! roost_pane_id_target "$raw" || ! roost_pane_id_parse "$raw"; then return 0; fi
+          id="$ROOST_PANE_ID"
+          THREAD_END=(maybe id "$id" "$raw")
+          # A name resolves only through the registry. An ID can be one that
+          # merely has a correct check digit, so look for proof of issue.
+          if [ -n "$ROOST_PANE_NAME_INPUT" ]; then THREAD_END[0]=known; return 0; fi
+          if roost_pane_id__state_root && [ -f "$ROOST_PANE_ID_STATE_ROOT/roost/pane-ids/${id:2:2}/$id" ]; then
+            THREAD_END[0]=known
+            return 0
+          fi
+          # An ID two panes claim (exit 2) is there as well: nothing is typed.
+          roost_pane_id_find t "$id" || rc=$?
+          [ "$rc" = 1 ] || THREAD_END[0]=known
+          return 0 ;;
+      esac
+      resolve_was thread "$raw" || return 1
+      record_for "$RW_TARGET" "$RW_TARGET" || return 0
+      if [ "$RF_LIVE" = 0 ]; then
+        # A closed pane: its record of this server's boot says who it was.
+        THREAD_END=(maybe pane "${RF_DIR#"$ROOST_RECORD_ROOT"/}" "$raw")
+        return 0
+      fi
+      id="$(t show-options -pqv -t "$RF_PANE" @roost-id 2>/dev/null || true)"
+      # A live pane with no ID never got a message: `send` gives it one first.
+      # It must not fall back to the label `%N`, which an earlier server's
+      # pane of that number can have.
+      THREAD_END=(known id "${id:-none}" "$raw")
+    }
+
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --json) thread_args+=(--json) ;;
+        --session)
+          [ -n "${2:-}" ] || thread_bad
+          # One word, so that a session called `-x` is not read as a flag.
+          thread_args+=("--session=$2"); shift ;;
+        --limit)
+          case "${2:-}" in ''|0*|*[!0-9]*|??????????*) thread_bad ;; esac
+          thread_args+=(--limit "$2"); shift ;;
+        -*) thread_bad ;;
+        *)
+          [ "$thread_targets" -lt 2 ] || thread_bad
+          # An empty word is an unset variable in a script. Without this line
+          # it would be a pane that nobody named.
+          [ -n "$1" ] || { echo "roost thread: no such target ''" >&2; exit 2; }
+          thread_raw[thread_targets]="$1"
+          thread_targets=$((thread_targets + 1)) ;;
+      esac
+      shift
+    done
+    if [ -z "$ROOST_RECORD_ROOT" ]; then
+      echo "roost thread: no record directory — ROOST_RECORD_DIR is not an absolute path, or HOME is unset." >&2
+      exit 1
+    fi
+    # Run it, rather than look for it: macOS ships a python3 that only offers
+    # to install the developer tools.
+    if ! python3 -I -c '' >/dev/null 2>&1; then
+      echo "roost thread: needs Python 3, and python3 did not run" >&2
+      exit 1
+    fi
+    # The first `send`, `fanout` or `thread` of this version sets the cutoff.
+    roost_message_since 2>/dev/null || true
+    if roost_pane_name__root; then thread_args+=("--names=$ROOST_PANE_NAME_ROOT"); fi
+    thread_i=0
+    while [ "$thread_i" -lt "$thread_targets" ]; do
+      thread_end "${thread_raw[thread_i]}" || exit 2
+      thread_args+=(--end "${THREAD_END[@]}")
+      thread_i=$((thread_i + 1))
+    done
+    thread_rc=0
+    python3 -I "$ROOST_HOME/scripts/roost-thread.py" "$ROOST_RECORD_ROOT" "${thread_args[@]}" || thread_rc=$?
+    # After the answer, which hides what is too old by itself, so that a
+    # person never waits for the cleanup.
+    roost_message_clean 2>/dev/null || true
+    exit "$thread_rc"
     ;;
   events)
     # The event log (#98): every state change the hook recorded, one JSON line

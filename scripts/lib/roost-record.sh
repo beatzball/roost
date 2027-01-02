@@ -27,8 +27,25 @@
 #                       Written by `send` through roost_record_put_turn_field,
 #                       and BEFORE the turn file: the label is known when the
 #                       turn begins, the reply only when it ends
+#     replies/000001.message  the number of the message that started that
+#                       turn (#451), written by `send` beside `.sent_by`. Like
+#                       it, a turn that ends with no reply loses it
+#     messages/000001   one prompt that `send` or `fanout` submitted to this
+#                       pane (#451): header lines, a blank line, the text. Its
+#                       numbers are its own, not the turns'.
+#                       scripts/lib/roost-message.sh writes them
+#     messages/000001.turn  empty: this message had a turn number once, also
+#                       when the side file above is gone
 #     answers           one line per dialog answered with `roost answer`
 #                       (#142), appended by roost_record_put_answer
+#
+# and two files beside the boot directories, for the messages of all panes:
+#
+#   <root>/messages-since  when this root first saw a roost that keeps prompts,
+#                       in epoch seconds. Written once: an older turn has no
+#                       message, a later one without a message lost it
+#   <root>/messages-swept  empty: its time is that of the last cleanup of
+#                       expired messages, which runs at most once an hour
 #
 # The server's boot key is in the path because tmux restarts pane ids at %0 on
 # every server start (measured on tmux 3.3a, 3.4 and 3.6): keyed by socket and
@@ -667,7 +684,9 @@ roost_record_prune() {
 }
 
 # roost_record_sweep — remove every pane record that is not live and whose
-# replies/ has not changed in ROOST_RECORD_DAYS days.
+# replies/ has not changed in ROOST_RECORD_DAYS days, unless it holds a fresh
+# message: one that is not expired keeps the whole record, replies and all, so
+# that a thread does not lose its answers before its questions (#451).
 #
 # Run only when a NEW pane record is created — once per pane, never once per
 # turn — so the find(1) fork is not on every Stop. replies/ is what is dated,

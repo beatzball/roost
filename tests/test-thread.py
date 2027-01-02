@@ -12,7 +12,9 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 # Loading the reader as a module must not leave a cache beside the scripts.
@@ -343,6 +345,72 @@ class Sessions(Case):
         self.assertEqual(self.texts(args=["--session", "api"]), ["from", "reply", "to"])
         self.assertEqual(self.document("--session", "api")["threads"][0]["messages"], 2)
         self.assertEqual(self.document("--session", "ap")["threads"], [])
+
+
+    def test_turns_from_before_are_counted_on_stderr(self):
+        self.message(self.record(), 1, 0)
+        named = self.record(ONE + "/8", OTHER)
+        nameless = self.record(ONE + "/9", None)
+        for d in (named, nameless):
+            self.reply(d, 1, 10, sent_by="pane:" + LEAD)
+            self.reply(d, 2, 20, sent_by="pane:" + LEAD, message=4)
+            self.reply(d, 3, 30)
+            self.reply(d, 4, 500, sent_by="pane:" + LEAD)
+        self.document("--session", "api")
+        self.assertEqual(self.err, "", "with no cutoff, no turn is from before")
+        (self.root / "messages-since").write_text("%d\n" % (T + 100))
+        self.document("--session", "api")
+        self.assertIn(" 2 turns from before", self.err)
+        self.entries(OTHER, LEAD, args=["--session", "api"])
+        self.assertIn(" 1 turn from before", self.err)
+        self.document()
+        self.assertEqual(self.err, "", "only a channel leaves them out")
+
+
+class Printed(Case):
+    """The form for a person. tests/test-thread.sh has the rest of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(time.tzset)
+        utc = mock.patch.dict(os.environ, TZ="UTC")
+        utc.start()
+        self.addCleanup(utc.stop)
+        time.tzset()
+
+    def printed(self, *args, **kw):
+        self.assertEqual(self.run_reader(*args, **kw), 0, self.err)
+        return self.out.decode("utf-8")
+
+    def test_a_thread(self):
+        self.fixture()
+
+        def at(seconds):
+            return time.strftime("%H:%M", time.gmtime(T + seconds))
+
+        text = self.printed("--end", "known", "id", LEAD, "x", "--end", "known", "id", WORK, "x",
+                            "--limit", "3", now=T + 300)
+        self.assertEqual(text.splitlines()[:7], [
+            "swift-otter \u2192 brave-heron   " + at(100), "  Run the tests.", "  All of them.",
+            "swift-otter \u2192 brave-heron   " + at(110) + "   answer not known", "  Also check the docs.",
+            "brave-heron   " + at(200) + "   turn 2", "  All 12 tests pass."])
+
+    def test_another_day_shows_its_date(self):
+        self.message(self.record(), 1, 0)
+        head = self.printed("--end", "known", "id", WORK, "x", now=T + 3 * 86400).splitlines()[0]
+        self.assertTrue(head.endswith(time.strftime("   %Y-%m-%d %H:%M", time.gmtime(T))), head)
+
+    def test_an_ended_turn_and_a_cut_prompt(self):
+        d = self.record()
+        self.message(d, 1, 0, turn=True, extra="truncated 1\n", size=300000)
+        self.reply(d, 1, 5, "", message=1, outcome="interrupted")
+        self.message(d, 2, 10, after=1, turn=True)
+        self.reply(d, 2, 15, "half an answer", message=2, outcome="died")
+        lines = self.printed("--end", "known", "id", WORK, "x").splitlines()
+        self.assertTrue(lines[0].endswith("   cut: 300000 bytes were sent"), lines[0])
+        self.assertTrue(lines[2].endswith("   turn 1   interrupted"), lines[2])
+        self.assertTrue(lines[5].endswith("   turn 2   died"), lines[5])
+        self.assertEqual(lines[6], "  half an answer")
 
 
 class Order(Case):

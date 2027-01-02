@@ -342,6 +342,7 @@ roost_ext_core_commands() {
     fanout \
     do \
     forget \
+    thread \
     events \
     wait-done wait \
     close \

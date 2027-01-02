@@ -5,7 +5,7 @@ Joins the prompts that `roost send` and `roost fanout` saved with the replies
 that the Stop hook saved, into threads. bin/roost runs it, after it has turned
 each target into an end. docs/airig/specs/2027-01-01-thread-view-design.md is
 the contract: section 6 for which reply belongs to which message, section 9
-for the JSON.
+for the JSON. Section 8 has the form for a person.
 
 Python, and not bash like the writers in scripts/lib/roost-message.sh, because
 the answer is in thousands of small files and bash forks too much to read them.
@@ -29,6 +29,9 @@ STABLE_ID = re.compile(r"p-[0-9a-hjkmnp-tv-z]{3}-[0-9a-hjkmnp-tv-z]{3}-[0-9a-hjk
 PANE_NUMBER = re.compile(r"%[0-9]+\Z")
 NAME = re.compile(r"[a-z]{3,10}(-[a-z]{3,10}){1,2}\Z")
 WORD = re.compile(r"[a-z_]+\Z")
+# What text from another pane may not bring to a terminal: C0 but newline and
+# tab, DEL, C1, and the characters that turn the writing direction around.
+UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 # A header is short, so the list never reads a long prompt to learn who sent
 # it. This many bytes hold every header that roost writes.
 HEAD = 4096
@@ -46,22 +49,30 @@ def read(path, size=-1):
     """(bytes, seconds of the last change) of a plain file, or None.
 
     O_NONBLOCK because opening a FIFO would wait for ever, and O_NOFOLLOW
-    because roost writes no links here.
+    because roost writes no links here. Without a file object around it: the
+    list does this tens of thousands of times, and one costs as much again.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except OSError:
         return None
-    info = os.fstat(fd)
-    # Checked before fdopen, which refuses a directory and leaves fd open.
-    if not stat.S_ISREG(info.st_mode):
-        os.close(fd)
-        return None
-    with os.fdopen(fd, "rb") as f:
-        try:
-            return f.read(size), int(info.st_mtime)
-        except OSError:
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             return None
+        left = info.st_size if size < 0 else min(size, info.st_size)
+        data = b""
+        while left > 0:
+            part = os.read(fd, left)
+            if not part:
+                break
+            data += part
+            left -= len(part)
+        return data, int(info.st_mtime)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def first_line(path):
@@ -296,6 +307,7 @@ class Store:
         self.root = root
         self.names = names
         self.nicks = {}
+        self.ids = {}
         self.records = {}
         for boot in listing(root):
             if not BOOT.match(boot):
@@ -309,7 +321,7 @@ class Store:
         for record in self.records.values():
             shown = [m for m in record.messages if not m.expired]
             for message in shown:
-                message.ends = (self.sender(message), End("id", message.to))
+                message.ends = (self.sender(message.sender, message.record), End("id", message.to))
                 message.reply = find_reply(message)
             self.messages += shown
             put_in_order(shown)
@@ -321,13 +333,15 @@ class Store:
         Then the messages it received say who it is, as `roost forget` reads
         them too.
         """
-        known = first_line(record.path + "/roost_id")
-        if STABLE_ID.match(known):
-            return known
-        return record.messages[-1].to if record.messages else None
+        if record.id not in self.ids:
+            known = first_line(record.path + "/roost_id")
+            if not STABLE_ID.match(known):
+                known = record.messages[-1].to if record.messages else None
+            self.ids[record.id] = known
+        return self.ids[record.id]
 
-    def sender(self, message):
-        claim = message.sender
+    def sender(self, claim, receiver):
+        """The end that a `from` line or a `sent_by` file names."""
         if claim.startswith("pane:"):
             pane = claim[len("pane:"):]
             if STABLE_ID.match(pane):
@@ -335,7 +349,7 @@ class Store:
             if PANE_NUMBER.match(pane):
                 # tmux counts panes from %0 again on every server, so this
                 # number means a pane of the receiver's own server only.
-                record = self.records.get("%s/%d" % (message.record.boot, int(pane[1:])))
+                record = self.records.get("%s/%d" % (receiver.boot, int(pane[1:])))
                 known = self.pane_id(record) if record else None
                 return End("id", known) if known else End("label", pane)
         return End("label", claim)
@@ -431,6 +445,107 @@ def dump(out, **document):
     out.write(line.encode("ascii") + b"\n")
 
 
+# --- for a person (spec, section 8) -------------------------------------------
+
+def one_line(text):
+    return " ".join(UNSAFE.sub("", text).split())
+
+
+def called(store, end):
+    return one_line(store.nick(end) or end.value)
+
+
+def clock(at, now):
+    """The time of day, with the date when it was not today."""
+    then, today = time.localtime(at), time.localtime(now)
+    return time.strftime("%H:%M" if then[:3] == today[:3] else "%Y-%m-%d %H:%M", then)
+
+
+def age(seconds):
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if seconds >= size:
+            return "%d%s" % (seconds // size, unit)
+    return "%ds" % max(seconds, 0)
+
+
+def entry_lines(store, entry, now):
+    """A heading, then the text two spaces in.
+
+    What roost says about an entry is in the heading, and no line of text can
+    look like one: text is always indented.
+    """
+    if isinstance(entry, Message):
+        text = entry.text()
+        head = [" \u2192 ".join(called(store, end) for end in entry.ends), clock(entry.at, now)]
+        if text is None:
+            head.append("prompt not kept")
+        elif entry.truncated:
+            head.append("cut: %d bytes were sent" % entry.size)
+        if entry.queued and not entry.reply:
+            head.append("answer not known")
+    else:
+        text = entry.text()
+        head = [called(store, entry.message.ends[1]), clock(entry.at, now), "turn %d" % entry.turn]
+        if entry.link == "next":
+            head.append("next reply")
+        if entry.outcome():
+            head.append(entry.outcome())
+    yield "   ".join(head)
+    body = UNSAFE.sub("", text or "").rstrip()
+    for line in body.split("\n") if body else ():
+        yield ("  " + line).rstrip()
+
+
+def list_lines(store, found, now):
+    rows = []
+    for ends, entries in found:
+        thread = thread_json(store, ends, entries)
+        text = one_line(thread["last_text"] or "prompt not kept")
+        rows.append((" \u2194 ".join(called(store, end) for end in ends),
+                     "%d message%s" % (thread["messages"], "" if thread["messages"] == 1 else "s"),
+                     age(int(now) - thread["last_at"]), text if len(text) <= 60 else text[:59] + "\u2026"))
+    widths = [max(len(row[i]) for row in rows) for i in range(3)] if rows else []
+    for row in rows:
+        yield "   ".join([cell.ljust(width) for cell, width in zip(row, widths)] + [row[3]]).rstrip()
+
+
+def show(out, lines):
+    """UTF-8 whatever the locale says, because the text is."""
+    for line in lines:
+        out.write(line.encode("utf-8", "replace") + b"\n")
+
+
+def turns_before(store, wanted):
+    """How many turns are from before roost kept prompts.
+
+    They have a sender and no message, and nothing says which session they
+    were in. A turn saved since then can look the same, when its message could
+    not be written, so the time of its reply decides.
+    """
+    since = number(first_line(store.root + "/messages-since"))
+    if since is None:
+        return 0
+    count = 0
+    for record in store.records.values():
+        names = frozenset(listing(record.path + "/replies"))
+        for name in names:
+            turn, _, field = name.partition(".")
+            if field != "sent_by" or slot(turn) is None or turn not in names or turn + ".message" in names:
+                continue
+            reply = "%s/replies/%s" % (record.path, turn)
+            try:
+                if os.stat(reply).st_mtime >= since:
+                    continue
+            except OSError:
+                continue
+            if wanted:
+                ends = [store.sender(first_line(reply + ".sent_by"), record), End("id", store.pane_id(record) or "")]
+                if not among(wanted, ends):
+                    continue
+            count += 1
+    return count
+
+
 # --- the command --------------------------------------------------------------
 
 def parse(argv):
@@ -447,6 +562,13 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
+def among(wanted, ends):
+    """One end asks for each of its threads, two for the one between them."""
+    if len(wanted) == 1:
+        return wanted[0] in ends
+    return not wanted or sorted(wanted) == sorted(ends)
+
+
 def main(argv, now=None, out=None, err=None):
     args = parse(argv)
     now = time.time() if now is None else now
@@ -456,29 +578,39 @@ def main(argv, now=None, out=None, err=None):
 
     wanted = []
     for sure, kind, value, typed in args.end:
+        if kind == "pane":
+            # A closed pane, by the directory of its record.
+            known = store.pane_id(store.records[value]) if value in store.records else None
+            kind, value, sure = ("id", known, "known") if known else ("label", typed, sure)
         end = End(kind, value)
         if sure != "known" and not any(end in message.ends for message in store.messages):
-            print("roost thread: no such target '%s'" % typed, file=err)
+            print("roost thread: no such target '%s'" % one_line(typed), file=err)
             return 2
         wanted.append(end)
 
-    messages = store.messages
+    messages = [m for m in store.messages if among(wanted, m.ends)]
     if args.session is not None:
         messages = [m for m in messages if args.session in m.sessions]
-    if len(wanted) == 1:
-        messages = [m for m in messages if wanted[0] in m.ends]
-    elif wanted:
-        messages = [m for m in messages if sorted(m.ends) == sorted(wanted)]
+        before = turns_before(store, wanted)
+        if before:
+            print("roost thread: %d turn%s from before roost kept prompts: no session is known, so not shown here"
+                  % (before, "" if before == 1 else "s"), file=err)
     if not messages:
-        between = " and ".join("'%s'" % typed for _, _, _, typed in args.end)
+        between = " and ".join("'%s'" % one_line(typed) for _, _, _, typed in args.end)
         print("roost thread: no messages%s%s" % (
             " for " + between if len(wanted) == 1 else " between " + between if wanted else "",
-            " in session '%s'" % args.session if args.session is not None else ""), file=err)
+            " in session '%s'" % one_line(args.session) if args.session is not None else ""), file=err)
 
     if wanted:
-        dump(out, entries=[entry_json(store, entry) for entry in in_order(messages[-args.limit:])])
-    else:
+        entries = in_order(messages[-args.limit:])
+        if args.json:
+            dump(out, entries=[entry_json(store, entry) for entry in entries])
+        else:
+            show(out, (line for entry in entries for line in entry_lines(store, entry, now)))
+    elif args.json:
         dump(out, threads=[thread_json(store, ends, entries) for ends, entries in threads(messages)])
+    else:
+        show(out, list_lines(store, threads(messages), now))
     return 0
 
 
