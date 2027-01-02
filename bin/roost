@@ -3886,7 +3886,7 @@ JSON
       # be written — a number a caller would then hand to `wait-done --turn`,
       # which can only time out on it. A pane whose record is simply EMPTY is the
       # opposite case and does have a base: its first reply will be turn 1.
-      if [ "$turn_watch" = 1 ] && record_for "$raw" "$tgt" && [ "$RF_LIVE" = 1 ]; then
+      if record_for "$raw" "$tgt" && [ "$RF_LIVE" = 1 ]; then
         case "$RF_STATE" in
           # 0 is a record this roost understands; 1 is no record yet, which is a
           # base of 0 and an honest prediction of turn 1 rather than a reason to
@@ -3920,6 +3920,44 @@ JSON
       send_turn_baseline
     }
 
+    . "$ROOST_HOME/scripts/lib/roost-message.sh"
+    . "$ROOST_HOME/scripts/lib/roost-agent-process.sh"
+
+    # A badge and even the harness option can outlive the agent. Ask the
+    # foreground group itself before the paste, while it still owns the tty.
+    send_message_prepare() {
+      local pid group command source_pane="" boot="${turn_dir%/*}"
+      [ -n "$turn_dir" ] || return 1
+      pid="$(roost_target_tmux display-message -pt "$tgt" '#{pane_pid}')" || return 1
+      group="$(roost_agent_process_foreground "$pid")" || return 1
+      command="$(LC_ALL=C /bin/ps -o comm= -p "$group")" || return 1
+      roost_close_harness "" "${command##*/}" ""
+      [ -n "$ROOST_CLOSE_HARNESS" ] || return 1
+      roost_agent_process_stamp "$pid" "$ROOST_CLOSE_HARNESS" "$group" >/dev/null || return 1
+      # Even a numeric address belongs to one server boot. Do not stamp
+      # the same pane number on a replacement server after a restart.
+      roost_pane_id_ensure t "$tgt" "" "${boot##*/}" || return 1
+      message_to="$ROOST_PANE_ID"
+      message_session="$(roost_target_tmux display-message -pt "$tgt" '#{session_name}')" || return 1
+      # A claimed sender may be a different pane, or a label that has
+      # no session at all. Never infer it from the process running send.
+      case "$from" in
+        pane:%[0-9]*) if send_guard_pane "${from#pane:}"; then source_pane="${from#pane:}"; fi ;;
+        pane:p-*) if roost_pane_id_find t "${from#pane:}"; then source_pane="$ROOST_PANE_ID_PANE"; fi ;;
+      esac
+      if [ -n "$source_pane" ]; then
+        message_origin="$(t display-message -pt "$source_pane" '#{session_name}' || true)"
+      fi
+      message_save="$(roost_target_tmux show-options -pqv -t "$tgt" @roost-save-messages)" || return 1
+      if [ -z "$message_save" ]; then
+        message_save="$(roost_target_tmux show-options -sqv @roost-save-messages)" || return 1
+      fi
+      if [ -z "$message_save" ]; then
+        message_save="$(roost_target_tmux show-options -gqv @roost-save-messages)" || return 1
+      fi
+      roost_target_matches
+    }
+
     # This one's status is NOT discarded: unlike the Enters below (where
     # aborting mid-loop is the worse outcome), a failure HERE means the text
     # never reached the pane at all — there is nothing to retry or verify, so
@@ -3934,6 +3972,13 @@ JSON
       exit 1
     fi
     send_input_gate send_refresh_baselines
+    # Establish the cutoff even for an opted-out receiver. Without it a
+    # later transcript lookup could recover a prompt deliberately withheld.
+    message_ready=0 message_origin="" message_n="" message_since=1
+    if [ -n "${ROOST_RECORD_ROOT:-}" ]; then
+      roost_message_since 2>/dev/null || message_since=0
+      if send_message_prepare 2>/dev/null; then message_ready=1; fi
+    fi
     send_recheck paste
     # For an unguarded numeric or named address, set BEFORE the paste, not
     # after: a paste that tmux accepted and then
@@ -4159,6 +4204,13 @@ JSON
       exit 1
     fi
 
+    # Delivery is confirmed here. A timeout below still means submitted,
+    # and a queued prompt deserves a number even without a watched turn.
+    if [ "$message_ready" = 1 ] && roost_message_put "$turn_dir" "$lock_sock" "$from" "$message_origin" \
+      "$message_to" "$message_session" "${turn_state:-none}" "$turn_base" "$msg" "$message_save" 2>/dev/null; then
+      message_n="$ROOST_MESSAGE_N"
+    fi
+
     # PROVE A NEW TURN BEGAN (#92). Everything above proves the text arrived and
     # the submit left the input line. This proves the target ACTED on it.
     #
@@ -4340,6 +4392,7 @@ JSON
           echo "roost send: '$raw' took the prompt but never started a turn within ${turn_timeout}s — the text WAS submitted, so do NOT send it again" >&2
           echo "roost send: \`roost screen $raw\` to look, and \`roost doctor\` if its badge never moves" >&2
         fi
+        roost_message_clean 2>/dev/null || true
         exit 4
       fi
     fi
@@ -4369,7 +4422,7 @@ JSON
     # send, and the sidecar is no exception. sent_by in the document names the
     # label only when the file holds it.
     sent_by=""
-    if [ -n "$turn_num" ] && [ -n "$turn_dir" ]; then
+    if [ "$message_since" = 1 ] && [ -n "$turn_num" ] && [ -n "$turn_dir" ]; then
       # A record that does not exist yet (this is the pane's first turn) is
       # created by the writer, and it files the socket path so that `forget
       # --gone` can later ask the right server about it. Asked only in that
@@ -4382,6 +4435,18 @@ JSON
         sent_by="$from"
       fi
     fi
+
+    # The mark survives drop_pending: an empty or failed turn must never
+    # let this prompt borrow the next reply under the same turn number.
+    if [ -n "$message_n" ]; then
+      if [ -n "$turn_num" ]; then
+        roost_message_mark_turn "$turn_dir" "$message_n" 2>/dev/null || true
+        roost_record_put_turn_field "$turn_dir" "$turn_num" message "$message_n" "$lock_sock" 2>/dev/null || true
+      elif [ "$turn_errored" = 1 ]; then
+        roost_message_mark_turn "$turn_dir" "$message_n" 2>/dev/null || true
+      fi
+    fi
+    roost_message_clean 2>/dev/null || true
 
     # One line on stdout, "%N TURN": the pane this prompt went into, and the
     # turn it started. Both fields or neither.
