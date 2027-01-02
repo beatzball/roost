@@ -20,52 +20,52 @@ roost thread --session api                # a channel: every thread of a session
 2. **A thread is all messages between two panes**, like a direct message. A
    channel is all threads of one roost session.
 3. **Roost saves the prompt text at each send.** It is private to the user and
-   deleted after 30 days. Older prompts come from the agents' transcripts.
+   deleted after 30 days. Prompts from before this feature come from the agents'
+   transcripts.
 
 ## 1. Size and oracle
 
 **Build.** Boardwalk and scripts will depend on the JSON and on the saved files.
 
-**Oracle: automated** for everything except the popup's look. Section 11 lists
+**Oracle: automated** for everything except the popup's look. Section 12 lists
 the tests. One human check, at the end: open the popup and read a real thread.
 
 ## 2. What exists today
 
 Words used here. The **badge** is the agent's state that roost shows for a pane
 (`working`, `done`, `blocked` and so on). A **fan-out** is `roost fanout`: one
-pane starts several worker panes, each with a first prompt. **preen** is the
-Markdown viewer that `roost do open FILE` uses.
+pane starts several worker panes, each with a first prompt.
 
 - Each pane has a record directory, `<root>/<boot>/<pane number>/`, written by
   `scripts/lib/roost-record.sh`. `<root>` is
   `${XDG_STATE_HOME:-~/.local/state}/roost/panes`, or `ROOST_RECORD_DIR`.
+  `<boot>` names one run of one tmux server.
 - `replies/000001` is the reply of turn 1. The newest 100 are kept
-  (`ROOST_RECORD_KEEP`).
+  (`ROOST_RECORD_KEEP`). `replies/000001.outcome` marks a turn that was
+  interrupted or died; its reply file is empty.
 - `replies/000001.sent_by` is who sent that turn's prompt: `pane:p-…` (the
-  sender's stable ID), a `--from` label, or `human`. `roost send` writes it
-  only when it knows the turn number. The fan-out writes it for a worker's
-  first turn (`scripts/lib/roost-fanout.sh`).
-- `roost_record_drop_pending` deletes the side files of a turn that ended
-  without a reply, so that they never land on the next turn.
-- `roost_id`, `nick`, `harness`, `session_id` and `transcript` are in the
-  record. So a closed pane still has a name and a transcript path.
-- A record that is gone (pane closed, server stopped) is swept 30 days after
-  its last reply (`ROOST_RECORD_DAYS`). A live pane's record is never swept.
+  sender's stable ID), a `--from` label, or `human`.
+- `roost_record_drop_pending` deletes the side files of the next turn when a turn
+  starts, so that they never land on the wrong turn.
+- `roost_id`, `nick`, `harness`, `session_id`, `cwd` and `transcript` are in a
+  record only after the agent's identity hook ran. About 2% of records have no
+  `roost_id`. Names issued to panes are also in `<state>/roost/names/ids/`. Panes
+  from before names existed have none, and show their ID.
+- The record sweep removes a record when its pane is gone and its `replies/` did
+  not change for 30 days (`ROOST_RECORD_DAYS`). A live pane is never swept.
 
 **Measured on the owner's machine, 2027-01-01:** 7,485 replies, 1,139 with a
 sender. Of the senders that are panes, 1,051 of 1,068 still have a record.
 
-**Two gaps.**
-
-1. Roost keeps no prompt text.
-2. A send to a busy pane has no turn number, because the harness queues it. So
-   roost keeps nothing at all about that message.
+**Two gaps.** Roost keeps no prompt text. And a send that gets no turn number
+leaves nothing at all: a send to a busy pane, and the first send to a new pane,
+which has no badge yet.
 
 ## 3. What one message is
 
-One file per message, in the RECEIVER's record directory, numbered as turn
-files are: `messages/000001`, `messages/000002`. It has header lines, one blank
-line, then the prompt as it was sent:
+One file per message, in the RECEIVER's record directory, numbered as turn files
+are: `messages/000001`, `messages/000002`. Header lines, one blank line, then the
+prompt as it was sent:
 
 ```
 schema 1
@@ -76,7 +76,6 @@ to p-q4n-rev-7
 to_session api
 state done
 after_turn 2
-delivery sent
 bytes 30
 
 Read the brief and follow it.
@@ -84,40 +83,44 @@ Read the brief and follow it.
 
 - `at` is the time of the submit, in epoch seconds.
 - `from` has the same spelling as `sent_by`. It is a claim, as `sent_by` is.
-- `state` is the receiver's badge just before the send, or `none`. `working`
-  means that the harness queued the message.
-- `after_turn` is the receiver's newest saved turn at the send, 0 when there is
-  none. It gives the order of messages and replies in one pane, also inside one
-  second.
-- `delivery` is `sent` or `unknown`.
-- `from_session` and `to_session` are the tmux session names at the send.
-  `from_session` is absent when the sender is not a pane on this server.
-- `bytes` is the full length. Text over 256 KB is cut at the last whole
-  character before that, and `truncated 1` is added.
-- The file is made with mktemp and a hard link, mode 0600, as a turn file is.
-  So two writers never take one number. The file never changes after that.
+- `to` is the receiver's stable ID. `send` gives the receiver an ID first if it
+  has none, as it does for the sender today.
+- `state` is the receiver's badge just before the send, or `none`.
+- `after_turn` is the receiver's newest turn at the send: the newest saved one, or
+  a reserved one that is over but not on disk yet. It is the baseline that `send`
+  already computes for a finished pane. The writer computes it for every pane.
+- `to_session` and `from_session` are the tmux session names at the send.
+  `from_session` is the session of the pane in `from`. It is absent when `from`
+  is not a pane on this server, also when `--from` named somebody else.
+- `bytes` is the full length. Text over 256 KB is cut there, and `truncated 1` is
+  added. The reader drops a half character at the cut.
 
-`<root>/messages-since` holds the time when this machine first tried to save a
-message. Section 6 uses it to tell an old turn from a new one.
+`messages/` has mode 0700 and each file 0600. A file is made with mktemp and a
+hard link, as a turn file is, so two writers never take one number.
+
+**A number is never used twice.** When the newest message expires, its file stays
+with `expired 1` and no text. So the next number is always higher.
 
 ## 4. When it is written
 
-**`roost send`** writes the message after the submit is confirmed, and before
-it waits for the turn to start.
+**`roost send`** writes the message at the point where the submit is confirmed,
+before it waits for the turn to start. So a send with exit 0 or exit 4 (submitted,
+but no turn began) has a message. Every other exit has none. A send whose result
+is unknown is not in the thread. That is a known gap, and the command's own exit
+code and text still report it.
 
-| how the send ended | message file |
-|---|---|
-| nothing was typed | none |
-| submitted, also with exit 4 (no turn began) | `delivery sent` |
-| text or Enter went out and roost cannot prove the result | `delivery unknown` |
+A bare Enter (`roost send TGT ""`) writes nothing.
 
 When `send` learns the turn number, it writes `replies/NNNNNN.message`, which
-holds the message's number. It is a per-turn side file like `sent_by`, so
-`roost_record_drop_pending` already removes it if that turn gives no reply.
+holds the message's number, beside `sent_by`.
 
-**The fan-out** writes one for a worker's first prompt, beside `sent_by`, with
-`state none`, `after_turn 0` and turn 1. A worker started with `--no-prompt`
-gets no message.
+**The fan-out** writes the worker's first prompt with `state none` and
+`after_turn 0`, and no side file: the first `working` hook would delete it. With
+`--no-prompt` it writes nothing.
+
+**Only for agents.** A message is saved only when the receiver has a badge, or
+its terminal runs a known agent (`scripts/lib/roost-agent-process.sh`). Text sent
+to a plain shell, a log tail or a pager is never saved.
 
 **All of it fails soft.** A message that cannot be saved never fails a send.
 
@@ -126,100 +129,115 @@ Text that a person types into a pane is not a message. Roost does not see it.
 ## 5. Keep, delete, turn off
 
 - At most the newest 100 messages per pane (`ROOST_RECORD_KEEP`).
-- **Older than 30 days: deleted, also for a live pane** (`ROOST_RECORD_DAYS`).
-  This is stricter than replies, because a prompt can hold a secret that
-  somebody pasted.
-- **What deletes them.** The first `roost send` or `roost thread` of each day
-  removes every expired message under `<root>`, for all panes. The time of the
-  last cleanup is in `<root>/messages-swept`. So a message is gone at the first
-  use of roost after its 30th day. If nobody uses roost, the file stays until
-  then. `roost thread` never shows an expired message.
-- `roost forget TGT` removes the messages sent TO that pane, in every record
-  with its stable ID, so also those from before a restore. What it does to
-  replies does not change. The messages that the pane SENT are in the other
-  panes' records and stay. The command says so.
+- **30 days, also for a live pane.** A prompt can hold a secret that somebody
+  pasted, so this is stricter than replies. A lower `ROOST_RECORD_DAYS` lowers it.
+  A higher one does not raise it.
+- **What deletes them.** `send`, `fanout` and `thread` each remove every expired
+  message under `<root>`, for all panes, when the last cleanup is more than one
+  hour old (`<root>/messages-swept`). So a message is gone at most one hour after
+  it expires if roost is in use, or else at the next of those commands. `thread`
+  never shows an expired one.
+- The cleanup also removes `messages/.tmp.*` files older than one hour. A send
+  that was killed can leave one, with the prompt in it.
+- The record sweep also looks at `messages/`, so a closed pane's record is not
+  removed while it holds a message that is not expired.
+- **`roost forget TGT`** removes every record of that stable ID: replies and
+  messages, also from before a restore, also for a closed pane by ID or name.
+  Today it takes one record and refuses a closed pane's name. A record with no
+  `roost_id` is found by the `to` line of its messages. Messages that the pane
+  SENT are in the other panes' records and stay. The command says so.
 - `roost forget --all` removes every message.
-- `ROOST_RECORD_MESSAGES=0` keeps replies but no prompt text, and
-  `roost thread` then reads no transcript. `ROOST_RECORD_DIR=""` turns off all
-  of it.
+- **Turn it off:** `@roost-save-messages off`, a tmux option for the server or
+  for one pane. `send` reads the RECEIVER's value, so one pane that handles
+  secrets can be left out whoever writes to it. `ROOST_RECORD_DIR=""` for the
+  sender also saves nothing.
 
 ## 6. How a thread is put together
 
-**The ends.** An end is a stable ID, a label, or `human`. A thread goes on after
-a restore, when a pane gets a new record directory but keeps its ID. A sender
-saved as `pane:%N` is looked up in the record of pane N under the same `<boot>`
-as the receiver. With no record there, it is the label `%N`.
+**The ends.** An end is a stable ID, a label, or `human`. A thread goes on after a
+restore, because the pane keeps its ID. A sender saved as `pane:%N` is looked up
+in the record of pane N under the same `<boot>` as the receiver. With no record
+there, it is the label `%N`.
 
-**The entries** of thread A and B:
+**The entries** of thread A and B are every message between them, and for each
+message at most one reply:
 
-1. every message from A to B, and from B to A;
-2. for a message with a turn: that turn's reply;
-3. for a queued message: turn `after_turn + 1`, marked `next reply`. That reply
-   can answer more than this one message, and two queued messages can share it;
-4. for `delivery unknown`: the message, marked `delivery unknown`, and no reply,
-   whatever `state` says.
+| the message | the reply shown | `link` |
+|---|---|---|
+| has a `.message` side file | that turn's | `exact` |
+| `state` is `working` or `blocked` | none: `answer not known` | `none` |
+| any other, and turn `after_turn + 1` belongs to no other message | that turn's | `next` |
+| any other | none | `none` |
+
+`next` covers the first send to a new pane, a fan-out worker, and a turn that
+started late. It is shown as `next reply`, because a person can have typed
+something in between.
+
+**Why a queued message gets no reply.** Measured with Claude Code 2.1.358 on
+2027-01-01: a message sent during a command was answered by the running turn. A
+message sent during plain text was answered by the turn after it. The prompt hook
+ran at once in both cases, with the running turn's `prompt_id`. So neither
+`after_turn + 1` nor `after_turn + 2` is right, and a wrong one would show another
+pane's answer. Section 11 says how to close this later. A worker that reports
+back with `roost send` is in the thread in any case.
 
 A reply and a later `roost send` from B to A are two entries. B said both.
 
-**The order** is by time. In one pane, a message comes before every reply of a
-turn above its `after_turn`. Between two panes, the order inside one second is
-not known, and messages come first.
+**The order** is by time. Inside one record directory, a message comes before
+every reply of a turn above its `after_turn`. This rule does not cross
+directories, because turn numbers start again there. Otherwise the order inside
+one second is not known, and messages come first.
 
-**The prompt of a turn**, when the turn has `sent_by`:
+## 7. Turns from before this feature
 
-| the turn | what is shown |
-|---|---|
-| has a message file | the saved text |
-| has a `.message` side file, but the message is gone | `prompt deleted` |
-| ended after `messages-since`, with no side file | `prompt not kept` |
-| ended before `messages-since` | looked up in the transcript |
+They have `sent_by` and no prompt text. Roost finds the prompt in the receiver's
+transcript when all of these are true:
 
-So a prompt that roost deleted or was told not to keep never comes back from a
-transcript.
+- The reply was saved before `<root>/messages-since`. The first `send`, `fanout`
+  or `thread` of the new version writes that file, also when saving is off. With
+  no such file, or no permission to write it, nothing is looked up.
+- The reply is at most 30 days old.
+- The harness is Claude Code or Codex, and the transcript is at most 40 MB.
+- Exactly one assistant text in it equals the saved reply AND was written at most
+  10 seconds from the time of the reply file.
 
-**The lookup** works for Claude Code and Codex, on transcripts up to 40 MB.
+The time rule matters. A record names only the pane's newest transcript. After
+`/clear`, a short reply such as `Done.` can be in the new transcript too, with
+somebody's private prompt before it. The time rule refuses that match.
 
-- A prompt is a user entry with text. Tool results, entries marked as meta, and
-  subagent entries do not count.
-- The turn's reply is the last assistant text before the next prompt. Tool
-  output between two texts does not end a turn.
-- Both texts are compared without white space at the ends.
-- Exactly one turn with that reply: its prompt is shown, marked
-  `from transcript`, at the time that the transcript gives.
-- No match, or more than one: `prompt not kept`, with no time, placed just
-  before its reply. Roost never guesses.
+The prompt is the nearest user entry with text before that reply. Tool results,
+meta entries, subagent entries, compaction summaries and the harness's own rows
+(`rowSource`, see `scripts/lib/roost-interrupt.py`) do not count.
 
-Nothing found this way is saved. Measured with this rule on every old turn with a
-sender, 2027-01-01: 964 of 994 gave exactly one prompt (Claude Code 683 of 691,
-Codex 281 of 303). 16 had no match and 14 had more than one.
+It is marked `from transcript`. In every other case the entry says `prompt not
+kept`. Nothing found this way is saved.
 
-## 7. The command
+**Measured** on every such turn, 2027-01-01: 967 of 982 had exactly one match, 15
+had none, and no turn had two. The typical gap was 0.08 seconds. 118 of the 982
+are older than 30 days, so they are not looked up.
+
+## 8. The command
 
 ```
-roost thread [--session NAME] [--since TIME] [--json]
-roost thread [--limit N] [--json] TGT [TGT2]
+roost thread [--session NAME] [--limit N] [--json] [TGT [TGT2]]
 ```
 
 - No target: one line per thread, newest first: the two names, the number of
-  messages, the age, and the start of the newest text that roost itself saved.
-  The list reads no transcript.
+  messages, the age, and the start of the newest saved text. The list reads no
+  transcript.
 - One target: every thread of that pane, merged by time.
 - Two targets: that thread.
 - `--limit N` counts messages, newest first, 50 by default. Each one brings its
   reply.
-- `--since TIME` is an age (`30m`, `2h`, `3d`) or epoch seconds, compared with
-  the message's time.
-- `--session NAME`: the channel. It works on messages, not on whole threads: a
-  message is in the channel when either end was in that session at the send.
-  Counts, ages and order use only those messages. Old turns have no saved
-  session, so they are never in a channel. One note on stderr gives the number
-  of old turns on this machine.
-- A target is a name, a stable ID, `%N` on the running server, `human`, or a
-  label. A pane name wins over a label with the same text; `label:TEXT` always
-  means the label. Names are never used again, so a closed pane's name is exact.
-- Exit 2: no such target. Exit 0 with a note on stderr: no messages.
-
-Output for a person:
+- `--session NAME`: the channel. A message is in it when either end was in that
+  session at the send. Counts, ages and order use only those messages. Turns from
+  before this feature have no saved session. One note on stderr gives their
+  number.
+- A target is a name, a stable ID, `%N` on the running server, `human`, or a label
+  that a saved message has. A pane name wins over a label with the same text.
+  Names are never used again, so a closed pane's name is exact.
+- Exit 2: no such target, also for a mistyped name. Exit 0 with a note on stderr:
+  the target exists and has no messages.
 
 ```
 swift-otter → brave-heron   14:02
@@ -228,19 +246,23 @@ brave-heron   14:31   turn 3
   DONE. All 12 tests pass.
 ```
 
-Control characters are removed before text reaches a terminal, because a
-prompt or a reply can hold escape codes. `--json` keeps the text as it was.
+An interrupted or dead turn shows `interrupted` or `died` in place of a reply.
 
-The reader is one Python 3 file, `scripts/roost-thread.py`. Reading thousands
-of small files in bash forks too much. With no Python 3, the command says what
-is missing and exits 1. Saving messages needs no Python.
+Before text reaches a terminal, these are removed: C0 controls except newline and
+tab, DEL, C1 controls (U+0080 to U+009F) and the Unicode direction overrides.
+`--json` keeps the text as it was.
+
+The reader is one Python 3 file, `scripts/roost-thread.py`. Reading thousands of
+small files in bash forks too much. Roost runs `python3` once to see that it
+works, because the macOS stub exists and cannot run. Without it, the command says
+so and exits 1. Saving messages needs no Python.
 
 **Speed:** the list takes at most 1 second with 6,000 pane directories and 7,500
 turns. Opening a thread reads each transcript that it needs once.
 
-## 8. JSON
+## 9. JSON
 
-With one or two targets:
+With a target:
 
 ```json
 {"schema":1,"command":"thread","entries":[
@@ -248,92 +270,101 @@ With one or two targets:
    "from":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":"api"},
    "to":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":"api"},
    "text":"Read the brief.","source":"saved","bytes":15,"truncated":false,
-   "delivery":"sent","queued":false,"turn":3},
+   "queued":false,"reply":"1798837326-68579/163/t3","link":"exact"},
   {"kind":"reply","id":"1798837326-68579/163/t3","at":1798860660,
    "from":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":null},
    "to":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":null},
-   "text":"DONE.","turn":3,
-   "answers":["1798837326-68579/163/m1"],"exact":true}]}
+   "text":"DONE.","turn":3,"outcome":null,
+   "answers":"1798837326-68579/163/m1","link":"exact"}]}
 ```
 
 With no target:
 
 ```json
 {"schema":1,"command":"thread","threads":[
-  {"ends":[{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"live":true},
-           {"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"live":false}],
+  {"ends":[{"id":"p-7ha-81p-3","nick":"swift-otter","label":null},
+           {"id":"p-q4n-rev-7","nick":"brave-heron","label":null}],
    "messages":12,"last_at":1798860660,"last_text":"DONE."}]}
 ```
 
-- An ID is `<boot>/<pane number>/` and `m` with the message number, or `t` with
-  the turn number. A message from an old turn has the ID `…/p3`: the prompt of
-  turn 3. IDs stay the same between calls.
-- `source` is `saved`, `transcript`, `deleted` or `none`. With the last two,
-  `text` is null. `at` is null when no time is known.
-- `answers` lists every message that the reply belongs to. `exact` is false for
-  a `next reply`.
+- An ID is `<boot>/<pane number>/` and `m` with the message number, or `t` with the
+  turn number. The prompt of a turn from before this feature has `p` with the turn
+  number. An ID never names two things, unless `roost forget` removed the record.
+- A reply answers one message, and a message has at most one reply.
+- `source` is `saved`, `transcript` or `none`. With `none`, `text` is null.
+- `link` is `exact`, `next` or `none`, as in section 6.
 - A label or `human` has `"id":null` and its text in `label`.
 
-## 9. The popup
+## 10. The popup
 
-`prefix t` opens an fzf popup, built as the switcher (`prefix a`) is: threads
-on the left, the thread on the right, newest message at the bottom.
+`prefix t` opens an fzf popup, built as the switcher (`prefix a`) is: threads on
+the left, the thread on the right, newest message at the bottom. It replaces
+tmux's clock on that key.
 
-- Enter goes to the pane that spoke last, if it is live.
-- `ctrl-o` opens a file named in the thread, in preen. Fleets often send "Read
-  FILE and follow it", so the real words are in the file. Roost takes the newest
-  entry that names a plain file that exists, and the last such path in it. A
-  relative path starts at the receiver's saved `cwd`.
+- Enter goes to the pane that spoke last. If that end is not a live pane, it goes
+  to the other one.
+- The preview shows only text that roost saved, and replies. It reads no
+  transcript, because it runs at each cursor move.
+- The list does not reload by itself.
 - It is read only. You answer with `roost send`.
 
 With no fzf, it says so, as the switcher does.
 
-## 10. Not in this design
+## 11. Not in this design
 
-- A reply box in the popup.
-- Threads for one job with many panes. The fan-out knows its workers, so this
-  can come later.
-- Messages on other machines (#85).
-- Personas.
-- The browser view. That is boardwalk's work, on the JSON in section 8.
+- **The reply to a queued message.** Claude's `Stop` carries a `prompt_id`, and
+  its transcript says if a queued message went into the running turn
+  (`queued_command`) or became a turn of its own. Each other harness must be
+  measured first.
+- Opening a file that a message names.
+- A time filter, and a reply box in the popup.
+- Sends with an unknown result.
+- Threads for one job with many panes.
+- Messages on other machines (#85), and personas.
+- The browser view. That is boardwalk's work, on the JSON in section 9.
 
-## 11. Tests
+## 12. Tests
 
-On a private server with fixture agents:
+On a private server with fixture agents that run the real `roost-agent-state`:
 
-1. A send from pane A to pane B saves one message with A's ID, both sessions
-   and the exact bytes: quotes, newlines, non-ASCII, a last newline.
-2. A send to a working pane saves a message with `state working` and no turn.
-3. A refused send saves nothing. An exit 4 send saves one.
-4. The turn's reply is joined to its message. A turn that ends with no reply
-   does not give its message to the next turn.
-5. Files are 0600. 40 sends at once lose none.
-6. A full disk or a read-only directory does not fail the send.
-7. Message 101 removes message 1. A message past the day limit is not shown,
-   and the next send to any pane removes it, also from a live pane.
-8. `forget TGT`, `forget --all`, `ROOST_RECORD_MESSAGES=0` and
-   `ROOST_RECORD_DIR=""` each do what section 5 says.
-9. A thread continues across a restore.
-10. Old turns: one match shows the prompt; two matches and no match show "not
-    kept". Fixtures for Claude Code and Codex, with tool output between two
-    texts.
-11. Each row of the prompt table in section 6. Above all: a deleted prompt that
-    is still in the transcript is not shown.
-12. Two queued messages in one second share one reply, with `exact: false`.
-13. An uncertain send on a `working` pane shows `delivery unknown` and no reply.
-14. Two panes that move to another session: each channel has only its own
-    messages.
-15. `pane:%N` finds its own boot's pane, never a later server's pane N.
-16. `forget` of a restored pane removes messages from both record directories.
-17. An escape code in a prompt does not reach the terminal.
-18. The fan-out's first prompt is saved; `--no-prompt` saves nothing.
-19. The speed in section 7, on the development machine. CI checks only that the
-    list opens no transcript, and that a thread opens each one once.
+1. A send from pane A to pane B saves one message with A's ID, both sessions and
+   the exact bytes: quotes, newlines, tabs, non-ASCII, a last newline.
+2. The first send to a new agent pane, and each fan-out worker, show their reply
+   with `link next`. The `working` hook runs in this test.
+3. A message to a working pane shows `answer not known`. The running turn's reply
+   stays with the message that started it, and is in no other thread.
+4. Exits 1, 2, 3, 6 and 8 save nothing. Exit 4 saves one.
+5. A turn that ends with no reply does not give its `.message` to the next turn.
+6. Text sent to a plain shell is not saved.
+7. `messages/` is 0700 and files are 0600. 40 sends at once lose none.
+8. A full disk or a read-only directory does not fail the send.
+9. Message 101 removes message 1. An expired message is not shown. The next send
+   to any pane removes it when the last cleanup is over an hour old.
+10. After every message of a live pane expires, the next one has a new number,
+    and an old turn does not show its text.
+11. An abandoned `.tmp.*` file is removed. A closed pane's fresh message survives
+    the record sweep.
+12. `forget` by name and by ID, for a live, a closed and a restored pane, leaves no
+    message in any of its records.
+13. `@roost-save-messages off` on the receiver saves nothing, whoever sends.
+14. A thread continues across a restore, in the right order.
+15. Old turns: a match; the same reply at another time; two in 10 seconds; older
+    than 30 days; no `messages-since`; each row kind in section 7. Claude Code
+    and Codex.
+16. A turn from a time when saving was off never shows a prompt.
+17. Two panes that move to another session: each channel has only its own
+    messages. `--from` with another name saves no wrong session.
+18. `pane:%N` finds its own boot's pane, never a later server's pane N.
+19. Escape codes, C1 controls and direction overrides do not reach the terminal.
+20. A mistyped name exits 2.
+21. The speed in section 8, on the development machine. CI checks only that the
+    list and the preview open no transcript, and that a thread opens each once.
 
-## 12. Build order
+## 13. Build order
 
-1. Save messages (sections 3 to 5). Useful alone: history starts to collect.
-2. The command and JSON (sections 6 to 8).
-3. The popup and the docs (section 9).
+One pull request each:
 
-One pull request each.
+1. Save, delete and forget messages (sections 3 to 5). History starts to collect.
+2. The command and the JSON (sections 6, 8 and 9).
+3. The popup and the docs (section 10).
+4. Turns from before this feature (section 7).
