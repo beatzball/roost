@@ -19,8 +19,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `roost send` and `roost fanout add` keep submitted agent prompts in the
-  receiving pane's record for up to 90 days. Set `@roost-save-messages off`
-  on the pane or server to omit the text. (#451)
+  receiving pane's record for up to 90 days. To omit the text, put
+  `set -s @roost-save-messages off` in `~/.config/roost/roost.conf`. A value
+  that you set on a running server or pane is gone when the server stops. (#451)
 
 - `roost thread` shows what your agents sent each other, prompts and replies,
   in order: one line per thread, or one thread with `roost thread NAME NAME`.

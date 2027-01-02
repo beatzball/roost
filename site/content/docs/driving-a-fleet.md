@@ -1155,17 +1155,30 @@ string to keep none.
 
 ### Turn it off, or delete it
 
-To keep the text of new prompts off the disk, run one of these on the roost
-server:
+To keep the text of new prompts off the disk for good, put this line in
+`~/.config/roost/roost.conf`:
+
+```sh
+set -s @roost-save-messages off
+```
+
+Each roost server reads that file when it starts. A server that already runs does
+not see the line until you press `prefix r`.
+
+These two commands act at once, but only until the server stops:
 
 ```sh
 tmux -L roost set -s @roost-save-messages off            # every pane
 tmux -L roost set -p -t %12 @roost-save-messages off     # one pane, whoever sends to it
 ```
 
-The value of a pane wins over the value of the server. Roost still saves who sent
-a prompt and when, but not its text. Replies are still saved. The setting does not
-delete old text, and it does not change the agent's own transcript.
+The value of a pane wins over the value of the server. It does not come back when
+roost restores the pane after a restart. If your prompts can hold secrets, use the
+line in `roost.conf`, which is for the whole server.
+
+Roost still saves who sent a prompt and when, but not its text. Replies are still
+saved. The setting does not delete old text, and it does not change the agent's
+own transcript.
 
 `roost forget TGT` deletes the prompts that a pane got, its replies and its other
 records, also those from before a restore. Use its name or stable ID even after it
