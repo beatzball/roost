@@ -25,6 +25,10 @@ BEFORE, AFTER = 5.0, 0.5
 # later, or waits behind the person's: the one user row close to the send is
 # the person's.
 ALONE = 10.0
+# Claude Code says at the submit that a prompt waits. Codex does not: such a
+# prompt has its row when Codex uses it, which can be just after the reply. So
+# for Codex no second prompt may come before this long after the reply either.
+USED = 5.0
 # The Stop hook saves the reply just after the harness wrote it.
 NEAR = 2.0
 
@@ -61,13 +65,12 @@ def waits(row):
 
     Such a prompt has no user row. It has an `enqueue` when it is submitted,
     and an attachment when it gets into the turn, at the next tool boundary.
-    The end of a background task takes the same way, and is no prompt. An
-    `enqueue` that does not say what it is counts as one.
+    The end of a background task takes the same way, and only the attachment
+    says so. Every `enqueue` counts: its text can look like such an end, and
+    still be a prompt.
     """
     if row.get("type") == "queue-operation":
-        content = row.get("content")
-        return row.get("operation") == "enqueue" and not (
-            isinstance(content, str) and content.startswith("<task-notification"))
+        return row.get("operation") == "enqueue"
     attached = row.get("attachment")
     return (row.get("type") == "attachment" and isinstance(attached, dict)
             and attached.get("type") == "queued_command" and attached.get("commandMode") != "task-notification")
@@ -169,6 +172,9 @@ def find_prompts(path, harness, turns):
     # send, with None as the text of one that waits, and the places of the
     # replies that fit.
     prompts = [[] for _ in turns]
+    until = [turn.sent + ALONE for turn in turns]
+    if harness == "codex":
+        until = [max(end, turn.replied + USED) for end, turn in zip(until, turns)]
     replies = [[] for _ in turns]
     # The hook's shell drops the newlines at the end of a reply. Any other
     # difference, a space as well, makes it another reply.
@@ -178,7 +184,7 @@ def find_prompts(path, harness, turns):
             trimmed = text.rstrip("\n") if kind == "assistant" else None
             for i, turn in enumerate(turns):
                 if kind != "assistant":
-                    if turn.sent - BEFORE <= at <= turn.sent + ALONE:
+                    if turn.sent - BEFORE <= at <= until[i]:
                         prompts[i].append((place, at, text if kind == "user" else None))
                 elif trimmed == wanted[i] and abs(at - turn.replied) <= NEAR:
                     replies[i].append(place)

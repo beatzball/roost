@@ -966,7 +966,9 @@ class Transcripts(unittest.TestCase):
                     self.enqueue("12:00:20.200", content="sent"), self.attached("12:00:20.200"),
                     # These cannot say what they are.
                     self.enqueue("12:00:10.300"), self.enqueue("12:00:10.300", content=""),
-                    self.enqueue("12:00:10.300", content=None)):
+                    self.enqueue("12:00:10.300", content=None),
+                    # A prompt can start like the end of a background task.
+                    self.enqueue("12:00:10.300", content="<task-notification> is a tag. What does it do?")):
             self.assertIsNone(self.waiting("private", row), row)
         # Alone near the send, it is not the prompt: that one is a user row.
         for row in (self.enqueue("12:00:10.100", content="waited"), self.attached("12:00:10.100")):
@@ -975,8 +977,7 @@ class Transcripts(unittest.TestCase):
             self.assertIsNone(self.find("12:00:10.200", "12:01:00.000", "answer", self.log), row)
 
     def test_a_waiting_row_that_is_no_second_prompt(self):
-        note = "<task-notification>\n<task-id>x</task-id>\n</task-notification>"
-        for rows in ([self.enqueue("12:00:10.300", content=note), self.attached("12:00:10.400", "task-notification")],
+        for rows in ([self.attached("12:00:10.400", "task-notification")],
                      # The queue gives a prompt back, or drops it.
                      [self.enqueue("12:00:10.300", operation=word) for word in ("dequeue", "remove", "popAll")],
                      [self.attached("12:00:10.400", isSidechain=True)],
@@ -986,6 +987,29 @@ class Transcripts(unittest.TestCase):
                      # It waited, but not near the send.
                      [self.enqueue("12:00:20.201", content="later"), self.attached("12:00:40.000")]):
             self.assertEqual(self.waiting("sent", *rows), "sent", rows)
+
+    def test_codex_a_waiting_prompt_has_its_row_when_it_is_used(self):
+        def find(harness, second, replied="12:00:30.000"):
+            rows = (("user_message", "12:00:10.100", "private"), ("agent_message", replied, "answer"),
+                    ("user_message", second, "sent"))
+            if harness == "claude":
+                self.write(*(("user" if kind == "user_message" else "assistant", at, text) for kind, at, text in rows))
+            else:
+                self.log.write_text("".join(json.dumps({
+                    "type": "event_msg", "timestamp": "2026-12-30T%sZ" % at, "payload": {"type": kind, "message": text}})
+                    + "\n" for kind, at, text in rows))
+            return self.find("12:00:10.200", replied, "answer", self.log, harness)
+        # Used after the reply, and in the middle of the turn.
+        for second in ("12:00:30.500", "12:00:35.000", "12:00:22.000"):
+            self.assertIsNone(find("codex", second), second)
+            # Claude Code said so at the submit, with another row.
+            self.assertEqual(find("claude", second), "private", second)
+        # The next prompt, which did not wait.
+        for second in ("12:00:36.000", "12:00:35.001"):
+            self.assertEqual(find("codex", second), "private", second)
+        # A short turn does not make the window shorter.
+        self.assertIsNone(find("codex", "12:00:20.200", replied="12:00:11.000"))
+        self.assertEqual(find("codex", "12:00:20.201", replied="12:00:11.000"), "private")
 
     def test_a_reply_above_the_prompt_is_no_match(self):
         # A short turn: the answer to the prompt before this one is near too.

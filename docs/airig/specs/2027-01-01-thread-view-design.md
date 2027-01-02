@@ -226,7 +226,10 @@ prompt from the receiver's transcript when all of these are true:
   the send means: not known. A prompt that waits for the running turn counts as
   a second one, and is never the one shown. Claude Code writes no user entry for
   it, but a `queue-operation` `enqueue` at the submit and a `queued_command`
-  attachment later. The same rows for a task notification do not count.
+  attachment later. An attachment for a task notification does not count, and
+  every `enqueue` does. Codex says nothing at the submit: the prompt gets its user
+  entry when Codex uses it, which can be just after the reply. So for Codex the
+  10 seconds go on to 5 seconds after the reply file, when that is later.
 - **The reply fits:** exactly one assistant text in the same transcript equals the
   saved reply and was written at most 2 seconds from the reply file. Only
   newlines at the end do not count. It is below the prompt in the file.
@@ -254,7 +257,7 @@ no saved text at all it says `no saved text`, because it did not look.
 **A pane from before stable IDs** is an end of its own. Its label is `%N`, and two
 servers' panes N are two ends.
 
-**Measured** on every such turn, 2027-01-02: 890 of 915 passed both checks.
+**Measured** on every such turn, 2027-01-02: 882 of 916 passed both checks.
 
 ## 8. The command
 
