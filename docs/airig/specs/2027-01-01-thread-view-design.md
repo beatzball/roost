@@ -113,7 +113,8 @@ A bare Enter (`roost send TGT ""`) writes nothing.
 
 When `send` learns the turn number, it writes `replies/NNNNNN.message`, which
 holds the message's number, beside `sent_by`. It also writes an empty
-`messages/NNNNNN.turn`: this message had a turn number once.
+`messages/NNNNNN.turn`: this message had a turn number once. When `send` sees the
+turn fail at once (the badge goes to `error`), it writes only the `.turn` file.
 
 **The fan-out** writes the worker's first prompt with `state none` and
 `after_turn 0`, and no side file: the first `working` hook would delete it. With
@@ -150,8 +151,9 @@ Text that a person types into a pane is not a message. Roost does not see it.
 - `roost forget --all` removes every message.
 - **Turn it off:** `@roost-save-messages off`, a tmux option for the server or
   for one pane. `send` reads the RECEIVER's value, so one pane that handles
-  secrets can be left out whoever writes to it. `ROOST_RECORD_DIR=""` for the
-  sender also saves nothing.
+  secrets can be left out whoever writes to it. The message file then has its
+  header with `kept 0` and no text, so the thread shows who wrote and when, and
+  `prompt not kept`. `ROOST_RECORD_DIR=""` for the sender saves no file at all.
 
 ## 6. How a thread is put together
 
@@ -173,8 +175,8 @@ message at most one reply:
 `next` covers the first send to a new pane, a fan-out worker, and a turn that
 started late. The rules, all inside one record directory:
 
-- The message has no `.turn` file. With one, its turn ended without a reply, and
-  that number now belongs to a later turn.
+- The message has no `.turn` file. With one, its turn failed or ended without a
+  reply, and the next number belongs to a later turn.
 - It is the only message with that `after_turn`, apart from queued ones from the
   same sender. With two, roost cannot tell which one the reply answers, so
   neither gets it.
@@ -212,7 +214,7 @@ prompt from the receiver's transcript when all of these are true:
   the server or for the receiver.
 - The harness is Claude Code or Codex, and the transcript is at most 40 MB.
 - **The prompt fits:** exactly one user entry with text was written from 5 seconds
-  before to 1 second after the `sent_by` file.
+  before to half a second after the `sent_by` file.
 - **The reply fits:** exactly one assistant text in the same transcript equals the
   saved reply and was written at most 2 seconds from the reply file.
 
@@ -229,7 +231,7 @@ user entries here.
 It is marked `from transcript`. In every other case the entry says `prompt not
 kept`. Nothing found this way is saved.
 
-**Measured** on every such turn, 2027-01-01: 962 of 984 passed both checks.
+**Measured** on every such turn, 2027-01-01: 961 of 984 passed both checks.
 
 ## 8. The command
 
@@ -363,9 +365,10 @@ On a private server with fixture agents that run the real `roost-agent-state`:
     the record sweep.
 12. `forget` by name and by ID, for a live, a closed and a restored pane, leaves no
     message in any of its records.
-13. `@roost-save-messages off` on the receiver saves nothing, whoever sends.
+13. `@roost-save-messages off` on the receiver saves no text, whoever sends. Its
+    message still counts in the rules for `next`.
 14. A thread continues across a restore, in the right order.
-15. Old turns: a match; `/clear` and the same reply 1 second later; text typed
+15. Old turns: a match; `/clear`, then a new prompt with the same reply; text typed
     during the turn; older than 30 days; no `messages-since`; the option `off`;
     each row kind in section 7. Claude Code
     and Codex.
