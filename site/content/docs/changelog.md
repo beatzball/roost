@@ -16,6 +16,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.21.0]
+
+Roost runs Antigravity CLI panes, every pane has a name you can say, and a
+send goes only to the agent you meant.
+
 ### Added
 
 - Antigravity CLI (`agy`) panes now show state badges and publish replies for
