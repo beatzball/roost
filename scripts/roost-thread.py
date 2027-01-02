@@ -365,20 +365,41 @@ class Store:
 
 
 def put_in_order(messages):
-    """Give every message of ONE record directory its place in time.
+    """Give every entry of ONE record directory its place, as `key`.
 
-    By time, but a message goes before each reply of a turn above its
-    after_turn, whatever the clock said: `send` saves the message after it has
-    seen the submit, and a fast agent can have answered by then. So a message
-    moves back to the earliest of those replies. Turn numbers start again in
-    the next directory, which is why this never looks there.
+    Inside the directory the turn numbers say it all, and the clock is not
+    asked. A message comes after the reply of every turn up to its after_turn,
+    because `send` saw that turn finished before it pasted, and before the
+    reply of every later turn. Turn numbers start again in the next directory,
+    so between two of them there is only the time.
+
+    The times can disagree with that sequence: `send` saves a message after it
+    has seen the submit, and a fast agent can have answered by then. So an
+    entry counts as no later than any entry behind it.
+
+    Whole seconds leave ties between directories, and there messages come
+    first. But that cannot be a rule for each pair: with a reply and then a
+    message in both of two directories, it would send the order in a circle.
+    So each entry gets a step inside its second, which goes up where a reply
+    follows a message or a message a reply. Steps never go down along a
+    directory, and one sort by (time, step) then keeps every sequence whole.
     """
-    replies = [m.reply for m in messages if m.reply]
-    for message in messages:
-        later = [r.at for r in replies if r.turn > message.after_turn]
-        message.key = (min([message.at] + later), 0, message.record.id, message.n)
-        if message.reply:
-            message.reply.key = (message.reply.at, 1, message.record.id, message.reply.turn)
+    entries = [((m.after_turn, 1, m.at, m.n), m) for m in messages]
+    entries += [((m.reply.turn, 0), m.reply) for m in messages if m.reply]
+    entries.sort(key=lambda pair: pair[0])
+    times = [entry.at for _, entry in entries]
+    for i in range(len(times) - 2, -1, -1):
+        times[i] = min(times[i], times[i + 1])
+    step = 0
+    for i, (_, entry) in enumerate(entries):
+        is_reply = isinstance(entry, Reply)
+        if i == 0 or times[i] != times[i - 1]:
+            step = 0
+        # Even steps are for messages, odd ones for replies.
+        if step % 2 != is_reply:
+            step += 1
+        record = entry.message.record if is_reply else entry.record
+        entry.key = (times[i], step, record.id, i)
 
 
 def in_order(messages):

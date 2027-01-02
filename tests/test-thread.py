@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import sys
 import tempfile
@@ -425,7 +426,79 @@ class Order(Case):
         self.assertEqual(self.texts(), ["ask", "fast", "more", "faster"])
         self.assertEqual([e["at"] - T for e in self.entries()], [10, 8, 11, 9])
 
-    def test_that_rule_does_not_cross_directories(self):
+    def test_a_message_comes_after_the_replies_it_followed(self):
+        # A coordinator that reads a reply and sends the next prompt at once.
+        # Each prompt, and the reply to it, is in the same second.
+        d = self.record()
+        for n in range(1, 4):
+            self.message(d, n, 10, text="ask %d" % n, after=n - 1, turn=True)
+            self.reply(d, n, 10, "answer %d" % n, message=n)
+        self.message(d, 4, 10, text="queued 1", after=3, state="working")
+        self.message(d, 5, 10, text="queued 2", after=3, state="working")
+        self.assertEqual(self.texts(), ["ask 1", "answer 1", "ask 2", "answer 2", "ask 3", "answer 3",
+                                        "queued 1", "queued 2"])
+        self.assertEqual(self.texts(args=["--limit", "3"]), ["ask 3", "answer 3", "queued 1", "queued 2"])
+
+    def test_a_reply_that_was_filed_late_still_comes_first(self):
+        # A turn that SessionEnd ended has its number before it has its file.
+        d = self.record()
+        self.message(d, 1, 5, text="ask", turn=True)
+        self.reply(d, 1, 11, "late file", message=1)
+        self.message(d, 2, 10, text="more", after=1, turn=True)
+        self.assertEqual(self.texts(), ["ask", "late file", "more"])
+
+    def test_a_later_reply_with_an_earlier_time(self):
+        # The clock was set back, or the file was copied.
+        d = self.record()
+        for n, (asked, answered) in enumerate(((10, 12), (13, 3), (14, 15)), 1):
+            self.message(d, n, asked, text="ask %d" % n, after=n - 1, turn=True)
+            self.reply(d, n, answered, "answer %d" % n, message=n)
+        self.assertEqual(self.texts(), ["ask 1", "answer 1", "ask 2", "answer 2", "ask 3", "answer 3"])
+
+    def test_two_directories_in_one_second_make_no_circle(self):
+        # In each directory a reply comes before the next message. With
+        # "messages come first" between the two, every entry would have to
+        # come before itself.
+        for where, name in ((ONE + "/7", "a"), (ONE + "/8", "b")):
+            d = self.record(where)
+            for n in (1, 2):
+                self.message(d, n, 10, text="%s%d" % (name, n), after=n - 1, turn=True)
+                self.reply(d, n, 10, "re %s%d" % (name, n), message=n)
+        self.assertEqual(self.texts(), ["a1", "b1", "re a1", "re b1", "a2", "b2", "re a2", "re b2"])
+
+    def test_the_order_is_one_order_whatever_the_files_say(self):
+        # Times from a few seconds, in any order, over three directories.
+        # Both rules must hold, and how the disk lists files must not matter.
+        for seed in range(60):
+            dice = random.Random(seed)
+            shutil.rmtree(str(self.root))
+            baseline = {}
+            for pane in range(3):
+                d = self.record("%s/%d" % (ONE, pane))
+                turn = 0
+                for n in range(1, 6):
+                    queued = dice.random() < 0.3
+                    self.message(d, n, dice.randrange(4), after=turn, state="working" if queued else "done",
+                                 turn=not queued)
+                    baseline["%s/%d/m%d" % (ONE, pane, n)] = turn
+                    if not queued:
+                        turn += 1
+                        self.reply(d, turn, dice.randrange(4), message=n)
+            ids = [e["id"] for e in self.entries()]
+            for i, first in enumerate(ids):
+                for second in ids[i + 1:]:
+                    (one, a), (two, b) = first.rsplit("/", 1), second.rsplit("/", 1)
+                    if one != two or a[0] == b[0]:
+                        continue
+                    if a[0] == "m":
+                        self.assertGreater(int(b[1:]), baseline[first], (seed, first, second))
+                    else:
+                        self.assertLessEqual(int(a[1:]), baseline[second], (seed, first, second))
+            plain = reader.listing
+            with mock.patch.object(reader, "listing", lambda path: dice.sample(plain(path), len(plain(path)))):
+                self.assertEqual([e["id"] for e in self.entries()], ids, seed)
+
+    def test_those_rules_do_not_cross_directories(self):
         d = self.record()
         self.message(d, 1, 100, text="late", after=0)
         other = self.record(TWO + "/7")
@@ -439,6 +512,16 @@ class Order(Case):
         self.message(d, 1, 5, text="ask", turn=True)
         self.reply(d, 1, 10, "answer", message=1)
         self.assertEqual(self.texts(), ["ask", "report", "answer"])
+
+    def test_messages_come_first_also_after_a_long_history(self):
+        d = self.record()
+        self.message(d, 1, 5, text="ask", turn=True)
+        self.reply(d, 1, 5, "answer", message=1)
+        self.message(d, 2, 10, text="new", after=1)
+        other = self.record(ONE + "/8")
+        self.message(other, 1, 6, text="other", turn=True)
+        self.reply(other, 1, 10, "other answer", message=1)
+        self.assertEqual(self.texts(), ["ask", "answer", "other", "new", "other answer"])
 
     def test_the_limit_counts_messages_and_brings_their_replies(self):
         d = self.record()

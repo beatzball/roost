@@ -105,12 +105,14 @@ assert_true $? "a send into the running turn"
 touch "$work/go"
 wait_for turn_over "$b" 2
 assert_true $? "both turns ended"
-# Times are whole seconds, and the order inside one is not known. So the
-# sends whose order is checked below are never in the same second.
-next_second() { local now; now="$(date +%s)"; while [ "$(date +%s)" = "$now" ]; do sleep 0.05; done; }
-next_second
+# At once, as a coordinator does: the prompt comes after the reply that it
+# followed, in whatever second both are.
 send_as "$a" "$b" "and now this"
 wait_for turn_over "$b" 3
+# Times are whole seconds, and between two panes the order inside one is not
+# known. So sends to DIFFERENT panes, whose order is checked below, are never
+# in the same second.
+next_second() { local now; now="$(date +%s)"; while [ "$(date +%s)" = "$now" ]; do sleep 0.05; done; }
 next_second
 send_as "$b" "$a" "all done"
 wait_for turn_over "$a" 1
@@ -122,6 +124,7 @@ rt 0 "one thread as JSON" --json "$an" "$bn"
 assert_eq "$(j '[(e["kind"], e["from"]["nick"], e["link"], e.get("queued")) for e in d["entries"] if e["kind"] == "message"]')" \
   "[('message', '$an', 'next', False), ('message', '$an', 'none', True), ('message', '$an', 'exact', False), ('message', '$bn', 'next', False)]" \
   "first, queued, numbered, and the report, which is the first prompt of its pane"
+assert_eq "$(j '" ".join(e["kind"][0] for e in d["entries"])')" "m m r m r m r" "each prompt after the reply it followed"
 assert_eq "$(j 'd["entries"][0]["text"] + "|" + d["entries"][0]["from"]["session"] + "|" + d["entries"][0]["to"]["session"]')" \
   "read the brief|api|web" "text and sessions"
 assert_contains "$(j '[e["text"] for e in d["entries"] if e["id"] == d["entries"][0]["reply"]][0]')" \
