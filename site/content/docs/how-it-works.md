@@ -32,6 +32,7 @@ scripts/roost-agent-state   # hook target that records agent state
                             #    turn's reply from the Stop payload)
 scripts/roost-status        # status-bar roll-up of agent-pane counts
 scripts/roost-switch        # fzf agent switcher, panes grouped by window (prefix a)
+scripts/roost-threads       # fzf popup of what panes sent each other (prefix t)
 scripts/roost-notify        # cross-platform desktop notification delivery
 scripts/roost-doctor        # preflight checks (tmux version, truecolor, fzf, JSON
                             #   reader, hooks, adapter links, notifier)
@@ -50,6 +51,6 @@ adapters/opencode/roost.js  # opencode plugin: state + the turn's reply
 adapters/copilot/extension.mjs  # GitHub Copilot CLI extension, same two jobs
 ```
 
-Requires `fzf` for the `prefix a` switcher (it degrades to a hint if missing); everything else is plain tmux and bash.
+Requires `fzf` for the popups on `prefix a`, `prefix o` and `prefix t` (each degrades to a hint if missing); everything else is plain tmux and bash. `prefix t` and `roost thread` also need Python 3.
 
 This layout is also in the repo `README.md`, which is where contributor-facing notes belong — see [Contributing](https://github.com/beatzball/roost#contributing) for building, testing and the live adapter smoke tests.

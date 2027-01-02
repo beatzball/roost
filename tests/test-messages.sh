@@ -4,7 +4,7 @@ set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 
 work="$(mktemp -d /tmp/amx.XXXX)"; sock="$work/roost"
-trap 'tmux -S "$work/roost" kill-server 2>/dev/null; tmux -S "$work/restored/roost" kill-server 2>/dev/null; rm -rf "$work"' EXIT
+trap 'tmux -S "$work/roost" kill-server 2>/dev/null; tmux -S "$work/restored/roost" kill-server 2>/dev/null; roost_test_nested_teardown; tmux -S "$work/lasting" kill-server 2>/dev/null; rm -rf "$work"' EXIT
 export HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state"
 export COPILOT_HOME="$work/copilot" CODEX_HOME="$work/codex" PI_CODING_AGENT_DIR="$work/pi"
 export CLAUDE_SETTINGS="$work/claude/settings.json" CLAUDE_CONFIG_DIR="$work/claude"
@@ -408,4 +408,39 @@ assert_file_absent "$ROOST_RECORD_ROOT/messages-swept" "all resets cleanup clock
 cutoff="$(cat "$ROOST_RECORD_ROOT/messages-since")"
 [ "$cutoff" -gt 123 ]
 assert_true $? "forget all immediately establishes a new cutoff"
+
+# The way to turn saving off for good that the docs give: one line in the
+# user's roost.conf. On a server that roost itself starts, because roost reads
+# that file there. A running server takes the line with `prefix r`, and a new
+# one at its start.
+export ROOST_SOCKET="$work/lasting"
+L() { tmux -S "$ROOST_SOCKET" "$@"; }
+# start — a new server with one agent in $agent. `roost session` ends in an
+# attach, which needs a terminal and fails here: the server stays.
+start() {
+  R session api </dev/null >/dev/null 2>&1
+  L set -g @roost-send-enter-delay 0.15
+  L set -g @roost-send-turn-timeout 2
+  agent="$(L new-window -dP -F '#{pane_id}' -t api: "exec $work/claude /bin/sh $HERE/tests/fixtures/turn-agent.sh $hook 0.5 0")"
+  for i in {1..200}; do L capture-pane -pt "$agent" | grep -q READY && break; sleep 0.05; done
+  saved_in="$ROOST_RECORD_ROOT/$(L display -p '#{start_time}-#{pid}')/${agent#%}/messages"
+}
+start
+send_rc 0 "$agent" "open words"
+assert_eq "$(tail -1 "$saved_in/000001")" "open words" "control: without the line the text is saved"
+mkdir -p "$XDG_CONFIG_HOME/roost"
+echo "set -s @roost-save-messages off" > "$XDG_CONFIG_HOME/roost/roost.conf"
+roost_test_nested_client "$ROOST_SOCKET" api || { echo "  FAIL: no client attached"; exit 1; }
+tmux -S "$ROOST_TEST_OUTER_SOCK" send-keys -t outer:0 C-s r
+for i in {1..200}; do [ "$(L show -sqv @roost-save-messages)" = off ] && break; sleep 0.05; done
+send_rc 0 "$agent" "hushed words"
+assert_contains "$(cat "$saved_in/000002")" "kept 0" "prefix r reads the line on a running server"
+L kill-server
+for i in {1..200}; do L list-sessions >/dev/null 2>&1 || break; sleep 0.05; done
+start
+send_rc 0 "$agent" "hushed words"
+assert_contains "$(cat "$saved_in/000001")" "kept 0" "a new server starts with the line"
+grep -rq "open words" "$ROOST_RECORD_ROOT"; assert_true $? "control: the search finds saved text"
+grep -rq "hushed words" "$ROOST_RECORD_ROOT" --include='00000[0-9]' --exclude-dir=replies
+assert_eq "$?" 1 "no text is saved after the line is there"
 exit "$ROOST_TESTS_FAIL"

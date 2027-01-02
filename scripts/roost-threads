@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# roost-threads — fzf popup to read what panes sent each other (#451,
+# docs/airig/specs/2027-01-01-thread-view-design.md section 10). Bound to
+# `prefix + t`; run inside a display-popup, like scripts/roost-switch.
+#
+# The threads are on the left, newest first, and the thread under the cursor is
+# on the right, its newest message at the bottom. Enter goes to the pane that
+# spoke last. It is read only: you answer with `roost send`.
+#
+# scripts/roost-thread.py, the reader behind `roost thread`, does the reading.
+# The popup does not run `roost thread` itself: for one thread that opens the
+# agents' transcripts, and then it runs the cleanup, and a preview runs at each
+# cursor move.
+#
+# fzf runs the preview as a separate command, so this script is its own helper:
+#
+#   roost-threads                the popup
+#   roost-threads --rows         print the rows: KEY, a tab, the line to show
+#   roost-threads --preview KEY  print the newest lines of one thread
+#   roost-threads --target KEY   print the pane that Enter goes to; 1 for none
+#
+# KEY names the two ends of a thread. It is made so that no text of another
+# pane is in it (`handle` in roost-thread.py), because fzf pastes it into a
+# command line.
+set -u
+
+# Socket, in the switcher's order: ROOST_THREADS_SOCK (test seam, a path), else
+# the server we run inside, else the shared production server by name. As
+# there, the wrong server would move somebody's focus.
+tmx() {
+  if [ -n "${ROOST_THREADS_SOCK:-}" ]; then tmux -S "$ROOST_THREADS_SOCK" "$@"
+  elif [ -n "${TMUX:-}" ]; then tmux -S "${TMUX%%,*}" "$@"
+  else tmux -L roost "$@"; fi
+}
+
+# Beside this script, and not through $ROOST_HOME, for the reason that
+# roost-switch gives. Parameter expansion, so that "no fzf" can be said with
+# nothing on PATH.
+case "${BASH_SOURCE[0]}" in
+  */*) TH_HERE="${BASH_SOURCE[0]%/*}" ;;
+  *)   TH_HERE=. ;;
+esac
+. "$TH_HERE/lib/roost-fzf.sh"
+. "$TH_HERE/lib/roost-record.sh"
+. "$TH_HERE/lib/roost-message.sh"
+. "$TH_HERE/lib/roost-pane-id.sh"
+roost_record_root
+roost_message_minutes
+
+# say TEXT — on the status line of TH_CLIENT, because the popup closes. Five
+# seconds, since tmux's own 750 ms is too short for a sentence. With no client
+# to show it to (a headless run) it is printed.
+say() {
+  [ -n "$TH_CLIENT" ] && tmx display-message -c "$TH_CLIENT" -d 5000 "$1" 2>/dev/null \
+    || printf '%s\n' "$1"
+}
+
+# reader ARGS... — the reader, on what was saved. Never with --transcripts.
+reader() {
+  local args=(--minutes "$ROOST_MESSAGE_MINUTES")
+  if roost_pane_name__root; then args+=("--names=$ROOST_PANE_NAME_ROOT"); fi
+  python3 -I "$TH_HERE/roost-thread.py" "$ROOST_RECORD_ROOT" "${args[@]}" "$@"
+}
+
+preview() {
+  local width="${FZF_PREVIEW_COLUMNS:-}" bold=(--bold)
+  case "$width" in ''|*[!0-9]*|?????*) width=80 ;; esac
+  # https://no-color.org — any non-empty value.
+  [ -z "${NO_COLOR:-}" ] || bold=()
+  reader --preview "$1" --width "$width" ${bold[@]+"${bold[@]}"}
+}
+
+# target KEY -> TH_PANE, the live pane to go to: who spoke last, else the other
+# end. 1 when neither is live on this server.
+#
+# The reader is asked again, and not the row, because the list does not reload
+# and the preview shows a message that came after it. Only a stable ID finds a
+# pane. A label is not a pane, and a number from before stable IDs can be
+# another pane's by now.
+target() {
+  local key="$1" ends end
+  ends="$(reader --last "$key" 2>/dev/null)"
+  # Deleted since the list was made: the key still says who they were.
+  [ -n "$ends" ] || ends="$(printf '%s\n' "${key%%,*}" "${key#*,}")"
+  while IFS= read -r end; do
+    case "$end" in
+      id:*) if roost_pane_id_find tmx "${end#id:}"; then TH_PANE="$ROOST_PANE_ID_PANE"; return 0; fi ;;
+    esac
+  done <<< "$ends"
+  return 1
+}
+
+case "${1:-}" in
+  --rows)    reader --rows; exit ;;
+  --preview) preview "${2:-}"; exit ;;
+  --target)  target "${2:-}" || exit 1; printf '%s\n' "$TH_PANE"; exit 0 ;;
+esac
+
+# The client that pressed the key, asked once and before anything else, as in
+# scripts/roost-omnibar. With no name, tmux takes the client that had the last
+# input, and typing in a popup is no input to it: a key in another terminal
+# while the popup is open would make that one move.
+TH_CLIENT="$(tmx display-message -p '#{client_name}' 2>/dev/null || true)"
+
+if [ "$(fzf_tier)" = none ]; then
+  say "roost: install fzf to use the thread popup"
+  exit 0
+fi
+if [ -z "$ROOST_RECORD_ROOT" ]; then
+  say "roost: no record directory, so no messages are saved. Check ROOST_RECORD_DIR."
+  exit 0
+fi
+# Run it, rather than look for it, as `roost thread` does.
+if ! python3 -I -c '' >/dev/null 2>&1; then
+  say "roost: the thread popup needs Python 3, and python3 did not run"
+  exit 0
+fi
+# The first use of this version sets the time before which a turn is an old
+# one. Without it the list would leave every old turn out.
+roost_message_since 2>/dev/null || true
+if ! rows="$(reader --rows 2>/dev/null)"; then
+  say "roost: the messages could not be read. Run roost thread to see why."
+  exit 0
+fi
+if [ -z "$rows" ]; then
+  say "roost: no messages between panes yet. This sends one: roost send NAME TEXT"
+  exit 0
+fi
+
+# What this fzf can do is asked of fzf, flag by flag (scripts/lib/roost-fzf.sh).
+# The preview needs 0.31, for the second layout in a narrow terminal, and
+# load:pos needs 0.36. Without them it is a plain list, where Enter still works.
+#
+# `follow` starts the preview at its end. `wrap` is for a line that came out
+# wider than roost-thread.py counted: the reader fits the lines itself.
+window='right,55%,follow,wrap,<60(down,50%,follow,wrap)'
+look=()
+if fzf_has --preview x --preview-window "$window"; then
+  # As in roost-switch: the path goes through the environment, and $SHELL is sh.
+  export ROOST_THREADS_SELF="$0"
+  look=(--preview '"$ROOST_THREADS_SELF" --preview {1}' --preview-window "$window")
+fi
+places=0
+if fzf_has --bind 'load:pos(1)'; then places=1; fi
+
+note="enter: go to the pane that spoke last"
+typed="" line=1
+# fzf ends at Enter. When nobody was moved it starts again as it was, which
+# needs nothing of an old fzf and looks like a popup that stayed.
+while :; do
+  place=()
+  # Without typed text only: then the line in the list is the line on screen.
+  if [ "$places" = 1 ] && [ -z "$typed" ]; then place=(--bind "load:pos($line)"); fi
+  # --no-hscroll: a match far to the right must not push the names out.
+  picked="$(printf '%s\n' "$rows" | SHELL=/bin/sh fzf --with-nth=2.. --delimiter='\t' \
+    --no-hscroll --reverse --prompt='thread > ' --no-info --print-query --query="$typed" --header="$note" \
+    ${look[@]+"${look[@]}"} ${place[@]+"${place[@]}"})" || exit 0
+  # The first line is what was typed, the second is the row.
+  typed="${picked%%$'\n'*}"
+  key="${picked#*$'\n'}"
+  key="${key%%$'\t'*}"
+  note="No live pane in that thread. Pick another, or Esc."
+  if target "$key"; then
+    # One command for the session, the window and the pane, as in
+    # scripts/roost-do. A pane that closed since is an error then. With three,
+    # the first would have gone to some other session.
+    tmx switch-client -c "$TH_CLIENT" -t "$TH_PANE" 2>/dev/null && exit 0
+    note="That pane just closed. Press Enter again, or Esc."
+  fi
+  line="$(printf '%s\n' "$rows" | awk -F'\t' -v key="$key" '$1 == key { print NR; exit }')"
+done

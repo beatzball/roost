@@ -678,116 +678,6 @@ Three things to know:
 - The default sender address is checked against the server. A label passed
   with `--from` is a claim made by the caller.
 
-### Keep or delete prompts
-
-`roost send` saves the text it submits to an agent, including a queued prompt or
-one that times out waiting for a turn (exit `4`). A bare Enter, text you type
-yourself and text sent to a shell, pager or log viewer leave no message.
-`roost fanout add` saves the worker's first prompt unless you use `--no-prompt`.
-
-The **receiving pane** owns the file. Its `messages/` directory sits beside
-`replies/` under `${XDG_STATE_HOME:-~/.local/state}/roost/panes/BOOT/NUMBER/`.
-Each file holds the prompt, the sender's label, the receiver's ID, the session
-names when known, the time, the badge and the last turn number at delivery.
-Roost cuts text at 256 KB and keeps the original byte count. Set
-`ROOST_RECORD_DIR` to an absolute directory to move the records, or to an empty
-string to disable recording.
-
-Roost keeps the newest 100 messages per pane (`ROOST_RECORD_KEEP`) for up to
-90 days, even while the pane is live. Setting `ROOST_RECORD_DAYS` below 90
-shortens that period. The default 30 days for closed replies leaves the prompt
-limit at 90. Once an hour has passed, the next `send`, `fanout add` or `thread`
-cleans up expired text across all panes. Files can stay on disk while roost is unused.
-
-To keep secrets out of new prompts on disk, run either command on the roost server:
-
-```sh
-tmux -L roost set -s @roost-save-messages off
-tmux -L roost set -p -t %12 @roost-save-messages off
-```
-
-The first setting covers the server. The second sets a pane override, which wins
-regardless of who sends. Roost still keeps the header with `kept 0`. The option
-does not erase existing text or change the agent's own transcript.
-
-`roost forget TGT` deletes that pane's received prompts, replies and other pane
-records, including those from before a restore. Use its name or stable ID even
-after it closes. The command reports how many records it removed. Prompts the
-pane sent to others stay with those receivers. Use `roost forget --gone` for
-closed records or `roost forget --all` for every record, event log and fan-out.
-
-### Read what panes sent each other: `roost thread`
-
-A thread is every prompt that two panes sent each other, with the replies.
-
-```sh
-roost thread                           # one line per thread, newest first
-roost thread swift-otter               # every thread of one pane
-roost thread swift-otter brave-heron   # the thread between two panes
-roost thread --session api             # only messages to or from that session
-```
-
-```
-swift-otter → brave-heron   14:02
-  Read .claude/briefs/part-2.md and follow it.
-brave-heron   14:31   turn 3
-  DONE. All 12 tests pass.
-```
-
-Name a pane by its name, its stable ID or `%N`. A closed pane works too. `human`
-is you, and a label that `roost send --from` gave is a name as well. If a pane
-and a label have the same name, you get the pane.
-
-`--limit N` shows the newest N messages, each with its reply. The default is 50.
-The list ignores it and counts every message. `--session NAME` goes by where
-each pane was when the message was sent, so a pane that moved keeps its old
-messages in the old session.
-
-Words after the time tell you what roost knows:
-
-| Words | Meaning |
-|---|---|
-| `next reply` | The first reply after this prompt. Roost did not see the prompt start that turn, and a person can have typed in between |
-| `answer not known` | The prompt went into a running turn or an open dialog. Roost cannot tell which reply answers it |
-| `prompt not kept` | `@roost-save-messages` was `off` for the receiver, or the turn is from before roost kept prompts |
-| `from transcript` | The turn is from before roost kept prompts, and roost found this one in the agent's own transcript |
-| `interrupted`, `died` | The turn ended that way |
-
-Roost began to keep prompts when you first ran a version with `roost thread`. For
-an older turn it saved only the reply and who sent the prompt. When you open a
-thread, it looks for that prompt in the transcript of the Claude Code or Codex
-pane that got it, up to 90 days back. It shows a prompt only when the time of the
-send and the reply both match one place in the transcript. Nothing it finds is
-saved. It does not look when `@roost-save-messages` is `off` for the server or
-for that pane, or when no roost server is running to ask.
-
-The list counts these turns too, but never opens a transcript. It shows the last
-reply, or `no saved text`. `--session` leaves them out, because roost does not know
-which session they were in, and a note on stderr gives their number.
-
-Control characters are removed, so a message cannot drive your terminal.
-The command needs Python 3. Exit `2` means no such target. A pane with no
-messages is exit `0`, with a note on stderr.
-
-`--json` prints one document for a program, with the text unchanged. With a
-target it holds `entries`, oldest first:
-
-```json
-{"schema":1,"command":"thread","entries":[{"kind":"message","id":"1798837326-68579/163/m1","at":1798858925,"from":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":"api"},"to":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":"api"},"text":"Read the brief.","source":"saved","bytes":15,"truncated":false,"queued":false,"reply":"1798837326-68579/163/t3","link":"exact"},{"kind":"reply","id":"1798837326-68579/163/t3","at":1798860660,"from":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":null},"to":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":null},"text":"DONE.","turn":3,"outcome":null,"answers":"1798837326-68579/163/m1","link":"exact"}]}
-```
-
-- `link` is `exact`, `next` (the `next reply` above) or `none`.
-- `source` is `saved`, `transcript` (the `from transcript` above) or `none`. With
-  `none`, `text` is `null`: the prompt was not kept.
-- `bytes` is the full length of the prompt. It is `null` for a turn from before
-  roost kept prompts whose text was not found.
-- `queued` is true for a prompt that went into a running turn or an open dialog.
-- A label or `human` is in `label`, and its `id` is `null`.
-- `outcome` is `interrupted`, `died` or `null`.
-
-With no target it holds `threads`, newest first, each with its two `ends`, the
-number of `messages`, `last_at` and `last_text`.
-
 ### Wait for a busy agent: `roost send --when-idle`
 
 A plain `send` pastes at once. Into an agent that is ⏳ working, the text waits in the harness's input line and lands in the middle of the turn that is running: the agent folds it into that turn, and `send` has no new turn to name. `--when-idle` holds the send until the target stops reading `working`, then sends it the ordinary way:
@@ -1023,6 +913,10 @@ deliberate about it:
 You can check the first two yourself with `prefix + =`, which lists tmux's
 buffers: a send should add nothing to it.
 
+Roost also saves the text of the prompt in a file, so that you can
+[read it later](#read-what-your-agents-said-to-each-other). That section says for
+how long, and how to turn it off.
+
 ### Privacy of an open dialog
 
 A tool request can include secrets, file contents and whole shell commands.
@@ -1151,6 +1045,167 @@ Three limits:
 A target that was gone used to exit `0`. If a script relied on that, it now sees `2`. A `set -e` script stops on a dead agent rather than continuing. An interrupted turn used to exit `0` too; it now exits `5`.
 
 **A Claude Code pane stays busy while its own background work runs.** A turn that started a `run_in_background` command, a background agent or a `Monitor` is not over when its answer lands: Claude's `Stop` lists the work still running, roost keeps the pane `working` (its badge reads 🔄 `background (N)`, see [the background badge](/docs/state-badges#the-background-badge)), and `wait-done` keeps waiting — until the turn Claude starts by itself when that work ends, whose `Stop` lists nothing. The answer is still readable in the meantime: `roost read` prints it with a stderr note (`main reply; 2 tasks still running`), and `read --json` says `"final": false, "background": 2`. Work the agent hands to **another pane** (`roost spawn`, `roost split`) never holds it. A pane held this way reads `working` to `send`, which queues the text and prints no turn number. Claude Code only; the other harnesses do not report background work, so their badges are unchanged.
+
+## Read what your agents said to each other
+
+Your agents send each other work with `roost send`, and you do not see it
+happen. Roost saves each prompt and its reply, so you can read them later. All
+that two panes sent each other is a **thread**.
+
+There are two ways to read one: a popup, and a command. Both need Python 3, and
+both only read. To answer, use `roost send`.
+
+### The popup: `prefix t`
+
+The threads are on the left, the newest first. The thread under the cursor is on
+the right, with its newest message at the bottom.
+
+- **`Enter` goes to the pane that spoke last.** If that pane is closed, it goes
+  to the other one. If both are closed, the popup says so and stays open.
+- **Type to search** the names and the start of the newest text. `Esc` closes the
+  popup.
+- **`Shift-Up` and `Shift-Down` scroll the thread**, and so does the mouse wheel.
+  The popup has the newest 1,000 lines. `roost thread` has the rest.
+- **The list does not reload.** Open the popup again to see a new thread.
+
+The popup needs `fzf`, and says so without it. With an `fzf` older than 0.31 it is
+a plain list with no right side. It is tested on 0.44 and 0.74.
+
+### The command: `roost thread`
+
+```sh
+roost thread                           # one line per thread, newest first
+roost thread swift-otter               # every thread of one pane
+roost thread swift-otter brave-heron   # the thread between two panes
+roost thread --session api             # only messages to or from that session
+```
+
+```
+swift-otter → brave-heron   14:02
+  Read .claude/briefs/part-2.md and follow it.
+brave-heron   14:31   turn 3
+  DONE. All 12 tests pass.
+```
+
+Name a pane by its name, its stable ID or `%N`. A closed pane works too. A
+prompt sent from outside roost is from `human`, and a label that
+`roost send --from` gave is a name as well. If a pane and a label have the same
+name, you get the pane.
+
+`--limit N` shows the newest N messages, each with its reply. The default is 50.
+The list ignores it and counts every message. `--session NAME` goes by where
+each pane was when the message was sent, so a pane that moved keeps its old
+messages in the old session.
+
+Control characters are removed, so a message cannot drive your terminal. Exit
+`2` means no such target. A pane with no messages is exit `0`, with a note on
+stderr.
+
+### The words after the time
+
+They tell you what roost knows about a prompt or a reply:
+
+| Words | Meaning |
+|---|---|
+| `next reply` | The first reply after this prompt. Roost did not see the prompt start that turn, and a person can have typed in between |
+| `answer not known` | The prompt went into a running turn or an open dialog. Roost cannot tell which reply answers it |
+| `prompt not kept` | Saving was off for the pane that got it, or the prompt is an old one that was not found |
+| `from before roost kept prompts` | Only in the popup: an old prompt, and nobody looked for it yet. `roost thread` does |
+| `from transcript` | An old prompt that roost found in the agent's own transcript |
+| `cut: N bytes were sent` | The prompt was longer than roost saves |
+| `interrupted`, `died` | The turn ended that way |
+
+**Old prompts.** Roost began to keep prompts when you first ran a version with
+`roost thread`. For an older turn it saved only the reply and who sent the prompt.
+When you open such a thread with `roost thread NAME`, it looks for the prompt in
+the transcript of the Claude Code or Codex pane that got it, up to 90 days back.
+It shows a prompt only when the time of the send and the reply both match one
+place in the transcript, and it saves nothing that it finds. It does not look
+when saving is off for the server or for that pane, or when no roost server is
+running to ask.
+
+The popup and the list never open a transcript. The list shows the last reply, or
+`no saved text`. `--session` leaves old turns out, because roost does not know
+which session they were in, and a note on stderr gives their number.
+
+### What roost saves, and for how long
+
+- **Each prompt that `roost send` submits to an agent**, also one that is queued or
+  that times out waiting for a turn (exit `4`), and the first prompt that
+  `roost fanout add` gives a worker, unless you use `--no-prompt`.
+- **Not** a bare Enter, text that you type into a pane yourself, or text sent to a
+  shell, a pager or a log viewer.
+
+A saved prompt has its text, who sent it, who got it, the session names when
+known, the time, the badge and the last turn number. Roost cuts the text at 256 KB
+and keeps the original byte count.
+
+Roost keeps the newest 100 prompts for each pane (`ROOST_RECORD_KEEP`), for up to
+90 days, even while the pane is live. `ROOST_RECORD_DAYS` below 90 makes that
+shorter. The replies of a closed pane go after 30 days, but not before its last
+prompt does. The next `send`, `fanout add` or `thread` deletes what
+is too old, once an hour at most, so text can stay on disk while you do not use
+roost.
+
+The files are on your machine only, in the record of the pane that **got** the
+prompt: `messages/`, beside `replies/`, in
+`${XDG_STATE_HOME:-~/.local/state}/roost/panes/BOOT/NUMBER/`. Set
+`ROOST_RECORD_DIR` to an absolute directory to move all records, or to an empty
+string to keep none.
+
+### Turn it off, or delete it
+
+To keep the text of new prompts off the disk for good, put this line in
+`~/.config/roost/roost.conf`:
+
+```sh
+set -s @roost-save-messages off
+```
+
+Each roost server reads that file when it starts. A server that already runs does
+not see the line until you press `prefix r`.
+
+These two commands act at once, but only until the server stops:
+
+```sh
+tmux -L roost set -s @roost-save-messages off            # every pane
+tmux -L roost set -p -t %12 @roost-save-messages off     # one pane, whoever sends to it
+```
+
+The value of a pane wins over the value of the server. It does not come back when
+roost restores the pane after a restart. If your prompts can hold secrets, use the
+line in `roost.conf`, which is for the whole server.
+
+Roost still saves who sent a prompt and when, but not its text. Replies are still
+saved. The setting does not delete old text, and it does not change the agent's
+own transcript.
+
+`roost forget TGT` deletes the prompts that a pane got, its replies and its other
+records, also those from before a restore. Use its name or stable ID even after it
+closes. It prints how many records it deleted. Prompts that the pane sent to
+others stay with those panes. `roost forget --gone` is for all closed panes, and
+`roost forget --all` is for every record, the event log and every fan-out.
+
+### `roost thread --json`
+
+`--json` prints one document for a program, with the text unchanged. With a
+target it holds `entries`, oldest first:
+
+```json
+{"schema":1,"command":"thread","entries":[{"kind":"message","id":"1798837326-68579/163/m1","at":1798858925,"from":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":"api"},"to":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":"api"},"text":"Read the brief.","source":"saved","bytes":15,"truncated":false,"queued":false,"reply":"1798837326-68579/163/t3","link":"exact"},{"kind":"reply","id":"1798837326-68579/163/t3","at":1798860660,"from":{"id":"p-q4n-rev-7","nick":"brave-heron","label":null,"session":null},"to":{"id":"p-7ha-81p-3","nick":"swift-otter","label":null,"session":null},"text":"DONE.","turn":3,"outcome":null,"answers":"1798837326-68579/163/m1","link":"exact"}]}
+```
+
+- `link` is `exact`, `next` (the `next reply` above) or `none`.
+- `source` is `saved`, `transcript` (the `from transcript` above) or `none`. With
+  `none`, `text` is `null`: the prompt was not kept.
+- `bytes` is the full length of the prompt. It is `null` for a turn from before
+  roost kept prompts whose text was not found.
+- `queued` is true for a prompt that went into a running turn or an open dialog.
+- A label or `human` is in `label`, and its `id` is `null`.
+- `outcome` is `interrupted`, `died` or `null`.
+
+With no target it holds `threads`, newest first, each with its two `ends`, the
+number of `messages`, `last_at` and `last_text`.
 
 ## Close one agent: `roost close`
 
