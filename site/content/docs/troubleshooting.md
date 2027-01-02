@@ -152,6 +152,12 @@ The agent switcher needs `fzf`. Without it, the binding degrades to a hint. Inst
 
 If it opens as a plain list — no preview, no reload — your `fzf` is older than the live switcher needs. `roost doctor` names this; upgrading `fzf` fixes it.
 
+## `prefix t` shows a clock, or no threads
+
+A clock means that the server still has tmux's own key. Press `prefix r` to reload roost's config.
+
+With no threads yet, the status line says so: no agent sent another one a prompt with `roost send`. The popup also needs `fzf` and Python 3, and names the one that is missing.
+
 ## The tab separators look wrong
 
 You need a powerline or Nerd Font. Or run `roost settings` and pick the plain-separator style — it applies live, no restart.

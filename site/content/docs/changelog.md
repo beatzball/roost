@@ -29,6 +29,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
   Claude Code or Codex transcript, up to 90 days back, and marks it
   `from transcript`. `@roost-save-messages off` turns that off. (#451)
 
+- `prefix t` opens the same threads in an fzf popup, with the thread under the
+  cursor beside the list. `Enter` goes to the pane that spoke last. This key
+  was tmux's clock. On a running server, press `prefix r` to get it. (#451)
+
 ### Changed
 
 - `roost forget` removes received messages and replies across restores,

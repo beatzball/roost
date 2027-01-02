@@ -44,6 +44,7 @@ The prefix is **`Ctrl-s`** and the bindings mirror a typical GNU-Screen-style tm
 | `prefix a` | **agent switcher** — fzf popup of all agents + state + elapsed time, with a live preview (see [below](#the-agent-switcher)) |
 | `prefix b` | **go to the most urgent agent** (error, else blocked, else asking) |
 | `prefix o` | **omnibar** — fzf popup of roost actions: start a preset, open a file an agent named, move a pane, send a brief, close the done panes (see [below](#the-omnibar)) |
+| `prefix t` | **threads** — fzf popup of what your agents sent each other (see [Driving a Fleet](/docs/driving-a-fleet#read-what-your-agents-said-to-each-other)). It replaces tmux's clock |
 | `prefix r` | reload roost config |
 | `prefix S` | **settings** — change theme/glyphs/separator/notifications/tab bar, live |
 

@@ -56,7 +56,8 @@ This is what a session looks like:
 - `git`
 - A powerline/Nerd Font for the tab separators — or run `roost init` and pick the plain-separator fallback
 - An agent that can report its state, for the badges — Claude Code, opencode (1.x and 2), GitHub Copilot CLI, pi, OpenAI Codex CLI and Antigravity CLI all have adapters here. [agy needs no install step](/docs/state-badges#antigravity-cli). The installer wires the other agents you have; anything else calls `roost state`. The view itself works without any of them
-- Optional: `fzf` (for the `prefix a` agent switcher)
+- Optional: `fzf` (for the popups: the `prefix a` agent switcher, the `prefix o` omnibar and the `prefix t` threads)
+- Optional: `python3` (for `prefix t` and `roost thread`, which show what your agents sent each other)
 - Optional: [`preen`](https://github.com/beatzball/preen) (renders an agent's markdown for `roost read --render`; without it that flag prints the raw text)
 
 ## Install

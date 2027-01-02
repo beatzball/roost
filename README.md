@@ -69,7 +69,10 @@ need to hack on roost itself.
   inside roost. Passing your own `--settings` disables badges for that run.
   The installer wires the other agents you have; anything else calls
   `roost state`. The view itself works without any of them
-- Optional: `fzf` (for the `prefix a` agent switcher)
+- Optional: `fzf` (for the popups: the `prefix a` agent switcher, the
+  `prefix o` omnibar and the `prefix t` threads)
+- Optional: `python3` (for `prefix t` and `roost thread`, which show what your
+  agents sent each other)
 - Optional: [`preen`](https://github.com/beatzball/preen) (renders an agent's
   markdown for `roost read --render`; without it that flag prints the raw text)
 
@@ -235,7 +238,9 @@ roost init     # pick theme, glyph set, separator style; print the Claude hooks
 roost          # start/attach the default session ("main")
 ```
 
-The prefix is `Ctrl-s`. Detach with `prefix d`, like any tmux.
+The prefix is `Ctrl-s`. Detach with `prefix d`, like any tmux. `prefix a` lists
+your agents, and `prefix t` shows what they sent each other. All keys:
+[roosting.dev/docs/using-roost](https://roosting.dev/docs/using-roost#keys).
 
 Badges come from the wiring the installer already did. If a pane is not
 badging, `roost doctor` names the harness and ends that line with
@@ -316,6 +321,8 @@ scripts/roost-status        # status-bar roll-up of agent-pane counts
 scripts/roost-switch        # fzf agent switcher, panes grouped by window (prefix a)
 scripts/roost-omnibar       # fzf popup of actions in two steps (prefix o); glue
                             #   over `roost do` --list, --inputs and --choices
+scripts/roost-threads       # fzf popup of what panes sent each other (prefix t)
+scripts/roost-thread.py     # the reader behind it and behind `roost thread` (#451)
 scripts/roost-do            # `roost do` (#328): the five built-ins, the actions
                             #   files and their loader, the placeholder rewrite,
                             #   and the file finder over a reply and a screen
@@ -392,8 +399,9 @@ tests/                      # the shell test suite
 docs/known-gaps.md          # shipped risks and why each was left
 ```
 
-Everything is plain tmux and bash. `fzf` is needed only for the `prefix a`
-switcher (it degrades to a hint if missing).
+Everything is plain tmux and bash. `fzf` is needed only for the popups on
+`prefix a`, `prefix o` and `prefix t` (each degrades to a hint if missing).
+`prefix t` and `roost thread` also need Python 3.
 
 ## How it works
 
