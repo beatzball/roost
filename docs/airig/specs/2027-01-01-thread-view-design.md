@@ -178,7 +178,7 @@ something in between.
 message sent during plain text was answered by the turn after it. The prompt hook
 ran at once in both cases, with the running turn's `prompt_id`. So neither
 `after_turn + 1` nor `after_turn + 2` is right, and a wrong one would show another
-pane's answer. Section 11 says how to close this later. A worker that reports
+pane's answer. #452 is the work to close this. A worker that reports
 back with `roost send` is in the thread in any case.
 
 A reply and a later `roost send` from B to A are two entries. B said both.
@@ -315,10 +315,9 @@ With no fzf, it says so, as the switcher does.
 - **The reply to a queued message.** Claude's `Stop` carries a `prompt_id`, and
   its transcript says if a queued message went into the running turn
   (`queued_command`) or became a turn of its own. Each other harness must be
-  measured first.
-- Opening a file that a message names.
-- A time filter, and a reply box in the popup.
-- Sends with an unknown result.
+  measured first (#452).
+- Opening a file that a message names, a time filter, a reply box in the popup,
+  and sends with an unknown result (#453).
 - Threads for one job with many panes.
 - Messages on other machines (#85), and personas.
 - The browser view. That is boardwalk's work, on the JSON in section 9.
@@ -364,7 +363,8 @@ On a private server with fixture agents that run the real `roost-agent-state`:
 
 One pull request each:
 
-1. Save, delete and forget messages (sections 3 to 5). History starts to collect.
+1. Save, delete and forget messages (sections 3 to 5), and write
+   `messages-since` (section 7). History starts to collect.
 2. The command and the JSON (sections 6, 8 and 9).
 3. The popup and the docs (section 10).
 4. Turns from before this feature (section 7).
