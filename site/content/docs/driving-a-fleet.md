@@ -674,9 +674,47 @@ Three things to know:
 - **The pasted text is unchanged.** Use `[from $me]` in the text if the
   receiver needs your address in the prompt itself. `--from` sets the label
   kept beside the turn.
-- **No turn, no label.** The label is kept only when `send` names a turn (the `%N TURN` line), so every case above that prints nothing keeps nothing: a pane that is not an agent, a target already mid-turn, replies not recorded, a turn that errored. A pane straight from `roost spawn claude` has no badge until its first prompt, so that first prompt is not numbered and keeps no label either; every later one does.
+- **No turn number, no reply label.** A queued or first prompt can still have a sender in its own message file. The reply gets a `sent_by` label only when `send` can name the turn and write the recording cutoff.
 - The default sender address is checked against the server. A label passed
   with `--from` is a claim made by the caller.
+
+### Keep or delete prompts
+
+`roost send` saves the text it submits to an agent, including a queued prompt or
+one that times out waiting for a turn (exit `4`). A bare Enter, text you type
+yourself and text sent to a shell, pager or log viewer leave no message.
+`roost fanout add` saves the worker's first prompt unless you use `--no-prompt`.
+
+The **receiving pane** owns the file. Its `messages/` directory sits beside
+`replies/` under `${XDG_STATE_HOME:-~/.local/state}/roost/panes/BOOT/NUMBER/`.
+Each file holds the prompt, the sender's label, the receiver's ID, the session
+names when known, the time, the badge and the last turn number at delivery.
+Roost cuts text at 256 KB and keeps the original byte count. Set
+`ROOST_RECORD_DIR` to an absolute directory to move the records, or to an empty
+string to disable recording.
+
+Roost keeps the newest 100 messages per pane (`ROOST_RECORD_KEEP`) for up to
+90 days, even while the pane is live. Setting `ROOST_RECORD_DAYS` below 90
+shortens that period. The default 30 days for closed replies leaves the prompt
+limit at 90. Once an hour has passed, the next send or fan-out cleans up expired
+text across all panes. Files can stay on disk while roost is unused.
+
+To keep secrets out of new prompts on disk, run either command on the roost server:
+
+```sh
+tmux -L roost set -s @roost-save-messages off
+tmux -L roost set -p -t %12 @roost-save-messages off
+```
+
+The first setting covers the server. The second sets a pane override, which wins
+regardless of who sends. Roost still keeps the header with `kept 0`. The option
+does not erase existing text or change the agent's own transcript.
+
+`roost forget TGT` deletes that pane's received prompts, replies and other pane
+records, including those from before a restore. Use its name or stable ID even
+after it closes. The command reports how many records it removed. Prompts the
+pane sent to others stay with those receivers. Use `roost forget --gone` for
+closed records or `roost forget --all` for every record, event log and fan-out.
 
 ### Wait for a busy agent: `roost send --when-idle`
 
@@ -1629,7 +1667,7 @@ A hook call that changes nothing writes nothing. A `Stop` that roost holds back 
 
 **Where it lives.** In `events/` inside the kept-replies directory — `${XDG_STATE_HOME:-~/.local/state}/roost/panes/events` — readable by you alone. `ROOST_EVENTS=/some/dir` moves it, and `ROOST_EVENTS=""` turns it off. It is also off whenever kept replies are off (`ROOST_RECORD_DIR=""`), unless `ROOST_EVENTS` names a directory; then it is on, and `turn` is `null`. It keeps at least the newest `ROOST_EVENTS_KEEP` lines (default `5000`) and at most a quarter more.
 
-**Clearing it.** `roost forget --all` clears the log. `roost forget TGT` and `roost forget --gone` do not: they remove kept replies only, so a pane's lines — with the dialog text in `reason` — stay until they rotate out. Cutting one pane's lines out would move every cursor after them.
+**Clearing it.** `roost forget --all` clears the log. `roost forget TGT` and `roost forget --gone` do not: they remove pane records, including received prompts and replies, so a pane's lines — with the dialog text in `reason` — stay until they rotate out. Cutting one pane's lines out would move every cursor after them.
 
 What it does not report:
 

@@ -413,7 +413,15 @@ assert_eq "$(tail -n 1 "$FAKE_ARGV_DIR/claude")" "$(fp "$D9/workers/cl/task.md" 
 assert_eq "$(cat "$D9/workers/cl/harness")" claude "harness is claude"
 assert_eq "$(cat "$D9/workers/cl/cmd")" "'claude' '--permission-mode' 'default'" "cmd is the command as handed"
 rm -f "$FAKE_ARGV_DIR/claude"
+# A launch is also subject to the receiver's server text policy.
+T set -s @roost-save-messages off
 rr fanout add "$f9" cl2 "$work/task.md" "$work/bin/claude" --session-id 11111111-2222-4333-8444-555555555555 --name mine
+T set -su @roost-save-messages
+cl2="$(cat "$D9/workers/cl2/tmux_pane")"
+cl2_boot="$(cat "$D9/workers/cl2/boot")"
+private="$work/records/$cl2_boot/${cl2#%}/messages/000001"
+assert_contains "$(cat "$private")" 'kept 0' "worker respects server opt out"
+assert_eq "$(tail -1 "$private")" "" "worker saves no private prompt text"
 wait_until 10 file_has "$FAKE_ARGV_DIR/claude"
 assert_eq "$(cat "$D9/workers/cl2/session")" 11111111-2222-4333-8444-555555555555 "a CMD that names its session id keeps it, and it is recorded"
 assert_eq "$(grep -c -- '--session-id' "$FAKE_ARGV_DIR/claude")" 1 "no second --session-id is added"
@@ -458,12 +466,20 @@ touch '$work/ran-as-shell'" "a line that is exactly REPORT does not end the repo
 # The first turn's sent_by, what `send --from` writes (#56).
 pcl="$(cat "$D9/workers/cl/tmux_pane")"; bcl="$(cat "$D9/workers/cl/boot")"
 assert_eq "$(cat "$work/records/$bcl/${pcl#%}/replies/000001.sent_by" 2>/dev/null)" human "turn 1's sent_by is the fan-out's by"
+# The command-line brief belongs to the worker before its first hook.
+brief="$work/records/$bcl/${pcl#%}/messages/000001"
+assert_eq "$(sed '1,/^$/d' "$brief")" "$(fp "$D9/workers/cl/task.md" "$f9" cl)" "keeps the exact first prompt"
+assert_contains "$(cat "$brief")" "to $(cat "$D9/workers/cl/roost_id")" "brief addresses the stable worker"
+assert_contains "$(cat "$brief")" $'state none\nafter_turn 0' "first prompt precedes all turns"
+assert_file_absent "$brief.turn" "first prompt has no predicted link"
+assert_file_absent "$work/records/$bcl/${pcl#%}/replies/000001.message" "no first-turn link to sweep"
 rr fanout new --from "pane:%7"
 f10="$out"
 rr fanout add --no-prompt "$f10" lb "$work/task.md" sleep 600
 plb="$out"; blb="$(T display-message -p -t "$plb" '#{start_time}-#{pid}')"
 assert_eq "$(cat "$work/fanouts/$key/$f10/by")" "pane:%7" "a --from label is kept as given"
 assert_eq "$(cat "$work/records/$blb/${plb#%}/replies/000001.sent_by" 2>/dev/null)" "pane:%7" "and is the worker's turn-1 sent_by"
+assert_file_absent "$work/records/$blb/${plb#%}/messages" "--no-prompt has no message"
 T kill-pane -t "$plb"
 
 echo "=== events: one line each for new, add, done, gone and finish"

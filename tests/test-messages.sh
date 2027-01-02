@@ -267,4 +267,58 @@ T respawn-pane -kt "$empty" "exec $work/claude /bin/sh $work/badge working"
 send_rc 0 "$empty" cutoff
 assert_eq "$(cat "$work/out")" "$empty 1" "cutoff failure keeps the turn number"
 assert_file_absent "$empty_dir/replies/000001.sent_by" "cutoff failure suppresses attribution"
+
+# A restored pane has several boot keys. Seed one pre-identity record
+# and one identified record beside today's real deliveries.
+. "$HERE/scripts/lib/roost-pane-id.sh"
+nick="$(T show -pqvt "$multi" @roost-nick)"
+old="$ROOST_RECORD_ROOT/101-102/7"
+older="$ROOST_RECORD_ROOT/201-202/8"
+other="$ROOST_RECORD_ROOT/301-302/9"
+seed_history() {
+  roost_message_put "$old" "$sock" human "" "$receiver" dest none 0 restored on || exit 1
+  roost_record_ensure "$older" "$sock" || exit 1
+  printf '%s\n' "$receiver" > "$older/roost_id"
+}
+seed_history
+roost_message_put "$other" "$sock" "pane:$receiver" dest "$sender" moved none 0 "to $receiver" on
+# No identity file: a forged destination in the body cannot authorize
+# deletion, even when the real sender is the target.
+roost_message_put "$other" "$sock" "pane:$receiver" dest "$sender" moved none 0 "body
+to $receiver" on
+R forget "${nick}x" > "$work/out" 2>&1
+assert_eq "$?" 2 "mistyped name refused"
+roost_pane_id__new
+R forget "$ROOST_PANE_ID" > "$work/out" 2>&1
+assert_eq "$?" 2 "valid but never issued ID refused"
+test -f "$first"
+assert_true $? "typos leave receiver intact"
+# Exercise each spelling both while live and after closure. Only the
+# first pass has today's record. Later passes still find both old boots.
+for state in live closed; do
+  if [ "$state" = closed ]; then T kill-pane -t "$multi"; fi
+  for target in "$nick" "$receiver"; do
+    seed_history
+    out="$(R forget "$target")"
+    assert_true $? "forget $state $target"
+    expected_count=2
+    if [ "$state" = live ] && [ "$target" = "$nick" ]; then expected_count=3; fi
+    assert_contains "$out" "$expected_count records" "both previous boots counted ($state $target)"
+    assert_contains "$out" 'Outgoing messages stay' "explains outgoing messages"
+    assert_file_absent "$old" "receiver header without identity"
+    assert_file_absent "$older" "restored identity record"
+    assert_file_absent "$multi_dir" "current record gone"
+    test -f "$other/messages/000001" && test -f "$other/messages/000002"
+    assert_true $? "outgoing message and matching text survive"
+  done
+done
+touch "$ROOST_RECORD_ROOT/messages-swept"
+echo 123 > "$ROOST_RECORD_ROOT/messages-since"
+R forget --all > "$work/out"
+assert_true $? "forget all"
+assert_file_absent "$other" "all deletes remaining receiver"
+assert_file_absent "$ROOST_RECORD_ROOT/messages-swept" "all resets cleanup clock"
+cutoff="$(cat "$ROOST_RECORD_ROOT/messages-since")"
+[ "$cutoff" -gt 123 ]
+assert_true $? "forget all immediately establishes a new cutoff"
 exit "$ROOST_TESTS_FAIL"

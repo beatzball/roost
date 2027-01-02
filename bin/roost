@@ -51,7 +51,8 @@
 #   roost read [--turn N] [-r|--render|--json] TGT [N]
 #                            print an agent's recorded reply; with none, falls back to its screen (last N non-blank lines, default 40) and says so on stderr. --render pipes the REPLY through preen to render its markdown; a screen fallback is never rendered (it is not markdown). --json prints one JSON document instead, for a program. Each turn is also kept whole on disk, so a reply past the 12 KB pane cap reads back in full, and a closed %N pane still reads its last reply. --turn N reads turn N (from 1), or with -N counts back from the newest (-1 is the newest); the newest 100 turns per pane are kept (ROOST_RECORD_KEEP)
 #   roost forget TGT | --gone | --all
-#                            delete kept replies: one pane's, every pane's that is closed or on a server that has stopped, or all of them. They live in ${XDG_STATE_HOME:-~/.local/state}/roost/panes (ROOST_RECORD_DIR overrides; set it to "" to keep none), and a closed pane's are deleted on their own 30 days after its last reply (ROOST_RECORD_DAYS). --all also clears the event log
+#                            delete received messages and replies across restores. A name or stable ID also works after close. Messages sent to others stay in their records
+#                            --gone deletes records for closed panes and stopped servers. --all clears every record, the event log and fan-outs. Records live in ${XDG_STATE_HOME:-~/.local/state}/roost/panes (ROOST_RECORD_DIR overrides; set it to "" to keep none), and a closed pane's replies expire after 30 days (ROOST_RECORD_DAYS) once its messages expire too
 #   roost events [--since CURSOR] [--follow] [--pane ID]
 #                            print this server's state changes, one JSON line each with a cursor; --since resumes after one, --follow keeps printing until the server stops. Exit 3: the cursor was rotated away — re-read `status --json` and start again. ROOST_EVENTS="" turns the log off; see the Driving a Fleet docs page
 #   roost screen [--json] TGT [N]  print what is ON that pane's screen — its last N non-blank lines (default 40), chrome included
@@ -640,7 +641,15 @@ resolve_was() {
          else
            echo "roost $verb: pane id '$raw' is ambiguous" >&2
          fi ;;
-      *) RW_STABLE_MISSING=1
+      *) # Only forget can act on an issued ID with no live address.
+         # Parsing already checked both directions of a registered name.
+         # A correct check digit alone is no proof an ID ever existed.
+         if [ "$verb" = forget ] && roost_pane_id__state_root &&
+            [ -f "$ROOST_PANE_ID_STATE_ROOT/roost/pane-ids/${ROOST_PANE_ID:2:2}/$ROOST_PANE_ID" ]; then
+           RW_STABLE_INPUT="$raw" RW_STABLE_ID="$ROOST_PANE_ID" RW_STABLE_MISSING=1
+           return 0
+         fi
+         RW_STABLE_MISSING=1
          if [ -n "$ROOST_PANE_NAME_INPUT" ]; then
            echo "roost $verb: $ROOST_PANE_NAME_INPUT ($ROOST_PANE_ID) has closed" >&2
          else
@@ -6841,8 +6850,9 @@ EOF
     # forms. It never touches a pane option: the pane stays the truth, and a
     # live pane's current reply still reads after its record is gone.
     #
-    #   forget TGT     one pane's record — a live pane, or a closed %N on this
-    #                  server's boot (see record_for)
+    #   forget TGT     one pane's records — a live pane, or a closed %N on this
+    #                  server's boot (see record_for), plus every boot of
+    #                  that identity, also by issued name or ID after close
     #   forget --gone  every record whose pane is closed, or whose server has
     #                  stopped or restarted: the liveness check asks the server
     #                  at each record's socket, never a pid. A record it cannot
@@ -6907,8 +6917,12 @@ EOF
           rmdir "${_p%/*}" 2>/dev/null || true
           n=$((n + 1))
         done
+        # Replace the old cutoff immediately. Otherwise a transcript could
+        # supply a prompt from a turn the user has just forgotten.
+        . "$ROOST_HOME/scripts/lib/roost-message.sh"
+        rm -f "$ROOST_RECORD_ROOT/messages-since" "$ROOST_RECORD_ROOT/messages-swept"
+        roost_message_since || { echo "roost forget: could not reset messages-since" >&2; exit 1; }
         roost_events_clear
-        rmdir "$ROOST_RECORD_ROOT" 2>/dev/null || true
         echo "roost forget: removed $(plural "$n" record) under $ROOST_RECORD_ROOT"
         if [ "$ROOST_EVENTS_CLEARED" = 1 ]; then
           echo "roost forget: cleared the event log in $ROOST_EVENTS_DIR"
@@ -6944,18 +6958,63 @@ EOF
         exit 1
         ;;
       *)
-        tgt="$RT_TARGET"
-        if ! record_for "$2" "$tgt" || ! roost_record_is_record "$RF_DIR"; then
+        # Prefer the identity hook. Before it runs the only certified
+        # destination is the header. A body can itself say "to p-...".
+        forget_received() {
+          local dir="$1" id="$2" file line
+          [ -n "$id" ] || return 1
+          if [ -e "$dir/roost_id" ]; then
+            [ -f "$dir/roost_id" ] && [ ! -L "$dir/roost_id" ] || return 1
+            IFS= read -r line < "$dir/roost_id" || [ -n "$line" ] || return 1
+            [ "$line" = "$id" ]
+            return
+          fi
+          [ -d "$dir/messages" ] && [ ! -L "$dir/messages" ] || return 1
+          for file in "$dir"/messages/[0-9]*; do
+            case "${file##*/}" in *[!0-9]*) continue ;; esac
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            while IFS= read -r line && [ -n "$line" ]; do
+              [ "$line" != "to $id" ] || return 0
+            done < "$file"
+          done
+          return 1
+        }
+
+        # Resolve the current boot once, including for a numeric address
+        # predating IDs. A closed stable address has no such current key.
+        forget_id="$RW_STABLE_ID" current_dir="" removed=0
+        if [ "$RW_STABLE_MISSING" = 0 ]; then
+          if record_for "$2" "$RT_TARGET"; then
+            current_dir="$RF_DIR"
+            if [ -z "$forget_id" ] && [ "$RF_LIVE" = 1 ]; then
+              forget_id="$(t show-options -pqv -t "$RF_PANE" @roost-id 2>/dev/null || true)"
+            fi
+            if [ -z "$forget_id" ] && [ -f "$RF_DIR/roost_id" ] && [ ! -L "$RF_DIR/roost_id" ]; then
+              IFS= read -r forget_id < "$RF_DIR/roost_id" || true
+            fi
+          fi
           roost_target_require forget
+        fi
+        if [ -n "$forget_id" ]; then
+          if ! roost_pane_id_parse "$forget_id" || [ "$ROOST_PANE_ID" != "$forget_id" ]; then
+            forget_id=""
+          fi
+        fi
+        for _p in "$ROOST_RECORD_ROOT"/*/*; do
+          [ ! -L "${_p%/*}" ] && roost_record_is_record "$_p" || continue
+          [ "$_p" = "$current_dir" ] || forget_received "$_p" "$forget_id" || continue
+          roost_record_scan "$_p/replies"
+          kb="$(du -sk "$_p" 2>/dev/null | awk '{print $1}')"
+          rm -rf "$_p"
+          rmdir "${_p%/*}" 2>/dev/null || true
+          echo "roost forget: removed the record for '$2' ($(plural "$ROOST_RECORD_COUNT" turn), ${kb:-0} KB)"
+          removed=$((removed + 1))
+        done
+        if [ "$removed" = 0 ]; then
           echo "roost forget: no record for '$2'." >&2
           exit 1
         fi
-        roost_record_scan "$RF_DIR/replies"
-        kb="$(du -sk "$RF_DIR" 2>/dev/null | awk '{print $1}')"
-        roost_target_require forget
-        rm -rf "$RF_DIR"
-        rmdir "${RF_DIR%/*}" 2>/dev/null || true
-        echo "roost forget: removed the record for '$2' ($(plural "$ROOST_RECORD_COUNT" turn), ${kb:-0} KB)"
+        echo "roost forget: removed $(plural "$removed" record). Outgoing messages stay in the other panes' records."
         ;;
     esac
     ;;

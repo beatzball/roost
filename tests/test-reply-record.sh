@@ -225,7 +225,8 @@ printf 'not a record\n' > "$REC/keep-me.txt"
 mkdir -p "$REC/notes/1"; printf 'mine\n' > "$REC/notes/1/file"
 out="$("$ROOST" forget --all)"; rc=$?
 assert_eq "$rc" 0 "forget --all exits 0"
-assert_eq "$(ls "$REC" | tr '\n' ' ')" "keep-me.txt notes " "forget --all removes every record and only records"
+# A fresh messages-since prevents transcript lookup of forgotten turns.
+assert_eq "$(ls "$REC" | tr '\n' ' ')" "keep-me.txt messages-since notes " "forget --all removes every record and only records"
 assert_contains "$out" "removed" "forget --all says what it removed"
 rm -rf "$REC/keep-me.txt" "$REC/notes"
 "$ROOST" forget >/dev/null 2>&1; rc=$?
