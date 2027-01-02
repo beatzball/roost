@@ -345,10 +345,16 @@ With no target:
 the left, the thread on the right, newest message at the bottom. It replaces
 tmux's clock on that key.
 
-- Enter goes to the pane that spoke last. If that end is not a live pane, it goes
-  to the other one.
+- Enter goes to the pane that spoke last: the sender of the newest entry, a reply
+  included. If that end is not a live pane on this server, it goes to the other
+  one. If neither is, it says so and the popup stays. Only a stable ID finds a
+  live pane.
 - The preview shows only text that roost saved, and replies. It reads no
-  transcript, because it runs at each cursor move.
+  transcript, because it runs at each cursor move. So it does not call an old
+  prompt lost: it says `from before roost kept prompts`, and `roost thread` looks
+  for it.
+- No other pane's text is in a command line. fzf gets a key for each thread: the
+  kind of each end with its ID, or with a digest of a label.
 - The list does not reload by itself.
 - It is read only. You answer with `roost send`.
 

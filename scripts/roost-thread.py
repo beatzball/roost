@@ -7,7 +7,8 @@ has only its sender, and scripts/roost_thread_old.py looks for its prompt in
 the receiver's transcript (section 7). bin/roost runs it, after it has turned
 each target into an end. docs/airig/specs/2027-01-01-thread-view-design.md is
 the contract: section 6 for which reply belongs to which message, section 9
-for the JSON. Section 8 has the form for a person.
+for the JSON. Section 8 has the form for a person, and section 10 the popup:
+scripts/roost-threads asks for it with --rows, --preview and --last.
 
 Python, and not bash like the writers in scripts/lib/roost-message.sh, because
 the answer is in thousands of small files and bash forks too much to read them.
@@ -17,6 +18,8 @@ passed by: one bad file must not hide every other message.
 import argparse
 import codecs
 import collections
+import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -25,6 +28,7 @@ import signal
 import stat
 import sys
 import time
+import unicodedata
 
 BOOT = re.compile(r"[0-9]+-[0-9]+\Z")
 # The alphabet of scripts/lib/roost-pane-id.sh, which has no i, l, o or u.
@@ -614,6 +618,10 @@ def one_line(text):
     return " ".join(UNSAFE.sub("", text).split())
 
 
+def clip(text, most):
+    return text if len(text) <= most else text[:most - 1] + "\u2026"
+
+
 def called(store, end):
     return one_line(store.nick(end) or label(end))
 
@@ -631,17 +639,20 @@ def age(seconds):
     return "%ds" % max(seconds, 0)
 
 
-def entry_lines(store, entry, now):
+def entry_lines(store, entry, now, looked=True):
     """A heading, then the text two spaces in.
 
     What roost says about an entry is in the heading, and no line of text can
-    look like one: text is always indented.
+    look like one: text is always indented. `looked` is false when nobody
+    opened the transcripts: an old prompt may be there, so it is not called
+    lost.
     """
     if isinstance(entry, Message):
         text = entry.text()
         head = [" \u2192 ".join(called(store, end) for end in entry.ends), clock(entry.at, now)]
         if text is None:
-            head.append("prompt not kept")
+            unknown = isinstance(entry, OldPrompt) and not looked
+            head.append("from before roost kept prompts" if unknown else "prompt not kept")
         elif entry.source == "transcript":
             head.append("from transcript")
         elif entry.truncated:
@@ -661,7 +672,9 @@ def entry_lines(store, entry, now):
         yield ("  " + line).rstrip()
 
 
-def list_lines(store, found, now):
+def list_lines(store, found, now, widest=None):
+    """One line for each thread. `widest` cuts long names: each column is as
+    wide as its widest cell, and a label can be as long as its sender likes."""
     rows = []
     for ends, entries in found:
         thread = thread_json(store, ends, entries)
@@ -669,9 +682,10 @@ def list_lines(store, found, now):
         # say that it is gone.
         old = any(isinstance(entry, OldPrompt) for entry in entries)
         text = one_line(thread["last_text"] or ("no saved text" if old else "prompt not kept"))
-        rows.append((" \u2194 ".join(called(store, end) for end in ends),
+        names = [called(store, end) for end in ends]
+        rows.append((" \u2194 ".join(clip(name, widest) for name in names) if widest else " \u2194 ".join(names),
                      "%d message%s" % (thread["messages"], "" if thread["messages"] == 1 else "s"),
-                     age(int(now) - thread["last_at"]), text if len(text) <= 60 else text[:59] + "\u2026"))
+                     age(int(now) - thread["last_at"]), clip(text, 60)))
     widths = [max(len(row[i]) for row in rows) for i in range(3)] if rows else []
     for row in rows:
         yield "   ".join([cell.ljust(width) for cell, width in zip(row, widths)] + [row[3]]).rstrip()
@@ -681,6 +695,108 @@ def show(out, lines):
     """UTF-8 whatever the locale says, because the text is."""
     for line in lines:
         out.write(line.encode("utf-8", "replace") + b"\n")
+
+
+# --- the popup (spec, section 10) ----------------------------------------------
+#
+# scripts/roost-threads is the popup, and fzf is its screen. fzf starts a
+# preview at each cursor move, so nothing here opens a transcript.
+
+# A preview is for the newest messages. This many lines are more than a person
+# scrolls back in a popup, and a long thread still draws at once.
+PREVIEW_LINES = 1000
+
+
+@functools.lru_cache(maxsize=None)
+def handle(end):
+    """An end as one word that fzf can put into a shell's command line.
+
+    A label is another pane's text, so its digest stands in for it: the digest
+    has no character that a shell, or the tab between fields, gives a meaning,
+    and it has one length. An ID and a record name are plain by themselves.
+    """
+    if end.kind == "label":
+        return "label:" + hashlib.sha256(end.value.encode("utf-8", "replace")).hexdigest()[:32]
+    return "%s:%s" % end
+
+
+def thread_key(ends):
+    return ",".join(handle(end) for end in sorted(ends))
+
+
+def popup_rows(store, now):
+    """KEY, a tab, and the line that the list shows. 21 holds a name of two
+    words, and leaves room in half a popup. The preview has each name whole."""
+    found = threads(store.messages)
+    for (ends, _), line in zip(found, list_lines(store, found, now, widest=21)):
+        yield "%s\t%s" % (thread_key(ends), line)
+
+
+def spoke_last(entries):
+    """The two ends, the sender of the newest entry first."""
+    entry = entries[-1]
+    if isinstance(entry, Message):
+        return entry.ends
+    return tuple(reversed(entry.message.ends))
+
+
+def columns(char):
+    """How many cells of a terminal a character takes."""
+    if char < "\x7f":
+        return 1
+    if char == "\ufe0f":
+        return 1  # it makes the character before it an emoji, one cell wider
+    if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+def fold(line, width):
+    """The line in pieces that fit, cut at a space where there is one.
+
+    fzf can wrap too, but it starts the rest of a line at the left edge, where
+    only a heading may start, and before 0.77 it can lose the end of a preview
+    that has wrapped lines. The end is the newest message.
+    """
+    while True:
+        used = space = 0
+        for i, char in enumerate(line):
+            used += columns(char)
+            if used > width:
+                break
+            if char == " " and i and line[i - 1] != " ":
+                space = i
+        else:
+            yield line
+            return
+        cut = i if line[i] == " " or not line[:space].strip() else space
+        # A character wider than the whole line still has to go somewhere.
+        cut = max(cut, 1)
+        yield line[:cut]
+        line = line[cut:].lstrip(" ")
+
+
+def preview_lines(store, entries, now, width, bold):
+    """The newest lines of a thread, the newest at the end, all of them fitted."""
+    on, off = ("\x1b[1m", "\x1b[0m") if bold else ("", "")
+    blocks, room = [], PREVIEW_LINES
+    for entry in reversed(entries):
+        if room <= 0:
+            break
+        lines = entry_lines(store, entry, now, looked=False)
+        block = [on + piece + off for piece in fold(next(lines), width)]
+        for line in lines:
+            block += ["  " + piece for piece in fold(line[2:].expandtabs(4), width - 2)]
+        block = block[-room:]
+        room -= len(block) + 1
+        blocks.append(block)
+    if room <= 0:
+        yield from fold("(only the newest lines: roost thread shows the rest)", width)
+        yield ""
+    for i, block in enumerate(reversed(blocks)):
+        if i:
+            yield ""
+        yield from block
 
 
 # --- the command --------------------------------------------------------------
@@ -701,6 +817,12 @@ def parse(argv):
     # known: roost issued or runs this pane, so it can be there and have no
     # messages. maybe: it exists only when a saved message has it.
     parser.add_argument("--end", nargs=4, action="append", default=[], metavar=("known|maybe", "KIND", "VALUE", "TYPED"))
+    popup = parser.add_mutually_exclusive_group()
+    popup.add_argument("--rows", action="store_true", help="every thread as KEY, a tab and its line")
+    popup.add_argument("--preview", metavar="KEY", help="the newest lines of one thread")
+    popup.add_argument("--last", metavar="KEY", help="the ends of one thread, who spoke last first")
+    parser.add_argument("--width", type=int, default=80, help="the columns of the preview")
+    parser.add_argument("--bold", action="store_true", help="bold headings in the preview")
     return parser.parse_args(argv)
 
 
@@ -711,12 +833,30 @@ def among(wanted, ends):
     return not wanted or sorted(wanted) == sorted(ends)
 
 
+def popup(args, store, now, out):
+    if args.rows:
+        show(out, popup_rows(store, now))
+        return
+    key = args.preview if args.last is None else args.last
+    entries = in_order([m for m in store.messages if thread_key(m.ends) == key])
+    if args.last is not None:
+        show(out, map(handle, spoke_last(entries)) if entries else ())
+    elif entries:
+        show(out, preview_lines(store, entries, now, max(args.width, 20), args.bold))
+    else:
+        # `roost forget` ran, or they became too old, after the list was made.
+        show(out, ["These messages are gone."])
+
+
 def main(argv, now=None, out=None, err=None):
     args = parse(argv)
     now = time.time() if now is None else now
     out = out or sys.stdout.buffer
     err = err or sys.stderr
     store = Store(args.root, args.names, now, args.minutes)
+    if args.rows or args.preview is not None or args.last is not None:
+        popup(args, store, now, out)
+        return 0
 
     wanted = []
     for sure, kind, value, typed in args.end:

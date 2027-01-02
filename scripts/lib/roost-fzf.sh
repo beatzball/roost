@@ -1,8 +1,9 @@
 # roost-fzf.sh — what the installed fzf can do. Sourced, never executed.
 #
-# Shared by the two popups that run fzf: scripts/roost-switch (`prefix a`) and
-# scripts/roost-omnibar (`prefix o`). Moved here from roost-switch unchanged
-# (#328, docs/airig/specs/2026-12-01-omnibar-design.md §5.4), so the two cannot
+# Shared by the popups that run fzf: scripts/roost-switch (`prefix a`),
+# scripts/roost-omnibar (`prefix o`) and scripts/roost-threads (`prefix t`).
+# Moved here from roost-switch unchanged (#328,
+# docs/airig/specs/2026-12-01-omnibar-design.md §5.4), so they cannot
 # disagree about one fzf. It defines two functions and runs nothing at source
 # time.
 
